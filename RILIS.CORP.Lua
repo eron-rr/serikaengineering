@@ -1,7 +1,8 @@
 --[[
-    CORPORATE: Business Empire - Full Auto Manager Hub (Part 1: Final Exact Core Engine)
+    CORPORATE: Business Empire - Full Auto Manager Hub (Part 1: Final Audited Core Engine)
     - 100% Verified 1:1 against Shared.Config, PageMarket, PageBoardroom, PageGroup, PageEmpire & ClientMain
     - Zero external dependencies (Pure Luau UI, 100% Universal Executor Support, 0 FPS Drop)
+    - Per-Account Config Isolation: CorporateHub_Config_<UserId>.json (Multi-Instance & Proxy Safe)
     - Misc Checklist: Anti-AFK (dual fallback), Auto Save Config (JSON), Auto Execute / Auto Load
     - Live Net Worth Projection Monitor (Multi-tick forecast, Rank ETA, Prestige Reset & Outlier Filter)
     - Resizable Panel (drag pojok kanan bawah, support PC & Touch) + High-Contrast Readable Fonts
@@ -9,14 +10,15 @@
     - Parallel Subsidiaries Engine: Zero empty slots (up to 4-6 subs), Exact ME HQ (15% lowest tax),
       Smart Seed, Live state.acquisitions pricing & instant post-creation CycleSubs activation
     - Exact 2-Way TransferCash(fromId, toId, amt): Direct Main <-> Sub without switching,
-      Emergency Rescue, Parallel Kickstart (up to 20%), MaxedOverflow 100% & Megaproject Funneling
-    - Exact Auto IPO (GoPublic at $1M min worth) & Exact 3-4 Director Mood Engine (VH, MC, AO + SL Shareholder Rep)
-    - Exact PageEmpire Engine: 8 Megaprojects x 3 Lv (24/24 Cheapest-First) + Dynamic MainNeedsEmpireCash +
-      Exact state.endgame.legacy SellEmpire() (Fast1 / Fast2 / Fast3 / Max24 + legacy.maxed guard)
-    - All-Company Exact PageMarket NPC Stock Engine (Main + All Subsidiaries):
-      BuyShares("npc:SYM", dollars), SellShares("npc:SYM", fraction), 4s Shared Market Cache,
-      5%-100% Allocation (Reserve-Safe & Debt-Agnostic), 1B Share Cap Guard,
-      Simple DCA on Negative Positions & Instant >= 5% Net Profit Take-Profit
+      Emergency Rescue ($2K+ threshold), Debt-Safe Maxed Sweep, Parallel Kickstart (20%) & 100% Overflow
+    - Exact Auto IPO (GoPublic at $1M, bool/table safe) & Exact 3-4 Director Mood Engine (VH, MC, AO + SL)
+    - Exact PageEmpire Engine: 8 Megaprojects x 3 Lv (24/24 Cheapest-First) + Mode-Scoped MainNeedsEmpireCash +
+      Exact state.endgame.legacy SellEmpire() (Fast1 / Fast2 / Fast3 / Max24 + legacy.maxed guard + Cooldown Reset)
+    - Simplified One-Shot NPC Swing Engine (Main + All Subsidiaries, ZERO DCA):
+      BuyShares("npc:SYM", dollars), SellShares("npc:SYM", 1.0), 4s Shared Market Cache,
+      Dip-Ranked One-Shot Entry (Anti-Falling-Knife) -> Hold -> Instant 100% Take-Profit (+5%-+30%)
+    - Audited Proxy Stock Auto-Buyer (Whitelist, Main Only, Permanent Hold / Never Auto-Sell):
+      Per-target retry cooldown (zero spam), auto step-down on float cap, $0.0001 price format & full isSelf guard
     - Smart Leverage Engine: Auto Take Loan 100% (Main + Subs) + Zero Ping-Pong Gradual Repay
     - Anti-Penalty Operations: Contract-aware AutoBuild (3x burst in 0% reserve), Multi-Region Stores/Media,
       Smooth Pricing + Rival War, Synchronized Anti-Loss Contracts & Smart Ad Closer
@@ -233,8 +235,9 @@ local RankMilestones = {
     { worth = 1e15,  name = "🚀 Interplanetary CEO" },
 }
 
--- Runtime State & Settings
-local CONFIG_FILE = "CorporateHub_Config.json"
+-- Per-Account Isolated Config File (Anti-Konflik Multi-Window / 5 Akun Proxy dalam 1 Workspace)
+local USER_ID_TAG = tostring((LocalPlayer and LocalPlayer.UserId) or "default")
+local CONFIG_FILE = "CorporateHub_Config_" .. USER_ID_TAG .. ".json"
 local AUTOEXEC_FILE = "CorporateHub_AutoExec.lua"
 
 local Runtime = {
@@ -251,12 +254,13 @@ local Runtime = {
     DirectorNoDebtHold = false,
     LastGradualRepayTick = {},
     DebtHighWaterLimit = {},
-    StockState = {},        -- Per-company exact PageMarket NPC Stock tracker
-    CachedMarket = nil,     -- Shared 4s NPC market price cache (0 spam during sub cycling)
+    StockState = {},         -- Per-company One-Shot NPC Swing anti ping-pong tracker
+    CachedRawMarket = nil,   -- Shared 4s full GetMarket() cache (NPC + Player/Proxy)
+    CachedMarket = nil,      -- Shared 4s parsed NPC market price cache
     CachedMarketTime = 0,
     SubTelemetry = {},
     DirectorSummary = "",
-    OnStateRefreshed = nil, -- Hook diisi di Part 2 (acceptNewState)
+    OnStateRefreshed = nil,  -- Hook diisi di Part 2 (acceptNewState)
     RemoteCache = {},
     Connections = {},
     Cooldowns = {},
@@ -330,18 +334,15 @@ local Settings = {
     SelRegion = "AS",
     SelProd = "food",
 
-    -- Market Tab (ALL-COMPANY EXACT PageMarket NPC STOCK: DCA MINUS + TP 5%-50%)
+    -- Market Tab (SIMPLIFIED ONE-SHOT NPC SWING - ZERO DCA + PROXY WHITELIST AUTO-BUYER)
     AutoStocks = false,
-    SubAutoStocks = true,            -- Semua Subsidiari ikut beli/DCA/jual saham NPC saat cycle
-    StockDcaWhileNegative = true,    -- Strategi simpel: terus DCA tiap saham yang masih minus (price < avgPrice)
+    SubAutoStocks = true,            -- Semua Subsidiari ikut One-Shot Swing saham NPC saat cycle
     StockAllocPct = 0.20,            -- 5% .. 100% (kelipatan 5%), Reserve-Safe & Debt-Agnostic
-    StockBuyDipPct = 0.96,           -- 70% .. 100% dari base price untuk beli awal
-    StockDcaDropPct = 0.01,          -- 1% .. 20% drop tambahan (jika StockDcaWhileNegative OFF)
-    StockBuyTranchePct = 0.25,       -- 10% .. 100% porsi alokasi per order beli/DCA berkala
-    StockSellMinProfitPct = 0.05,    -- 5% .. 50% (kelipatan 5%) langsung jual begitu untung bersih tercapai
-    StockSellStepPct = 0.05,         -- 2% .. 20% kenaikan ekstra untuk jual tahap berikutnya (jika < 100%)
-    StockSellChunkPct = 1.00,        -- 20% .. 100% (default 100%/All langsung jual saham yang untung >= 5%)
-    StockTradeIntervalTicks = 1,     -- 1 .. 10 tick jeda berkala per saham NPC
+    StockBuyDipPct = 0.90,           -- 75% .. 96% dari base price untuk 1x entry murah (anti pisau jatuh)
+    StockSellMinProfitPct = 0.05,    -- 5% .. 30% (kelipatan 5%) langsung jual 100% (All) setelah fee 0.25%
+    AutoBuyProxy = false,            -- Auto borong saham proxy/player di Whitelist (Main only, Hold Permanen)
+    ProxyWhitelist = "",             -- Pisahkan dengan koma: nama company, simbol ticker, username, atau UserId
+    ProxyAllocPct = 0.80,            -- 10% .. 100% spendable cash Main untuk borong float proxy saat IPO
 
     -- Projection Tab
     ProjMode = "Linear",
@@ -364,6 +365,7 @@ local UI = {
     TickLabel = nil,
     MarketInfoLabel = nil,
     MarketSubLabel = nil,
+    ProxyStatusLabel = nil,
     DirectorMoodLabel = nil,
     StatusDot = nil,
     ConfigStatusLabel = nil,
@@ -407,6 +409,14 @@ local function formatMoney(n)
     elseif abs >= 1e6 then return string.format("%s$%.2fM", sign, abs / 1e6)
     elseif abs >= 1e3 then return string.format("%s$%.1fK", sign, abs / 1e3)
     else return string.format("%s$%.0f", sign, abs) end
+end
+
+local function formatSharePrice(p)
+    p = tonumber(p) or 0
+    if p > 0 and p < 1 then
+        return string.format("$%.4f", p)
+    end
+    return string.format("$%.2f", p)
 end
 
 local function formatDurationFromTicks(ticks)
@@ -640,6 +650,7 @@ local function applyLowMotion(enabled, silent)
     end
 end
 
+-- Fix #6: Bersihkan seluruh tracker & cooldown run lama (pertahankan FreeReward_* yang permanen per akun)
 local function resetRunTrackersForPrestige()
     table.clear(Runtime.SavingForTier)
     table.clear(Runtime.SubTelemetry)
@@ -649,6 +660,13 @@ local function resetRunTrackersForPrestige()
     table.clear(Runtime.SubCreatedAt)
     table.clear(Runtime.SubLossStreak)
     table.clear(Runtime.SubLossLastTick)
+
+    for k in pairs(Runtime.Cooldowns) do
+        if type(k) == "string" and k:sub(1, 11) ~= "FreeReward_" then
+            Runtime.Cooldowns[k] = nil
+        end
+    end
+
     Runtime.DirectorCashFloor.main = 0
     Runtime.DirectorNoDebtHold = false
     Runtime.MainIsMaxed = false
@@ -663,7 +681,7 @@ local function resetRunTrackersForPrestige()
 end
 
 -- ==========================================
--- CONFIG & AUTO EXECUTE MANAGER (CLEAN, ZERO RACE CONDITION)
+-- PER-ACCOUNT CONFIG & AUTO EXECUTE MANAGER (ISOLATED BY USERID, ZERO RACE CONDITION)
 -- ==========================================
 local ConfigMgr = {}
 local scheduleConfigSave -- diinisialisasi di Part 2
@@ -699,7 +717,8 @@ function ConfigMgr.save(mainFrame, silent)
     end
 
     local payload = {
-        version = 14,
+        version = 16,
+        userId = USER_ID_TAG,
         settings = {},
         panelSize = mainFrame and { mainFrame.Size.X.Offset, mainFrame.Size.Y.Offset } or nil,
     }
@@ -719,9 +738,9 @@ function ConfigMgr.save(mainFrame, silent)
     local okWrite, err = pcall(writefile, CONFIG_FILE, encoded)
     if okWrite then
         local stamp = os.date("%H:%M:%S")
-        ConfigMgr.setStatus("Status: Config tersimpan (" .. stamp .. ") · " .. CONFIG_FILE)
+        ConfigMgr.setStatus("Status: Tersimpan (" .. stamp .. ") · " .. CONFIG_FILE)
         if not silent then
-            pushLog("Config berhasil disimpan!")
+            pushLog("Config per-akun disimpan: " .. CONFIG_FILE)
         end
         return true
     else
@@ -764,7 +783,7 @@ function ConfigMgr.setupAutoExecute(silent)
     end
 
     if not silent then
-        pushLog("Auto Execute: Auto-Load Config aktif setiap execute!")
+        pushLog("Auto Execute: Auto-Load Config per-akun aktif!")
     end
     return true
 end
@@ -778,8 +797,8 @@ function ConfigMgr.load(uiControls, mainFrame, updateScaleFn, forceLoad)
 
     local okEx, exists = pcall(isfile, CONFIG_FILE)
     if not okEx or not exists then
-        ConfigMgr.setStatus("Status: Belum ada config tersimpan")
-        if forceLoad then pushLog("Belum ada file config tersimpan") end
+        ConfigMgr.setStatus("Status: Belum ada config untuk akun ini (" .. USER_ID_TAG .. ")")
+        if forceLoad then pushLog("Belum ada config tersimpan: " .. CONFIG_FILE) end
         return false
     end
 
@@ -836,10 +855,10 @@ function ConfigMgr.load(uiControls, mainFrame, updateScaleFn, forceLoad)
 
     if forceLoad then
         ConfigMgr.setStatus("Status: Config dimuat manual (" .. os.date("%H:%M:%S") .. ")")
-        pushLog("Config berhasil dimuat!")
+        pushLog("Config per-akun dimuat!")
     else
-        ConfigMgr.setStatus("Status: Config otomatis dimuat (" .. CONFIG_FILE .. ")")
-        pushLog("Auto Execute: Config tersimpan dimuat!")
+        ConfigMgr.setStatus("Status: Auto-load sukses · " .. CONFIG_FILE)
+        pushLog("Auto Execute: Config per-akun dimuat!")
     end
     return true
 end
@@ -1648,11 +1667,18 @@ function Auto.watchAds(state)
 end
 
 -- ==========================================
--- EXACT PageMarket AUTO IPO (GoPublic at $1M Min Worth)
+-- EXACT PageMarket AUTO IPO (Fix #1: Safe bool/table state.ipo + group.companies.public check)
 -- ==========================================
 function Auto.goPublic(state)
     if type(state) ~= "table" or state.isSub == true then return end
-    if type(state.ipo) == "table" then return end
+    if state.ipo then return end
+    if type(state.group) == "table" and type(state.group.companies) == "table" then
+        for _, comp in ipairs(state.group.companies) do
+            if type(comp) == "table" and comp.isMain == true and comp.public == true then
+                return
+            end
+        end
+    end
 
     local minWorth = tonumber(GameConfig.IPO_MIN_WORTH) or 1000000
     local netWorth = tonumber(state.netWorth) or 0
@@ -2039,28 +2065,49 @@ do
 end
 
 -- ==========================================
--- OPEN UNIT (AUTO-SIGNATURE)
+-- OPEN UNIT (Fix #11: Auto-Signature + Stop on Genuine Business Limit Error)
 -- ==========================================
-function Auto.openUnit(kind, tier, region, product)
-    local kindDef = getUnitKindDef(kind)
-    local usesProd = kindDef and kindDef.usesProduct == true
-    local prodArg = usesProd and product or nil
+do
+    local function isOpenUnitBusinessErr(msg)
+        if type(msg) ~= "string" then return false end
+        local low = string.lower(msg)
+        return low:find("cash") ~= nil
+            or low:find("money") ~= nil
+            or low:find("afford") ~= nil
+            or low:find("enough") ~= nil
+            or low:find("unlock") ~= nil
+            or low:find("worth") ~= nil
+            or low:find("limit") ~= nil
+            or low:find("max") ~= nil
+            or low:find("slot") ~= nil
+            or low:find("listed") ~= nil
+            or low:find("for sale") ~= nil
+            or low:find("cooldown") ~= nil
+    end
 
-    local ok, msg = false, nil
-    if Runtime.OpenUnitSig == 0 or Runtime.OpenUnitSig == 1 then
-        ok, msg = safeInvoke("OpenUnit", kind, tier, region, prodArg)
-        if ok == true then Runtime.OpenUnitSig = 1 return true, msg end
-    end
-    if Runtime.OpenUnitSig == 0 or Runtime.OpenUnitSig == 2 then
-        ok, msg = safeInvoke("OpenUnit", kind, tier, prodArg, region)
-        if ok == true then Runtime.OpenUnitSig = 2 return true, msg end
-    end
-    if Runtime.OpenUnitSig == 0 or Runtime.OpenUnitSig == 3 then
-        ok, msg = safeInvoke("OpenUnit", { kind = kind, tier = tier, region = region, product = prodArg })
-        if ok == true then Runtime.OpenUnitSig = 3 return true, msg end
-    end
+    function Auto.openUnit(kind, tier, region, product)
+        local kindDef = getUnitKindDef(kind)
+        local usesProd = kindDef and kindDef.usesProduct == true
+        local prodArg = usesProd and product or nil
 
-    return false, msg
+        local ok, msg = false, nil
+        if Runtime.OpenUnitSig == 0 or Runtime.OpenUnitSig == 1 then
+            ok, msg = safeInvoke("OpenUnit", kind, tier, region, prodArg)
+            if ok == true then Runtime.OpenUnitSig = 1 return true, msg end
+            if isOpenUnitBusinessErr(msg) then return false, msg end
+        end
+        if Runtime.OpenUnitSig == 0 or Runtime.OpenUnitSig == 2 then
+            ok, msg = safeInvoke("OpenUnit", kind, tier, prodArg, region)
+            if ok == true then Runtime.OpenUnitSig = 2 return true, msg end
+            if isOpenUnitBusinessErr(msg) then return false, msg end
+        end
+        if Runtime.OpenUnitSig == 0 or Runtime.OpenUnitSig == 3 then
+            ok, msg = safeInvoke("OpenUnit", { kind = kind, tier = tier, region = region, product = prodArg })
+            if ok == true then Runtime.OpenUnitSig = 3 return true, msg end
+        end
+
+        return false, msg
+    end
 end
 
 -- ==========================================
@@ -2572,10 +2619,12 @@ do
 end
 
 -- ==========================================
--- SMART UPGRADE (FACTORY-FIRST, ZERO TIER-5 DEADLOCK, LISTED-SAFE, LOW LATENCY)
+-- SMART UPGRADE (Fix #8: Tahan UpgradeAll di Main saat sedang kumpul dana Megaproject)
 -- ==========================================
 function Auto.upgradeUnits(state)
     if type(state.units) ~= "table" or LogicHelper.isCompanyListed(state) then return end
+    if state.isSub ~= true and Runtime.MainNeedsEmpireCash and Settings.AutoMegaproject then return end
+
     local cid = getCid(state)
     local spendable = getSpendableCash(state, false)
     if spendable <= 0 then return end
@@ -2696,7 +2745,7 @@ function Auto.buyResearch(state)
 end
 
 -- ==========================================
--- EXACT PageEmpire ENGINE: 24/24 MEGAPROJECTS (LV 1-3) + EXACT legacy.canSell SellEmpire()
+-- EXACT PageEmpire ENGINE (Fix #3: Mode-Scoped MainNeedsEmpireCash + Exact legacy.canSell SellEmpire())
 -- ==========================================
 do
     local function getMegaprojectProgress(eg)
@@ -2737,7 +2786,7 @@ do
             return
         end
 
-        -- 1 proyek dibangun sekaligus: saat sedang konstruksi, bebaskan kas Main untuk subs & saham NPC!
+        -- 1 proyek dibangun sekaligus: saat sedang konstruksi, bebaskan kas Main untuk subs & saham!
         if type(eg.building) == "table" then
             Runtime.MainNeedsEmpireCash = false
             return
@@ -2752,8 +2801,10 @@ do
         local spendable = getSpendableCash(state, true)
 
         if nextProj.cost > spendable then
-            -- Funnel surplus dari Sub mentok ke Main jika Main sudah mentok ATAU tinggal <= 40% lagi tembus harga Megaproject
-            Runtime.MainNeedsEmpireCash = (Runtime.MainIsMaxed == true) or (spendable >= (nextProj.cost * 0.60))
+            -- Fix #3: Funnel kas Megaproject HANYA aktif di mode 24/24 (No AutoSell atau Max24), bukan Fast Legacy!
+            local isEndgameFocus = (not Settings.AutoSellEmpire) or (Settings.AutoSellEmpireMode == "Max24")
+            Runtime.MainNeedsEmpireCash = isEndgameFocus
+                and ((Runtime.MainIsMaxed == true) or (spendable >= (nextProj.cost * 0.70)))
             return
         end
 
@@ -2777,16 +2828,16 @@ do
     end
 
     function Auto.checkAndSellEmpire(state)
-        if not Settings.AutoSellEmpire then return end
-        if type(state) ~= "table" or state.isSub == true then return end
+        if not Settings.AutoSellEmpire then return false end
+        if type(state) ~= "table" or state.isSub == true then return false end
         local eg = state.endgame
-        if type(eg) ~= "table" or type(eg.legacy) ~= "table" then return end
+        if type(eg) ~= "table" or type(eg.legacy) ~= "table" then return false end
 
         local leg = eg.legacy
-        if leg.maxed == true or leg.canSell ~= true then return end
+        if leg.maxed == true or leg.canSell ~= true then return false end
 
         local earn = math.floor(tonumber(leg.earn) or 0)
-        if earn < 1 then return end
+        if earn < 1 then return false end
 
         local mode = tostring(Settings.AutoSellEmpireMode or "Fast1")
         local ready = false
@@ -2803,8 +2854,8 @@ do
             ready = (earn >= 1)
         end
 
-        if not ready then return end
-        if onCooldown("AutoSellEmpire", 15) then return end
+        if not ready then return false end
+        if onCooldown("AutoSellEmpire", 15) then return false end
 
         local prevTime = Runtime.LastStateTime
         local ok, errMsg, ptsEarned, ptsTotal = safeInvoke("SellEmpire")
@@ -2814,12 +2865,14 @@ do
             local tPts = math.floor(tonumber(ptsTotal) or ((tonumber(leg.points) or 0) + ePts))
             pushLog(string.format("⭐ AUTO SELL EMPIRE (+%d Legacy | Total %d)! Mulai siklus baru...", ePts, tPts))
             waitForStateUpdate(prevTime, 1.2)
+            return true
         else
             setCooldown("AutoSellEmpire", 30)
             if errMsg then
                 pushLog("SellEmpire wait: " .. tostring(errMsg))
             end
         end
+        return false
     end
 end
 
@@ -3712,7 +3765,7 @@ function Auto.optimizeStorePrices(state)
 end
 
 -- ==========================================
--- ALL-COMPANY EXACT PageMarket NPC STOCK ENGINE (SIMPLE DCA MINUS + INSTANT >= 5% TP)
+-- SIMPLIFIED ONE-SHOT NPC SWING (Fix #9) + AUDITED PROXY AUTO-BUYER (Fix #2 + Step-Down)
 -- ==========================================
 local Stock = {}
 do
@@ -3739,15 +3792,28 @@ do
         local book = Runtime.StockState[cid]
         if not book then
             book = {
-                lastBuyPrice = {},
-                lastBuyTick = {},
                 lastSellTick = {},
-                lastSellPrice = {},
                 lastTickSeen = nil,
             }
             Runtime.StockState[cid] = book
         end
         return book
+    end
+
+    function Stock.parseProxyWhitelist(rawStr)
+        local tokens = {}
+        local count = 0
+        if type(rawStr) ~= "string" or rawStr == "" then
+            return tokens, 0
+        end
+        for part in rawStr:gmatch("[^,;\n]+") do
+            local clean = string.lower((part:gsub("^%s+", ""):gsub("%s+$", "")))
+            if clean ~= "" and not tokens[clean] then
+                tokens[clean] = true
+                count = count + 1
+            end
+        end
+        return tokens, count
     end
 
     function Stock.extractMarket(data)
@@ -3779,23 +3845,28 @@ do
         return out
     end
 
-    function Stock.getMarketPrices(forceRefresh)
+    -- Shared 4s GetMarket() cache: mengisi CachedRawMarket (semua saham) & CachedMarket (khusus NPC)
+    function Stock.getMarketData(forceRefresh)
         local now = os.clock()
-        if not forceRefresh and type(Runtime.CachedMarket) == "table" and (now - Runtime.CachedMarketTime) <= 4.0 then
-            return Runtime.CachedMarket
+        if not forceRefresh and type(Runtime.CachedRawMarket) == "table" and (now - Runtime.CachedMarketTime) <= 4.0 then
+            return Runtime.CachedMarket, Runtime.CachedRawMarket
         end
         local raw = safeInvoke("GetMarket")
         if type(raw) == "table" then
-            local parsed = Stock.extractMarket(raw)
-            if next(parsed) ~= nil then
-                Runtime.CachedMarket = parsed
-                Runtime.CachedMarketTime = now
-                return parsed
-            end
+            Runtime.CachedRawMarket = raw
+            Runtime.CachedMarket = Stock.extractMarket(raw)
+            Runtime.CachedMarketTime = now
+            return Runtime.CachedMarket, Runtime.CachedRawMarket
         end
-        return Runtime.CachedMarket
+        return Runtime.CachedMarket, Runtime.CachedRawMarket
     end
 
+    function Stock.getMarketPrices(forceRefresh)
+        local npcPrices = Stock.getMarketData(forceRefresh)
+        return npcPrices
+    end
+
+    -- Khusus kepemilikan NPC (saham player/proxy TIDAK PERNAH masuk sini -> 100% aman dari auto-sell!)
     function Stock.extractHoldings(holdings)
         local out = {}
         if type(holdings) ~= "table" then return out end
@@ -3830,6 +3901,31 @@ do
         return out
     end
 
+    function Stock.extractProxyHoldings(holdings)
+        local out = {}
+        local totalVal, count = 0, 0
+        if type(holdings) ~= "table" then return out, 0, 0 end
+        for _, v in ipairs(holdings) do
+            if type(v) == "table" and v.kind ~= "npc" then
+                local shares = math.floor(tonumber(v.shares) or 0)
+                if shares > 0 then
+                    local key = tostring(v.key or v.sym or v.name or "")
+                    local val = tonumber(v.value) or (shares * (tonumber(v.price) or 0))
+                    out[key] = {
+                        key = key,
+                        sym = tostring(v.sym or ""),
+                        name = tostring(v.name or key),
+                        shares = shares,
+                        value = val,
+                    }
+                    totalVal = totalVal + val
+                    count = count + 1
+                end
+            end
+        end
+        return out, count, totalVal
+    end
+
     function Stock.getNpcCount()
         return NpcStockCount
     end
@@ -3858,24 +3954,24 @@ do
 
         local isSub = (state.isSub == true)
         local held = Stock.extractHoldings(state.holdings)
+        local _, proxyHeldCnt, proxyHeldVal = Stock.extractProxyHoldings(state.holdings)
         local fee = tonumber(GameConfig.SHARE_FEE) or 0.0025
-        local totalSharesCap = tonumber(GameConfig.TOTAL_SHARES) or 1000000000
         local allocPct = math.clamp(roundStep(tonumber(Settings.StockAllocPct) or 0.20, 0.05), 0.05, 1.00)
-        local minTP = math.clamp(tonumber(Settings.StockSellMinProfitPct) or 0.05, 0.05, 0.50)
+        local dipPct = math.clamp(tonumber(Settings.StockBuyDipPct) or 0.90, 0.75, 0.96)
+        local minTP = math.clamp(tonumber(Settings.StockSellMinProfitPct) or 0.05, 0.05, 0.30)
         local _, cycleAllocBudget = computeStockBudget(state, allocPct)
 
-        local currentPortfolioVal, heldCount, maxedCount = 0, 0, 0
+        local currentPortfolioVal, heldCount = 0, 0
         local bestDip, bestProfitSym, bestProfitPct = nil, nil, -math.huge
 
         if type(prices) == "table" then
             for sym, info in pairs(prices) do
-                if not bestDip or info.ratio < bestDip.ratio then
+                if not held[sym] and (not bestDip or info.ratio < bestDip.ratio) then
                     bestDip = info
                 end
                 local h = held[sym]
                 if h and h.shares > 0 then
                     heldCount = heldCount + 1
-                    if h.shares >= totalSharesCap then maxedCount = maxedCount + 1 end
                     local liveVal = h.shares * info.price
                     currentPortfolioVal = currentPortfolioVal + liveVal
                     local netProfitPct = (h.cost > 0) and (((liveVal * (1 - fee)) / h.cost) - 1) or 0
@@ -3888,7 +3984,6 @@ do
         else
             for _, h in pairs(held) do
                 heldCount = heldCount + 1
-                if h.shares >= totalSharesCap then maxedCount = maxedCount + 1 end
                 currentPortfolioVal = currentPortfolioVal + h.value
             end
         end
@@ -3897,36 +3992,47 @@ do
         if UI.MarketInfoLabel and UI.MarketInfoLabel.Parent then
             if bestDip then
                 UI.MarketInfoLabel.Text = string.format(
-                    "%sNPC Dip: %s ($%.2f | %.0f%%)  ·  Held: %d/%d (%d Max)",
-                    scopeLabel, bestDip.sym, bestDip.price, bestDip.ratio * 100, heldCount, NpcStockCount, maxedCount
+                    "%sBest Dip: %s (%s | %.0f%%)  ·  Held: %d/%d (No-DCA)",
+                    scopeLabel, bestDip.sym, formatSharePrice(bestDip.price), bestDip.ratio * 100, heldCount, NpcStockCount
                 )
             else
-                UI.MarketInfoLabel.Text = string.format("%sNPC Market: %d/%d Held", scopeLabel, heldCount, NpcStockCount)
+                UI.MarketInfoLabel.Text = string.format("%sNPC Swing: %d/%d Held (No-DCA)", scopeLabel, heldCount, NpcStockCount)
             end
         end
         if UI.MarketSubLabel and UI.MarketSubLabel.Parent then
             local plTxt = bestProfitSym and string.format("Top: %s (%s%.1f%%)", bestProfitSym, bestProfitPct >= 0 and "+" or "", bestProfitPct * 100) or "Top: --"
             local subModeStr = Settings.SubAutoStocks and "Main+Subs" or "Main Only"
             UI.MarketSubLabel.Text = string.format(
-                "Alloc %.0f%% (%s | TP +%.0f%%): %s  ·  Port: %s  ·  %s",
-                allocPct * 100, subModeStr, minTP * 100, formatMoney(cycleAllocBudget), formatMoney(currentPortfolioVal), plTxt
+                "Alloc %.0f%% (%s | Dip<=%.0f%% | TP +%.0f%%): %s · Port: %s · %s",
+                allocPct * 100, subModeStr, dipPct * 100, minTP * 100, formatMoney(cycleAllocBudget), formatMoney(currentPortfolioVal), plTxt
+            )
+        end
+        if UI.ProxyStatusLabel and UI.ProxyStatusLabel.Parent then
+            local _, wlCount = Stock.parseProxyWhitelist(Settings.ProxyWhitelist)
+            local pState = Settings.AutoBuyProxy and "AKTIF" or "OFF"
+            UI.ProxyStatusLabel.Text = string.format(
+                "Proxy Hold [%s]: %d target · Pegang %d saham (%s) · Never Auto-Sell",
+                pState, wlCount, proxyHeldCnt, formatMoney(proxyHeldVal)
             )
         end
     end
 
-    function Stock.runTrader(state, scanOnly)
+    -- ==========================================
+    -- ONE-SHOT NPC SWING TRADER (ZERO DCA: 1x BUY ON DEEP DIP -> HOLD -> 100% SELL AT TP)
+    -- ==========================================
+    function Stock.runTrader(state)
         if type(state) ~= "table" then return false end
         local isSub = (state.isSub == true)
-        if not scanOnly and isSub and not Settings.SubAutoStocks then
+        if isSub and not Settings.SubAutoStocks then
             return false
         end
 
         local cid = getCid(state)
-        if not scanOnly and onCooldown("StockTrader_" .. cid, 4.5) then
+        if onCooldown("StockTrader_" .. cid, 4.5) then
             return false
         end
 
-        local prices = Stock.getMarketPrices(scanOnly == true)
+        local prices = Stock.getMarketPrices(false)
         if type(prices) ~= "table" or next(prices) == nil then return false end
 
         local held = Stock.extractHoldings(state.holdings)
@@ -3937,41 +4043,26 @@ do
         local tag = isSub and ("[" .. tostring(state.name or "Sub") .. "] ") or ""
 
         if book.lastTickSeen and curTick < book.lastTickSeen then
-            table.clear(book.lastBuyPrice)
-            table.clear(book.lastBuyTick)
             table.clear(book.lastSellTick)
-            table.clear(book.lastSellPrice)
         end
         book.lastTickSeen = curTick
 
-        for sym in pairs(prices) do
-            if not held[sym] then
-                book.lastBuyPrice[sym] = nil
-                book.lastSellPrice[sym] = nil
-            end
-        end
-
         local allocPct = math.clamp(roundStep(tonumber(Settings.StockAllocPct) or 0.20, 0.05), 0.05, 1.00)
-        local isFullInvestMode = (allocPct >= 0.95)
         local safeCashNow, cycleAllocBudget = computeStockBudget(state, allocPct)
 
-        if scanOnly or not Runtime.IsCyclingSubs then
+        if not Runtime.IsCyclingSubs then
             Stock.refreshMonitorUI(state, prices)
         end
 
-        if scanOnly or not Settings.AutoStocks then return false end
+        if not Settings.AutoStocks then return false end
 
-        local intervalTicks = math.clamp(math.floor(tonumber(Settings.StockTradeIntervalTicks) or 1), 1, 10)
-        local minSellProfit = math.clamp(tonumber(Settings.StockSellMinProfitPct) or 0.05, 0.05, 0.50)
-        local sellStepPct = math.clamp(tonumber(Settings.StockSellStepPct) or 0.05, 0.02, 0.20)
-        local sellChunkPct = math.clamp(tonumber(Settings.StockSellChunkPct) or 1.00, 0.20, 1.00)
+        local minSellProfit = math.clamp(tonumber(Settings.StockSellMinProfitPct) or 0.05, 0.05, 0.30)
+        local buyDipPct = math.clamp(tonumber(Settings.StockBuyDipPct) or 0.90, 0.75, 0.96)
         local tradedAny = false
         local soldAny = false
         local prevStateTime = Runtime.LastStateTime
 
-        -- ==========================================
-        -- FASE 1: LANGSUNG JUAL SAHAM NPC YANG UNTUNG BERSIH >= 5% (ATAU SLIDER TP)
-        -- ==========================================
+        -- FASE 1: INSTANT 100% TAKE-PROFIT (JUAL ALL BEGITU UNTUNG BERSIH >= TARGET)
         local sellQueue = {}
         for sym, h in pairs(held) do
             local info = prices[sym]
@@ -3979,22 +4070,13 @@ do
                 local liveVal = h.shares * info.price
                 local netProfitPct = ((liveVal * (1 - fee)) / h.cost) - 1
                 if netProfitPct >= minSellProfit then
-                    local lastSellTick = book.lastSellTick[sym]
-                    local lastSellPrice = book.lastSellPrice[sym]
-                    local instantFullSell = (sellChunkPct >= 0.99)
-                    local periodicDue = (not lastSellTick) or ((curTick - lastSellTick) >= intervalTicks)
-                    local extraPump = (lastSellPrice ~= nil) and (info.price >= lastSellPrice * (1 + sellStepPct))
-
-                    if instantFullSell or periodicDue or extraPump then
-                        table.insert(sellQueue, {
-                            sym = sym,
-                            key = info.key,
-                            info = info,
-                            h = h,
-                            liveVal = liveVal,
-                            netProfitPct = netProfitPct,
-                        })
-                    end
+                    table.insert(sellQueue, {
+                        sym = sym,
+                        key = info.key,
+                        info = info,
+                        liveVal = liveVal,
+                        netProfitPct = netProfitPct,
+                    })
                 end
             end
         end
@@ -4003,38 +4085,21 @@ do
             return a.netProfitPct > b.netProfitPct
         end)
 
-        local maxSellOps = isSub and 4 or 6
-        local soldOps = 0
         for _, item in ipairs(sellQueue) do
-            if soldOps >= maxSellOps then break end
-            local frac = sellChunkPct
-            local estSharesSold = math.floor(item.h.shares * frac)
-            local estValLeft = item.liveVal * (1 - frac)
-            if frac >= 0.99 or estSharesSold < 1 or (item.h.shares - estSharesSold) <= 2 or estValLeft < 1000 then
-                frac = 1.0
-            end
-
-            local ok, r2, r3 = safeInvoke("SellShares", item.key, frac)
+            local ok, r2, r3 = safeInvoke("SellShares", item.key, 1.0)
             if ok == true then
-                soldOps = soldOps + 1
                 tradedAny = true
                 soldAny = true
                 local cashGot = (r2 == nil) and tonumber(r3) or tonumber(r2)
-                local proceeds = cashGot or (item.liveVal * frac * (1 - fee))
+                local proceeds = cashGot or (item.liveVal * (1 - fee))
                 safeCashNow = safeCashNow + proceeds
                 cycleAllocBudget = math.floor(safeCashNow * allocPct)
                 book.lastSellTick[item.sym] = curTick
-                book.lastSellPrice[item.sym] = item.info.price
+                held[item.sym] = nil
 
-                if frac >= 1.0 then
-                    book.lastBuyPrice[item.sym] = nil
-                    book.lastBuyTick[item.sym] = nil
-                end
-
-                local pctTag = (frac >= 1.0) and "ALL" or string.format("%.0f%%", frac * 100)
                 pushLog(string.format(
-                    "%sSELL %s (%s) @ $%.2f (+%.1f%% | +%s)",
-                    tag, item.sym, pctTag, item.info.price, item.netProfitPct * 100, formatMoney(proceeds)
+                    "%sSELL ALL %s @ %s (+%.1f%% | +%s)",
+                    tag, item.sym, formatSharePrice(item.info.price), item.netProfitPct * 100, formatMoney(proceeds)
                 ))
                 task.wait(0.14)
             else
@@ -4046,81 +4111,27 @@ do
             end
         end
 
-        -- ==========================================
-        -- FASE 2: BELI AWAL & SIMPLE DCA TIAP SAHAM YANG MASIH MINUS
-        -- (Khusus Main saat sedang mengejar dana Megaproject, jeda beli baru; semua Subsidiari tetap full DCA!)
-        -- ==========================================
+        -- FASE 2: ONE-SHOT SWING ENTRY (ZERO DCA — HANYA BELI SAHAM YANG BELUM DIMILIKI)
         local pauseMainBuysForEmpire = (not isSub) and Runtime.MainNeedsEmpireCash and Settings.AutoMegaproject
         if not pauseMainBuysForEmpire and cycleAllocBudget >= 100 and safeCashNow >= 100 then
-            local buyDipPct = math.clamp(tonumber(Settings.StockBuyDipPct) or 0.96, 0.70, 1.00)
-            local dcaDropPct = math.clamp(tonumber(Settings.StockDcaDropPct) or 0.01, 0.01, 0.20)
-            local tranchePct = math.clamp(tonumber(Settings.StockBuyTranchePct) or 0.25, 0.10, 1.00)
-
+            -- Fix #9: Jika slider dip <= 82%, langsung anggap super dalam tanpa tunggu pantulan ekstra
+            local deepCutRatio = (buyDipPct <= 0.82) and buyDipPct or math.min(0.84, buyDipPct - 0.03)
             local buyQueue = {}
+
             for sym, info in pairs(prices) do
-                local h = held[sym]
-                local ownedShares = (h and h.shares) or 0
-                local remainingShares = math.max(0, totalSharesCap - ownedShares)
-                local lastBuyTick = book.lastBuyTick[sym]
-                local lastSellTick = book.lastSellTick[sym]
-                local periodicDue = (not lastBuyTick) or ((curTick - lastBuyTick) >= intervalTicks)
-                local justSold = (lastSellTick ~= nil) and ((curTick - lastSellTick) < math.max(2, intervalTicks))
-
-                if periodicDue and not justSold and remainingShares >= 1 then
-                    if ownedShares <= 0 then
-                        if info.ratio <= buyDipPct or info.change30 <= -(1 - buyDipPct) then
+                if not held[sym] then
+                    local lastSellTick = book.lastSellTick[sym]
+                    local justSold = (lastSellTick ~= nil) and ((curTick - lastSellTick) < 2)
+                    if not justSold and info.ratio <= buyDipPct then
+                        local isSuperDeep = (info.ratio <= deepCutRatio)
+                        local isStabilizing = (info.change >= 0) or (info.change30 <= -0.06 and info.change >= -0.005)
+                        if isSuperDeep or isStabilizing then
+                            local score = ((1 - info.ratio) * 200) + (info.vol * 75) + (isSuperDeep and 30 or 0)
                             table.insert(buyQueue, {
                                 sym = sym,
                                 key = info.key,
                                 info = info,
-                                modeTag = "BUY",
-                                dropPct = math.max(1 - info.ratio, -info.change30),
-                                priorityScore = 180 + (1 - info.ratio) * 100 + math.max(0, -info.change30) * 60,
-                                remainingShares = remainingShares,
-                            })
-                        elseif isFullInvestMode and info.ratio <= 1.00 then
-                            table.insert(buyQueue, {
-                                sym = sym,
-                                key = info.key,
-                                info = info,
-                                modeTag = "INVEST",
-                                dropPct = math.max(0, 1 - info.ratio),
-                                priorityScore = 100 + (1.00 - info.ratio) * 90,
-                                remainingShares = remainingShares,
-                            })
-                        end
-                    else
-                        local liveVal = h.shares * info.price
-                        local netProfitPct = (h.cost > 0) and (((liveVal * (1 - fee)) / h.cost) - 1) or 0
-                        local isStillMinus = (info.price < h.avgPrice) or (netProfitPct < 0)
-                        local refBuy = book.lastBuyPrice[sym] or h.avgPrice
-                        local dropFromAvg = (h.avgPrice - info.price) / math.max(0.01, h.avgPrice)
-                        local dropFromRef = (refBuy - info.price) / math.max(0.01, refBuy)
-
-                        local shouldDca = isStillMinus and (
-                            Settings.StockDcaWhileNegative == true
-                            or dropFromRef >= dcaDropPct
-                        )
-
-                        if shouldDca then
-                            table.insert(buyQueue, {
-                                sym = sym,
-                                key = info.key,
-                                info = info,
-                                modeTag = "DCA",
-                                dropPct = math.max(0, dropFromAvg),
-                                priorityScore = 260 + (math.max(0, dropFromAvg) * 180) + math.max(0, 1 - info.ratio) * 40,
-                                remainingShares = remainingShares,
-                            })
-                        elseif isFullInvestMode and info.ratio <= 0.99 and netProfitPct < (minSellProfit * 0.5) then
-                            table.insert(buyQueue, {
-                                sym = sym,
-                                key = info.key,
-                                info = info,
-                                modeTag = "INVEST",
-                                dropPct = math.max(0, 1 - info.ratio),
-                                priorityScore = 90 + math.max(0, 1 - info.ratio) * 70,
-                                remainingShares = remainingShares,
+                                score = score,
                             })
                         end
                     end
@@ -4129,56 +4140,40 @@ do
 
             if #buyQueue > 0 then
                 table.sort(buyQueue, function(a, b)
-                    return a.priorityScore > b.priorityScore
+                    return a.score > b.score
                 end)
 
                 local remainingBudget = math.min(cycleAllocBudget, safeCashNow)
-                local maxBuyOps = isFullInvestMode and math.min(#buyQueue, 6) or (isSub and 2 or 3)
-                local boughtOps = 0
+                local maxPicks = math.min(#buyQueue, (allocPct >= 0.95) and 4 or 3)
 
-                for idx, cand in ipairs(buyQueue) do
-                    if boughtOps >= maxBuyOps or remainingBudget < 100 then break end
+                for i = 1, maxPicks do
+                    if remainingBudget < 100 then break end
+                    local cand = buyQueue[i]
+                    local slotsLeft = (maxPicks - i) + 1
+                    local targetCash = math.floor(remainingBudget / slotsLeft)
+                    local maxCashForCap = math.floor((totalSharesCap * cand.info.price) / math.max(0.01, 1 - fee))
+                    local spendDollars = math.floor(math.min(remainingBudget, math.max(100, targetCash), maxCashForCap))
 
-                    local maxCashForCap = math.floor((cand.remainingShares * cand.info.price) / math.max(0.01, 1 - fee))
-                    if maxCashForCap >= 100 then
-                        local trancheCash = math.floor(cycleAllocBudget * tranchePct)
-                        if isFullInvestMode then
-                            local slotsRem = math.max(1, math.min(maxBuyOps - boughtOps, (#buyQueue - idx) + 1))
-                            trancheCash = math.max(trancheCash, math.floor(remainingBudget / slotsRem))
-                        end
-                        local spendDollars = math.floor(math.min(remainingBudget, math.max(100, trancheCash), maxCashForCap))
+                    if spendDollars >= 100 then
+                        local ok, r2, r3, r4 = safeInvoke("BuyShares", cand.key, spendDollars)
+                        if ok == true then
+                            tradedAny = true
+                            local cashUsed = (r2 == nil) and tonumber(r4) or tonumber(r3)
+                            local actualSpent = cashUsed or spendDollars
+                            trackSpend(state, actualSpent, false)
+                            remainingBudget = math.max(0, remainingBudget - actualSpent)
+                            safeCashNow = math.max(0, safeCashNow - actualSpent)
 
-                        if spendDollars >= 100 then
-                            local ok, r2, r3, r4 = safeInvoke("BuyShares", cand.key, spendDollars)
-                            if ok == true then
-                                boughtOps = boughtOps + 1
-                                tradedAny = true
-                                local cashUsed = (r2 == nil) and tonumber(r4) or tonumber(r3)
-                                local actualSpent = cashUsed or spendDollars
-                                trackSpend(state, actualSpent, false)
-                                remainingBudget = math.max(0, remainingBudget - actualSpent)
-                                safeCashNow = math.max(0, safeCashNow - actualSpent)
-                                book.lastBuyPrice[cand.sym] = cand.info.price
-                                book.lastBuyTick[cand.sym] = curTick
-
-                                if cand.modeTag == "DCA" then
-                                    pushLog(string.format(
-                                        "%sDCA %s %s @ $%.2f (-%.1f%% avg)",
-                                        tag, cand.sym, formatMoney(actualSpent), cand.info.price, cand.dropPct * 100
-                                    ))
-                                else
-                                    pushLog(string.format(
-                                        "%s%s %s %s @ $%.2f (%.0f%% base)",
-                                        tag, cand.modeTag, cand.sym, formatMoney(actualSpent), cand.info.price, cand.info.ratio * 100
-                                    ))
-                                end
-                                task.wait(0.14)
-                            else
-                                local errKey = "BuyErr_" .. cid .. "_" .. cand.sym
-                                if isCooldownReady(errKey) then
-                                    setCooldown(errKey, 30)
-                                    pushLog(string.format("%sBuy %s err: %s", tag, cand.sym, tostring(r2)))
-                                end
+                            pushLog(string.format(
+                                "%sSWING BUY %s %s @ %s (%.0f%% base)",
+                                tag, cand.sym, formatMoney(actualSpent), formatSharePrice(cand.info.price), cand.info.ratio * 100
+                            ))
+                            task.wait(0.14)
+                        else
+                            local errKey = "BuyErr_" .. cid .. "_" .. cand.sym
+                            if isCooldownReady(errKey) then
+                                setCooldown(errKey, 30)
+                                pushLog(string.format("%sBuy %s err: %s", tag, cand.sym, tostring(r2)))
                             end
                         end
                     end
@@ -4191,18 +4186,204 @@ do
         end
         return tradedAny
     end
+
+    -- ==========================================
+    -- AUDITED PROXY STOCK AUTO-BUYER (Fix #2 + Step-Down Anti-Gagal + Per-Target Cooldown)
+    -- ==========================================
+    local function entryMatchesWhitelist(entry, wlTokens)
+        local fields = {
+            entry.sym,
+            entry.name,
+            entry.owner,
+            entry.ownerName,
+            entry.playerName,
+            entry.displayName,
+            entry.username,
+            entry.userId,
+            entry.ownerId,
+            entry.playerId,
+            entry.uid,
+            entry.companyId,
+            entry.key,
+        }
+        for _, f in ipairs(fields) do
+            if f ~= nil then
+                local low = string.lower((tostring(f):gsub("^%s+", ""):gsub("%s+$", "")))
+                if low ~= "" then
+                    if wlTokens[low] then
+                        return true
+                    end
+                    local stripped = low:match("^[^:]+:(.+)$")
+                    if stripped and wlTokens[stripped] then
+                        return true
+                    end
+                end
+            end
+        end
+        return false
+    end
+
+    local function isFloatCapError(msg)
+        if type(msg) ~= "string" then return false end
+        local low = string.lower(msg)
+        if low:find("cash") or low:find("money") or low:find("fund") or low:find("afford") then
+            return false
+        end
+        return low:find("share") ~= nil
+            or low:find("float") ~= nil
+            or low:find("avail") ~= nil
+            or low:find("left") ~= nil
+            or low:find("remain") ~= nil
+            or low:find("exceed") ~= nil
+            or low:find("limit") ~= nil
+            or low:find("max") ~= nil
+    end
+
+    function Stock.runProxyBuyer(state)
+        if not Settings.AutoBuyProxy then return false end
+        if type(state) ~= "table" or state.isSub == true then return false end
+
+        local wlTokens, wlCount = Stock.parseProxyWhitelist(Settings.ProxyWhitelist)
+        if wlCount == 0 then return false end
+        if onCooldown("ProxyBuyer", 4.5) then return false end
+
+        local _, rawMarket = Stock.getMarketData(false)
+        if type(rawMarket) ~= "table" or #rawMarket == 0 then return false end
+
+        local cid = getCid(state)
+        local myUid = tostring((LocalPlayer and LocalPlayer.UserId) or "")
+        local myName = string.lower(tostring((LocalPlayer and LocalPlayer.Name) or ""))
+        local myCompName = string.lower((tostring(state.name or ""):gsub("^%s+", ""):gsub("%s+$", "")))
+        local fee = tonumber(GameConfig.SHARE_FEE) or 0.0025
+
+        local allocPct = math.clamp(roundStep(tonumber(Settings.ProxyAllocPct) or 0.80, 0.05), 0.10, 1.00)
+        local safeCashNow, budget = computeStockBudget(state, allocPct)
+        if budget < 100 or safeCashNow < 100 then return false end
+
+        local matches = {}
+        for _, v in ipairs(rawMarket) do
+            if type(v) == "table" and v.kind ~= "npc" and type(v.key) == "string" and v.key ~= "" then
+                local price = tonumber(v.price) or 0
+                local retryKey = "ProxyBuyRetry_" .. v.key
+
+                if price > 0 and isCooldownReady(retryKey) then
+                    local vOwnerId = v.userId or v.ownerId or v.playerId or v.uid
+                    local vOwnerName = v.owner or v.ownerName or v.playerName or v.username
+                    local vCompName = string.lower((tostring(v.name or ""):gsub("^%s+", ""):gsub("%s+$", "")))
+
+                    local isSelf = (v.mine == true)
+                        or (v.isMine == true)
+                        or (v.companyId ~= nil and tostring(v.companyId) == cid)
+                        or (vOwnerId ~= nil and myUid ~= "" and tostring(vOwnerId) == myUid)
+                        or (vOwnerName ~= nil and myName ~= "" and string.lower(tostring(vOwnerName)) == myName)
+                        or (state.ipo and myCompName ~= "" and vCompName == myCompName)
+
+                    if not isSelf and entryMatchesWhitelist(v, wlTokens) then
+                        local availShares = tonumber(v.available)
+                            or tonumber(v.floatShares)
+                            or tonumber(v.sharesLeft)
+                            or tonumber(v.forSale)
+                            or tonumber(v.freeShares)
+                            or tonumber(v.float)
+                            or tonumber(v.avail)
+                            or tonumber(v.remaining)
+                            or tonumber(v.openShares)
+
+                        if availShares ~= nil and availShares < 1 then
+                            setCooldown(retryKey, 45)
+                        else
+                            table.insert(matches, {
+                                key = v.key,
+                                sym = tostring(v.sym or v.name or v.key),
+                                name = tostring(v.name or v.sym or v.key),
+                                price = price,
+                                availShares = availShares,
+                            })
+                        end
+                    end
+                end
+            end
+        end
+
+        if #matches == 0 then return false end
+
+        table.sort(matches, function(a, b)
+            return a.price < b.price
+        end)
+
+        local remaining = math.min(budget, safeCashNow)
+        local boughtAny = false
+        local prevStateTime = Runtime.LastStateTime
+
+        for i, target in ipairs(matches) do
+            if remaining < 100 then break end
+            local slotsLeft = (#matches - i) + 1
+            local slice = math.floor(remaining / slotsLeft)
+            local maxCashAvail = target.availShares
+                and math.floor((target.availShares * target.price) / math.max(0.01, 1 - fee))
+                or remaining
+            local spendDollars = math.floor(math.min(remaining, math.max(100, slice), maxCashAvail))
+
+            if spendDollars >= 100 then
+                local ok, r2, r3, r4 = false, nil, nil, nil
+                local tryAmt = spendDollars
+
+                -- Step-down anti-gagal (hingga 3x bagi 2 bila server menolak order melebihi sisa float)
+                for attempt = 1, 4 do
+                    ok, r2, r3, r4 = safeInvoke("BuyShares", target.key, tryAmt)
+                    if ok == true then
+                        break
+                    end
+                    if attempt < 4 and tryAmt >= 200 and isFloatCapError(r2) then
+                        tryAmt = math.max(100, math.floor(tryAmt * 0.5))
+                        task.wait(0.08)
+                    else
+                        break
+                    end
+                end
+
+                if ok == true then
+                    boughtAny = true
+                    local cashUsed = (r2 == nil) and tonumber(r4) or tonumber(r3)
+                    local actualSpent = cashUsed or tryAmt
+                    trackSpend(state, actualSpent, false)
+                    remaining = math.max(0, remaining - actualSpent)
+                    -- Jika semua float yang terbaca sudah terbeli habis, beri jeda tenang 15 dtk
+                    if target.availShares and tryAmt >= maxCashAvail then
+                        setCooldown("ProxyBuyRetry_" .. target.key, 15)
+                    end
+                    pushLog(string.format("PROXY BORONG %s (%s) @ %s [HOLD]", target.sym, formatMoney(actualSpent), formatSharePrice(target.price)))
+                    task.wait(0.15)
+                else
+                    -- Fix #2: Cooldown beli per saham (45 dtk) agar 0 spam remote saat float habis
+                    setCooldown("ProxyBuyRetry_" .. target.key, 45)
+                    local errKey = "ProxyBuyErr_" .. target.key
+                    if isCooldownReady(errKey) then
+                        setCooldown(errKey, 60)
+                        if r2 then
+                            pushLog(string.format("Proxy %s wait: %s", target.sym, tostring(r2)))
+                        end
+                    end
+                end
+            end
+        end
+
+        if boughtAny then
+            local updated = waitForStateUpdate(prevStateTime, 0.55, cid)
+            if not Runtime.IsCyclingSubs then
+                Stock.refreshMonitorUI(updated or state, Runtime.CachedMarket)
+            end
+        end
+        return boughtAny
+    end
 end
 
 -- ==========================================
--- EXACT PageGroup SUBSIDIARIES ENGINE:
--- - Zero Empty Slots (Parallel Found HQ "ME" 15% Tax & Live state.acquisitions Acquire)
--- - Direct 2-Way TransferCash(fromId, toId, amt) from Main without switching
--- - Parallel Kickstart (20%) + MaxedOverflow (100%) + Megaproject Funneling
+-- EXACT PageGroup SUBSIDIARIES ENGINE (Fix #4 Debt-Safe Sweep + Fix #5 $2K Rescue Threshold)
 -- ==========================================
 do
     local function getAvailableAcquisitions(state)
         local list = {}
-        -- Gunakan array live state.acquisitions dari PageGroup (harga pasti acq.price & status acq.locked/owned)
         if type(state.acquisitions) == "table" and #state.acquisitions > 0 then
             for _, acq in ipairs(state.acquisitions) do
                 if type(acq) == "table" and acq.id ~= nil and acq.owned ~= true and acq.locked ~= true then
@@ -4288,7 +4469,6 @@ do
         return "Group A", 1
     end
 
-    -- Exact PageGroup: TransferCash(tostring(fromId), tostring(toId), math.floor(amount))
     local function exactTransferCash(fromId, toId, amount)
         amount = math.floor(tonumber(amount) or 0)
         if amount < 1000 or not fromId or not toId or tostring(fromId) == tostring(toId) then
@@ -4323,7 +4503,6 @@ do
             return false, "Cash kurang (" .. formatMoney(minTotal) .. ")"
         end
 
-        -- Smart Seed: jika Main tidak sedang antre uang Empire, beri modal awal hingga 10% spendable (cap $25M) agar sub langsung loncat Tier
         local seed = minSeed
         if not (Runtime.MainNeedsEmpireCash and Settings.AutoMegaproject) then
             local smartSeed = math.floor(math.min(spendable - fee, math.max(minSeed, math.min(spendable * 0.10, 25000000))))
@@ -4349,7 +4528,7 @@ do
             trackSpend(state, totalCost, true)
             Runtime.GroupNameIdx = (nameIdx % 26) + 1
             Runtime.SubCreatedAt[string.lower(subName)] = os.clock()
-            Runtime.Cooldowns["CycleSubs"] = 0 -- Kunjungi sub baru langsung di siklus ini!
+            Runtime.Cooldowns["CycleSubs"] = 0
             pushLog(string.format("Founded Sub (ME 15%%): %s (%s)", subName, formatMoney(totalCost)))
             waitForStateUpdate(prevTime, 0.55)
             return true, newSubId or subName
@@ -4357,7 +4536,7 @@ do
         return false, errMsg
     end
 
-    -- Exact Sub -> Main sweep (bisa dipanggil dari cycleCompanies saat sub baru saja selesai mentok)
+    -- Fix #4: Sisakan kas untuk melunasi sisa utang Sub dulu sebelum menyapu surplus 95% ke Main
     function Auto.sweepMaxedSubCash(subState, mainId, snap)
         if type(subState) ~= "table" or subState.isSub ~= true then return false end
         if not Settings.AutoFundSubs then return false end
@@ -4372,7 +4551,9 @@ do
         if onCooldown("SweepSub_" .. subId, 15) then return false end
 
         local spendableSub = getSpendableCash(subState, false)
-        local sendAmt = math.floor(spendableSub * 0.95)
+        local subDebt = LogicHelper.getDebtAmount(subState)
+        local excessCash = spendableSub - subDebt
+        local sendAmt = math.floor(excessCash * 0.95)
         if sendAmt < 15000 then return false end
 
         local ok, errMsg, movedAmt = exactTransferCash(subId, mainId, sendAmt)
@@ -4391,9 +4572,6 @@ do
         return false
     end
 
-    -- Exact Terpusat 2-Arah TransferCash(fromId, toId, amt) langsung dari Main tanpa Switch!
-    -- Fase 1: Tarik 95% kas dari semua Sub mentok -> Main (Sub -> Main)
-    -- Fase 2: Rescue Darurat + Parallel Kickstart (maks 20% saat Main belum mentok) + 100% Overflow (saat Main mentok)
     function Auto.autoFundSubsidiaries(state, isManual)
         if type(state) ~= "table" or state.isSub == true then return 0 end
         local grp = state.group
@@ -4415,7 +4593,7 @@ do
         local now = os.clock()
         local sentCount = 0
 
-        -- FASE A: Tarik Overflow langsung dari semua Sub yang sudah mentok (Sub -> Main)
+        -- FASE A: Tarik Overflow langsung dari semua Sub mentok -> Main (Fix #4: Sisakan dana lunasi debt dulu!)
         if (mode == "MaxedOverflow" or mode == "Aggressive") then
             local anyUnmaxedOther = (not mainMaxed) or (Runtime.MainNeedsEmpireCash and Settings.AutoMegaproject)
             if not anyUnmaxedOther then
@@ -4436,12 +4614,13 @@ do
                         local subId = tostring(comp.id)
                         local telem = Runtime.SubTelemetry[subId]
                         local liveCash = tonumber(comp.cash) or 0
+                        local liveDebt = math.max(0, tonumber(comp.debt) or 0)
                         local liveBuilding = tonumber(comp.building) or 0
                         local isSubMaxed = (telem ~= nil and telem.isFullyMaxed == true and liveBuilding == 0)
 
                         if isSubMaxed and liveCash >= 25000 and (isManual or isCooldownReady("SweepSub_" .. subId)) then
                             local reserveSub = liveCash * Settings.ReservePct
-                            local pullAmt = math.floor((liveCash - reserveSub) * 0.95)
+                            local pullAmt = math.floor((liveCash - reserveSub - liveDebt) * 0.95)
                             if pullAmt >= 15000 then
                                 local ok, _, movedAmt = exactTransferCash(subId, mainId, pullAmt)
                                 if ok then
@@ -4461,7 +4640,8 @@ do
             end
         end
 
-        if spendableMain < 15000 then
+        -- Fix #5: Ambang $2K agar Rescue darurat anti-overdraft tetap bisa jalan walau kas Main < $15K
+        if spendableMain < 2000 then
             if isManual then pushLog("Kirim Duit: Spendable cash Main terlalu kecil") end
             return sentCount
         end
@@ -4478,7 +4658,6 @@ do
         elseif mainMaxed and (mode == "MaxedOverflow" or mode == "Aggressive") then
             effFundPct = 1.00
         elseif (not mainMaxed) and mode == "MaxedOverflow" then
-            -- Parallel Kickstart: maks 20% spendable cash Main untuk melompatkan sub baru/kecil
             effFundPct = 0.20
         else
             effFundPct = math.clamp(tonumber(Settings.SubFundPct) or 0.25, 0.05, 1.00)
@@ -4493,7 +4672,6 @@ do
                 local telem = Runtime.SubTelemetry[subId]
                 local hasFreshTelem = (telem ~= nil) and ((now - (telem.updatedAt or 0)) <= 120)
 
-                -- Baca data live langsung dari state.group.companies (PageGroup verified!)
                 local subCash = tonumber(comp.cash) or (telem and telem.cash) or 0
                 local subDebt = tonumber(comp.debt) or (telem and telem.debt) or 0
                 local subProfit = tonumber(comp.profit) or (telem and telem.profit) or 0
@@ -4530,7 +4708,6 @@ do
                             reason = "overflow mentok"
                         end
                     elseif mode == "MaxedOverflow" and not mainMaxed then
-                        -- Parallel Kickstart untuk sub baru/kecil agar semua sub melesat bareng Main
                         local kickTier = math.min(highestFacTier, math.max(2, subMaxTier + 1))
                         local targetKick = getPairCostForTier(kickTier) * 1.15
                         if subMaxOutNeed > 0 then
@@ -4599,29 +4776,34 @@ do
         end)
 
         local remainingBudget = fundBudget
+        local rescueBudget = spendableMain
         local maxPerCycle = (isManual or mainMaxed) and #candidates or 2
 
         for i = 1, math.min(maxPerCycle, #candidates) do
-            if remainingBudget < 2000 then break end
             local target = candidates[i]
-            local sendAmt = math.floor(math.min(target.need, remainingBudget))
-            if sendAmt >= ((target.prio >= 100) and 1000 or 15000) then
-                local ok, errMsg, movedAmt = exactTransferCash(mainId, target.id, sendAmt)
-                if ok then
-                    remainingBudget = remainingBudget - movedAmt
-                    trackSpend(state, movedAmt, true)
-                    sentCount = sentCount + 1
-                    if Runtime.SubTelemetry[target.id] then
-                        Runtime.SubTelemetry[target.id].cash = (Runtime.SubTelemetry[target.id].cash or 0) + movedAmt
+            local isRescue = (target.prio >= 100)
+            local pool = isRescue and rescueBudget or remainingBudget
+            if pool >= (isRescue and 1000 or 15000) then
+                local sendAmt = math.floor(math.min(target.need, pool))
+                if sendAmt >= (isRescue and 1000 or 15000) then
+                    local ok, errMsg, movedAmt = exactTransferCash(mainId, target.id, sendAmt)
+                    if ok then
+                        rescueBudget = math.max(0, rescueBudget - movedAmt)
+                        remainingBudget = math.max(0, remainingBudget - movedAmt)
+                        trackSpend(state, movedAmt, true)
+                        sentCount = sentCount + 1
+                        if Runtime.SubTelemetry[target.id] then
+                            Runtime.SubTelemetry[target.id].cash = (Runtime.SubTelemetry[target.id].cash or 0) + movedAmt
+                        end
+                        pushLog(string.format("Kirim %s -> %s (%s)", formatMoney(movedAmt), target.name, target.reason))
+                        task.wait(0.22)
+                    else
+                        setCooldown("AutoFundSub", 25)
+                        if isManual and errMsg then
+                            pushLog("Kirim Duit err: " .. tostring(errMsg))
+                        end
+                        break
                     end
-                    pushLog(string.format("Kirim %s -> %s (%s)", formatMoney(movedAmt), target.name, target.reason))
-                    task.wait(0.22)
-                else
-                    setCooldown("AutoFundSub", 25)
-                    if isManual and errMsg then
-                        pushLog("Kirim Duit err: " .. tostring(errMsg))
-                    end
-                    break
                 end
             end
         end
@@ -4663,7 +4845,6 @@ do
             return
         end
 
-        -- Cek Acquire NPC pakai harga live state.acquisitions; jaga agar tidak menguras tabungan Megaproject yang hampir cukup
         local acqBudgetCap = (Runtime.MainNeedsEmpireCash and Settings.AutoMegaproject) and (spendable * 0.40) or spendable
         local availAcq = getAvailableAcquisitions(state)
         for _, acq in ipairs(availAcq) do
@@ -4673,7 +4854,7 @@ do
                 if ok == true then
                     trackSpend(state, acq.cost, true)
                     Runtime.SubCreatedAt[string.lower(tostring(acq.name))] = os.clock()
-                    Runtime.Cooldowns["CycleSubs"] = 0 -- Kunjungi sub hasil Acquire langsung di siklus ini!
+                    Runtime.Cooldowns["CycleSubs"] = 0
                     pushLog(string.format("Acquired Sub: %s (%s)", tostring(acq.name), formatMoney(acq.cost)))
                     waitForStateUpdate(prevTime, 0.55)
                     return
@@ -4685,7 +4866,6 @@ do
             end
         end
 
-        -- Jika Acquire belum terbeli, langsung Found Subsidiary (HQ ME 15% pajak) supaya 0 slot nganggur!
         if Settings.SubBuyMode == "AcquireAndFound" then
             local ok, msg = Auto.tryFoundSubsidiary(state, spendable)
             if not ok then
@@ -4884,7 +5064,7 @@ do
                             subState = getCompanyScopedState(targetId, subState)
 
                             if Settings.AutoStocks and Settings.SubAutoStocks then
-                                pcall(Stock.runTrader, subState, false)
+                                pcall(Stock.runTrader, subState)
                             end
                             subState = getCompanyScopedState(targetId, subState)
 
@@ -4948,6 +5128,9 @@ do
     end
 end
 
+-- ==========================================
+-- === AKHIR PART 1 (TEMPEL PART 2 TEPAT DI BAWAH BARIS INI) ===
+-- ==========================================
 -- ==========================================
 -- === MULAI PART 2 (TEMPEL TEPAT DI BAWAH PART 1) ===
 -- ==========================================
@@ -5689,6 +5872,110 @@ local function addCycle(parent, label, options, defaultIdx, callback, settingKey
     return row, valLbl
 end
 
+-- Fix #7: Text Input Card dengan Live Update (Mobile/Emulator Safe + Debounced Save, Log hanya saat FocusLost)
+local function addTextInput(parent, label, placeholder, initial, onLiveChange, onCommit, settingKey)
+    local current = tostring(initial or "")
+    local lastCommitted = current
+    local programmatic = false
+
+    local card = mk("Frame", {
+        BackgroundColor3 = Theme.Card,
+        BorderSizePixel = 0,
+        Size = UDim2.new(1, 0, 0, 68),
+    }, parent)
+    addCorner(card, 7)
+    addStroke(card, Theme.Border, 1)
+
+    mk("TextLabel", {
+        BackgroundTransparency = 1,
+        Position = UDim2.fromOffset(12, 6),
+        Size = UDim2.new(1, -24, 0, 16),
+        Font = Enum.Font.GothamBold,
+        Text = label,
+        TextColor3 = Theme.Text,
+        TextSize = 12,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        TextTruncate = Enum.TextTruncate.AtEnd,
+    }, card)
+
+    local boxWrap = mk("Frame", {
+        BackgroundColor3 = Theme.Bg,
+        BorderSizePixel = 0,
+        Position = UDim2.fromOffset(10, 26),
+        Size = UDim2.new(1, -20, 0, 34),
+    }, card)
+    addCorner(boxWrap, 6)
+    local boxStroke = addStroke(boxWrap, Theme.Border, 1)
+
+    local box = mk("TextBox", {
+        BackgroundTransparency = 1,
+        ClearTextOnFocus = false,
+        Position = UDim2.fromOffset(10, 0),
+        Size = UDim2.new(1, -20, 1, 0),
+        Font = Enum.Font.GothamMedium,
+        Text = current,
+        PlaceholderText = placeholder or "",
+        PlaceholderColor3 = Theme.Muted,
+        TextColor3 = Theme.Text,
+        TextSize = 13,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        TextTruncate = Enum.TextTruncate.AtEnd,
+    }, boxWrap)
+
+    local function applyValue(newVal, triggerCb, syncBox)
+        local strVal = tostring(newVal or "")
+        local changed = (current ~= strVal)
+        current = strVal
+        if syncBox then
+            programmatic = true
+            box.Text = strVal
+            programmatic = false
+        end
+        if settingKey then
+            Settings[settingKey] = strVal
+        end
+        if triggerCb ~= false and onLiveChange and changed then
+            task.spawn(onLiveChange, strVal)
+        end
+        if changed then
+            scheduleConfigSave()
+        end
+    end
+
+    local function setFromExternal(newVal, triggerCb)
+        lastCommitted = tostring(newVal or "")
+        applyValue(newVal, triggerCb, true)
+    end
+
+    addConn(box:GetPropertyChangedSignal("Text"):Connect(function()
+        if programmatic then return end
+        applyValue(box.Text, true, false)
+    end))
+
+    addConn(box.Focused:Connect(function()
+        boxStroke.Color = Theme.Accent
+    end))
+
+    addConn(box.FocusLost:Connect(function()
+        boxStroke.Color = Theme.Border
+        if not programmatic then
+            local val = tostring(box.Text or "")
+            applyValue(val, true, false)
+            if val ~= lastCommitted then
+                lastCommitted = val
+                if onCommit then
+                    task.spawn(onCommit, val)
+                end
+            end
+        end
+    end))
+
+    if settingKey then
+        UIControls[settingKey] = { set = setFromExternal }
+    end
+    return card, box
+end
+
 -- On-Demand Responsive Slider (0 Idle Global Listeners + Auto Scroll-Lock + PC & Touch)
 local function addSlider(parent, label, minVal, maxVal, step, initial, formatFn, accentColor, callback, settingKey)
     local fillColor = accentColor or Theme.Accent
@@ -5861,14 +6148,15 @@ local refreshProjectionUI
 
 -- ==========================================
 -- 6 PRESET FINAL:
--- 1-3: WITH NPC STOCKS (DCA MINUS + TP 5%)
+-- 1-3: ONE-SHOT NPC SWING (ZERO DCA, 1x BELI DISKON <= 90% -> HOLD -> JUAL ALL +5%)
 -- 4-6: NON-SAHAM (100% FOKUS EKSPANSI FISIK & MEGAPROJECTS)
+-- (Catatan: Preset tidak menimpa setting Proxy Whitelist / AutoBuyProxy akunmu!)
 -- ==========================================
 local Presets = {
     {
-        name = "Preset 1: Fast Legacy + IPO (Saham DCA 5%)",
-        short = "Utang 100% + IPO 50% ($1M) + Paralel Sub (HQ ME 15%) + Mood 4 Director + NPC DCA/TP +5% + Auto SellEmpire (+1 Pt).",
-        desc = "Panen Legacy Point tercepat dengan modal instan IPO & trading saham NPC! Buka/akuisisi Subsidiari paralel begitu slot terbuka (HQ ME pajak 15%), tarik Utang Bank 100% (+ cicil berkala anti ping-pong), GoPublic 50% di $1M, jaga mood 3->4 Director (VH, MC, AO + SL) di 80%+, transfer 2 arah Main <-> Sub (Kickstart 20% -> 100% Overflow), trading 10 Saham NPC di Main + semua Sub (DCA terus jika minus, jual All instan >= +5%), dan begitu legacy.canSell == true langsung Auto SellEmpire() lalu ulang siklus.",
+        name = "Preset 1: Fast Legacy + IPO (Swing 5%)",
+        short = "Utang 100% + IPO 50% ($1M) + Paralel Sub (HQ ME 15%) + Mood 4 Director + NPC One-Shot Swing (+5%) + Auto SellEmpire.",
+        desc = "Panen Legacy Point tercepat dengan modal instan IPO & One-Shot Swing saham NPC (tanpa DCA)! Buka/akuisisi Subsidiari paralel begitu slot terbuka (HQ ME pajak 15%), tarik Utang Bank 100% (+ cicil berkala), GoPublic 50% di $1M, jaga mood 3->4 Director (VH, MC, AO + SL) di 80%+, transfer 2 arah Main <-> Sub (Kickstart 20% -> 100% Overflow), 1x beli saham NPC diskon <= 90% lalu jual All >= +5%, dan begitu legacy.canSell == true langsung Auto SellEmpire().",
         values = {
             ReservePct = 0,
             LoopDelay = 1.5,
@@ -5908,24 +6196,18 @@ local Presets = {
             PriceMode = "Auto",
             AutoStocks = true,
             SubAutoStocks = true,
-            StockDcaWhileNegative = true,
             StockAllocPct = 0.20,
-            StockBuyDipPct = 0.96,
-            StockDcaDropPct = 0.01,
-            StockBuyTranchePct = 0.25,
+            StockBuyDipPct = 0.90,
             StockSellMinProfitPct = 0.05,
-            StockSellStepPct = 0.05,
-            StockSellChunkPct = 1.00,
-            StockTradeIntervalTicks = 1,
             AntiAFK = true,
             UltraFPS = false,
             LowMotion = false,
         },
     },
     {
-        name = "Preset 2: Fast Legacy Privat (Saham DCA 5%)",
-        short = "Utang 100% + Privat (No IPO) + Paralel Sub (HQ ME 15%) + Mood 3 Director + NPC DCA/TP +5% + Auto SellEmpire (+1 Pt).",
-        desc = "Panen Legacy Point 100% Privat tanpa bagi dividen + trading saham NPC! Buka/akuisisi Subsidiari paralel begitu slot terbuka (HQ ME pajak 15%), tarik Utang Bank 100% (+ cicil berkala anti ping-pong), jaga mood 3 Director (VH, MC, AO) di 80%+, transfer 2 arah Main <-> Sub (Kickstart 20% -> 100% Overflow), trading 10 Saham NPC di Main + semua Sub (DCA terus jika minus, jual All instan >= +5%), dan begitu legacy.canSell == true langsung Auto SellEmpire() lalu ulang siklus.",
+        name = "Preset 2: Fast Legacy Privat (Swing 5%)",
+        short = "Utang 100% + Privat (No IPO) + Paralel Sub (HQ ME 15%) + Mood 3 Director + NPC One-Shot Swing (+5%) + Auto SellEmpire.",
+        desc = "Panen Legacy Point 100% Privat tanpa bagi dividen + One-Shot Swing saham NPC (tanpa DCA)! Buka/akuisisi Subsidiari paralel begitu slot terbuka (HQ ME pajak 15%), tarik Utang Bank 100% (+ cicil berkala), jaga mood 3 Director (VH, MC, AO) di 80%+, transfer 2 arah Main <-> Sub (Kickstart 20% -> 100% Overflow), 1x beli saham NPC diskon <= 90% lalu jual All >= +5%, dan begitu legacy.canSell == true langsung Auto SellEmpire().",
         values = {
             ReservePct = 0,
             LoopDelay = 1.5,
@@ -5965,24 +6247,18 @@ local Presets = {
             PriceMode = "Auto",
             AutoStocks = true,
             SubAutoStocks = true,
-            StockDcaWhileNegative = true,
             StockAllocPct = 0.20,
-            StockBuyDipPct = 0.96,
-            StockDcaDropPct = 0.01,
-            StockBuyTranchePct = 0.25,
+            StockBuyDipPct = 0.90,
             StockSellMinProfitPct = 0.05,
-            StockSellStepPct = 0.05,
-            StockSellChunkPct = 1.00,
-            StockTradeIntervalTicks = 1,
             AntiAFK = true,
             UltraFPS = false,
             LowMotion = false,
         },
     },
     {
-        name = "Preset 3: Endgame Max 24/24 (Saham DCA 5%)",
-        short = "Privat + Penuhin Main & semua Sub T6 Lvl 5 + Funnel kas buat 24/24 Megaprojects + NPC DCA/TP +5% + No Auto Sell.",
-        desc = "Khusus push endgame mentok 100% sampai 24/24 Megaprojects + side-income saham NPC! Privat (No IPO) agar 100% profit milik sendiri, jaga mood 3 Director (80%+), paralel penuh 4-6 Subsidiari (HQ ME 15% pajak) dengan Utang 100% yang otomatis lunas begitu unit mentok, trading Saham NPC DCA Minus/TP +5% di semua perusahaan, dan funnel overflow ke Main (Cheapest-First). AutoSellEmpire DIMATIKAN agar kamu jual sendiri kapan pun mau.",
+        name = "Preset 3: Endgame Max 24/24 (Swing 5%)",
+        short = "Privat + Penuhin Main & semua Sub T6 Lvl 5 + Funnel kas buat 24/24 Megaprojects + One-Shot Swing (+5%) + No Auto Sell.",
+        desc = "Khusus push endgame mentok 100% sampai 24/24 Megaprojects + side-income One-Shot Swing NPC (tanpa DCA)! Cocok juga untuk akun Privat pemborong 4 saham proxy (saham proxy 100% aman dari auto-sell). Jaga mood 3 Director (80%+), paralel 4-6 Sub HQ ME (15% pajak), funnel overflow ke Main, dan AutoSellEmpire DIMATIKAN agar kamu jual sendiri kapan pun mau.",
         values = {
             ReservePct = 0,
             LoopDelay = 1.5,
@@ -6022,15 +6298,9 @@ local Presets = {
             PriceMode = "Auto",
             AutoStocks = true,
             SubAutoStocks = true,
-            StockDcaWhileNegative = true,
             StockAllocPct = 0.20,
-            StockBuyDipPct = 0.96,
-            StockDcaDropPct = 0.01,
-            StockBuyTranchePct = 0.25,
+            StockBuyDipPct = 0.90,
             StockSellMinProfitPct = 0.05,
-            StockSellStepPct = 0.05,
-            StockSellChunkPct = 1.00,
-            StockTradeIntervalTicks = 1,
             AntiAFK = true,
             UltraFPS = false,
             LowMotion = false,
@@ -6038,8 +6308,8 @@ local Presets = {
     },
     {
         name = "Preset 4: Fast Legacy + IPO (Non-Saham)",
-        short = "100% Bisnis Fisik (Saham OFF) + Utang 100% + IPO 50% ($1M) + Paralel Sub (HQ ME 15%) + Mood 4 Director + Auto SellEmpire.",
-        desc = "Versi murni Non-Saham dari Preset 1! 100% kas fokus ke bangun/upgrade bisnis fisik tanpa alokasi saham (cycle subsidiari lebih cepat & 0 risiko kas nyangkut floating minus). Langsung buka/akuisisi Subsidiari paralel (HQ ME 15% pajak), tarik Utang Bank 100% (+ cicil berkala), GoPublic 50% di $1M, jaga mood 3->4 Director (VH, MC, AO + SL) di 80%+, transfer 2 arah Main <-> Sub, dan langsung Auto SellEmpire() di +1 Legacy Point.",
+        short = "100% Bisnis Fisik (Saham NPC OFF) + Utang 100% + IPO 50% ($1M) + Paralel Sub (HQ ME 15%) + Mood 4 Director + Auto SellEmpire.",
+        desc = "Versi murni Non-Saham dari Preset 1! 100% kas fokus ke bangun/upgrade bisnis fisik tanpa alokasi saham NPC (cycle subsidiari lebih cepat). Langsung buka/akuisisi Subsidiari paralel (HQ ME 15% pajak), tarik Utang Bank 100% (+ cicil berkala), GoPublic 50% di $1M, jaga mood 3->4 Director (VH, MC, AO + SL) di 80%+, transfer 2 arah Main <-> Sub, dan langsung Auto SellEmpire() di +1 Legacy Point.",
         values = {
             ReservePct = 0,
             LoopDelay = 1.5,
@@ -6079,15 +6349,9 @@ local Presets = {
             PriceMode = "Auto",
             AutoStocks = false,
             SubAutoStocks = false,
-            StockDcaWhileNegative = true,
             StockAllocPct = 0.20,
-            StockBuyDipPct = 0.96,
-            StockDcaDropPct = 0.01,
-            StockBuyTranchePct = 0.25,
+            StockBuyDipPct = 0.90,
             StockSellMinProfitPct = 0.05,
-            StockSellStepPct = 0.05,
-            StockSellChunkPct = 1.00,
-            StockTradeIntervalTicks = 1,
             AntiAFK = true,
             UltraFPS = false,
             LowMotion = false,
@@ -6095,8 +6359,8 @@ local Presets = {
     },
     {
         name = "Preset 5: Fast Legacy Privat (Non-Saham)",
-        short = "100% Bisnis Fisik (Saham OFF) + Utang 100% + Privat (No IPO) + Paralel Sub (HQ ME 15%) + Mood 3 Director + Auto SellEmpire.",
-        desc = "Versi murni Non-Saham dari Preset 2! 100% kas fokus ekspansi fisik & 100% Privat tanpa bagi dividen (cycle subsidiari lebih cepat & 0 risiko kas nyangkut di saham). Langsung buka/akuisisi Subsidiari paralel (HQ ME 15% pajak), tarik Utang Bank 100% (+ cicil berkala), jaga mood 3 Director (VH, MC, AO) di 80%+, transfer 2 arah Main <-> Sub, dan langsung Auto SellEmpire() di +1 Legacy Point.",
+        short = "100% Bisnis Fisik (Saham NPC OFF) + Utang 100% + Privat (No IPO) + Paralel Sub (HQ ME 15%) + Mood 3 Director + Auto SellEmpire.",
+        desc = "Versi murni Non-Saham dari Preset 2! 100% kas fokus ekspansi fisik & 100% Privat tanpa bagi dividen (cycle subsidiari lebih cepat). Langsung buka/akuisisi Subsidiari paralel (HQ ME 15% pajak), tarik Utang Bank 100% (+ cicil berkala), jaga mood 3 Director (VH, MC, AO) di 80%+, transfer 2 arah Main <-> Sub, dan langsung Auto SellEmpire() di +1 Legacy Point.",
         values = {
             ReservePct = 0,
             LoopDelay = 1.5,
@@ -6136,15 +6400,9 @@ local Presets = {
             PriceMode = "Auto",
             AutoStocks = false,
             SubAutoStocks = false,
-            StockDcaWhileNegative = true,
             StockAllocPct = 0.20,
-            StockBuyDipPct = 0.96,
-            StockDcaDropPct = 0.01,
-            StockBuyTranchePct = 0.25,
+            StockBuyDipPct = 0.90,
             StockSellMinProfitPct = 0.05,
-            StockSellStepPct = 0.05,
-            StockSellChunkPct = 1.00,
-            StockTradeIntervalTicks = 1,
             AntiAFK = true,
             UltraFPS = false,
             LowMotion = false,
@@ -6152,8 +6410,8 @@ local Presets = {
     },
     {
         name = "Preset 6: Endgame Max 24/24 (Non-Saham)",
-        short = "100% Bisnis Fisik (Saham OFF) + Privat + Penuhin Main & semua Sub T6 Lvl 5 + 24/24 Megaprojects + No Auto Sell.",
-        desc = "Versi murni Non-Saham dari Preset 3! 100% kas difokuskan ke ekspansi fisik & 24/24 Megaprojects tanpa gangguan pasar saham. Privat (No IPO), jaga mood 3 Director (80%+), paralel penuh 4-6 Subsidiari (HQ ME 15% pajak) dengan Utang 100% yang otomatis lunas saat mentok, lalu menyapu seluruh overflow kas ke Main (Cheapest-First). AutoSellEmpire DIMATIKAN agar kamu jual sendiri kapan pun mau.",
+        short = "100% Bisnis Fisik (Saham NPC OFF) + Privat + Penuhin Main & semua Sub T6 Lvl 5 + 24/24 Megaprojects + No Auto Sell.",
+        desc = "Versi murni Non-Saham dari Preset 3! Ideal untuk 4 akun Proxy IPO (tinggal nyalakan Auto IPO ON) maupun akun Privat yang mau 100% fokus bisnis fisik & 24/24 Megaprojects. Paralel penuh 4-6 Sub HQ ME (15% pajak), Utang 100% auto-lunas saat mentok, funnel kas ke Main (Cheapest-First), dan AutoSellEmpire DIMATIKAN.",
         values = {
             ReservePct = 0,
             LoopDelay = 1.5,
@@ -6193,15 +6451,9 @@ local Presets = {
             PriceMode = "Auto",
             AutoStocks = false,
             SubAutoStocks = false,
-            StockDcaWhileNegative = true,
             StockAllocPct = 0.20,
-            StockBuyDipPct = 0.96,
-            StockDcaDropPct = 0.01,
-            StockBuyTranchePct = 0.25,
+            StockBuyDipPct = 0.90,
             StockSellMinProfitPct = 0.05,
-            StockSellStepPct = 0.05,
-            StockSellChunkPct = 1.00,
-            StockTradeIntervalTicks = 1,
             AntiAFK = true,
             UltraFPS = false,
             LowMotion = false,
@@ -6220,7 +6472,7 @@ local function syncPostSettingChange()
     elseif Runtime.LatestState then
         pcall(Auto.syncDirectorCashFloor, Runtime.LatestState)
     end
-    if not Settings.AutoMegaproject then
+    if not Settings.AutoMegaproject or (Settings.AutoSellEmpire and Settings.AutoSellEmpireMode ~= "Max24") then
         Runtime.MainNeedsEmpireCash = false
     end
     if Runtime.LatestState then
@@ -6297,7 +6549,7 @@ do
         BackgroundTransparency = 1,
         Size = UDim2.new(1, 0, 0, 16),
         Font = Enum.Font.GothamBold,
-        Text = "QUICK SETUP  •  6 PRESET (SAHAM & NON-SAHAM · 1x KLIK)",
+        Text = "QUICK SETUP  •  6 PRESET (SWING & NON-SAHAM · 1x KLIK)",
         TextColor3 = Theme.Gold,
         TextSize = 12,
         TextXAlignment = Enum.TextXAlignment.Left,
@@ -6565,13 +6817,23 @@ addToggle(PageAuto, "Auto Build Megaprojects (24/24 Lv)", Settings.AutoMegaproje
     Settings.AutoMegaproject = v
     if not v then Runtime.MainNeedsEmpireCash = false end
 end, "AutoMegaproject")
-addToggle(PageAuto, "Auto Sell Empire (Legacy Prestige)", Settings.AutoSellEmpire, function(v) Settings.AutoSellEmpire = v end, "AutoSellEmpire")
+addToggle(PageAuto, "Auto Sell Empire (Legacy Prestige)", Settings.AutoSellEmpire, function(v)
+    Settings.AutoSellEmpire = v
+    if v and Settings.AutoSellEmpireMode ~= "Max24" then
+        Runtime.MainNeedsEmpireCash = false
+    end
+end, "AutoSellEmpire")
 addCycle(PageAuto, "Target Auto Sell Empire", {
     { label = "+1 Poin (Tercepat)", value = "Fast1" },
     { label = "+2 Poin Legacy", value = "Fast2" },
     { label = "+3 Poin Legacy", value = "Fast3" },
     { label = "Tunggu 24/24 Megaproject", value = "Max24" },
-}, 1, function(v) Settings.AutoSellEmpireMode = v end, "AutoSellEmpireMode")
+}, 1, function(v)
+    Settings.AutoSellEmpireMode = v
+    if Settings.AutoSellEmpire and v ~= "Max24" then
+        Runtime.MainNeedsEmpireCash = false
+    end
+end, "AutoSellEmpireMode")
 
 -- Boardroom & 3-4 Director Mood Controls (VH, MC, AO + SL Shareholder Rep)
 addToggle(PageAuto, "Auto Boardroom (CEO Inbox & Rival)", Settings.AutoBoardroom, function(v) Settings.AutoBoardroom = v end, "AutoBoardroom")
@@ -6775,8 +7037,9 @@ do
     end)
 end
 
--- === MARKET TAB (ALL-COMPANY EXACT PageMarket NPC STOCK: DCA MINUS + TP 5%-50%) ===
+-- === MARKET TAB (RINGKAS: ONE-SHOT NPC SWING ZERO DCA + PROXY WHITELIST AUTO-BUYER) ===
 do
+    -- 1. Live Monitor Card (NPC Swing)
     local MarketCard = mk("Frame", {
         Name = "MarketMonitorCard",
         BackgroundColor3 = Theme.Header,
@@ -6791,7 +7054,7 @@ do
         Position = UDim2.fromOffset(12, 7),
         Size = UDim2.new(1, -24, 0, 20),
         Font = Enum.Font.GothamBold,
-        Text = "All-NPC Stock Scanner ready (10 NPC)...",
+        Text = "NPC One-Shot Swing ready (Zero DCA)...",
         TextColor3 = Theme.Gold,
         TextSize = 13,
         TextXAlignment = Enum.TextXAlignment.Left,
@@ -6810,9 +7073,10 @@ do
         TextTruncate = Enum.TextTruncate.AtEnd,
     }, MarketCard)
 
-    addToggle(PageMarket, "Auto NPC Stock Bot (Semua 10 Saham NPC)", Settings.AutoStocks, function(v)
+    -- 2. 5 Kontrol Inti One-Shot NPC Swing (Tanpa DCA & Tanpa Tombol Scan)
+    addToggle(PageMarket, "Auto NPC Stock Bot (One-Shot Swing)", Settings.AutoStocks, function(v)
         Settings.AutoStocks = v
-        pushLog(v and "All-NPC Stock Bot AKTIF" or "All-NPC Stock Bot NONAKTIF")
+        pushLog(v and "NPC One-Shot Swing AKTIF (Zero DCA)" or "NPC One-Shot Swing NONAKTIF")
         pcall(Stock.refreshMonitorUI, Runtime.LatestState)
     end, "AutoStocks")
 
@@ -6822,15 +7086,9 @@ do
         pcall(Stock.refreshMonitorUI, Runtime.LatestState)
     end, "SubAutoStocks")
 
-    addToggle(PageMarket, "DCA Terus Selama Saham Masih Minus", Settings.StockDcaWhileNegative, function(v)
-        Settings.StockDcaWhileNegative = v
-        pushLog(v and "Mode DCA: terus beli selama minus" or "Mode DCA: tunggu drop sesuai slider")
-    end, "StockDcaWhileNegative")
-
-    -- 1. Alokasi Reserve 5% - 100% (Kelipatan 5%, Reserve-Safe & Debt-Agnostic)
     addSlider(
         PageMarket,
-        "Alokasi Reserve Saham NPC (5% - 100%)",
+        "Alokasi Kas Saham NPC (5% - 100%)",
         0.05, 1.00, 0.05,
         Settings.StockAllocPct,
         function(v)
@@ -6845,50 +7103,26 @@ do
         "StockAllocPct"
     )
 
-    -- 2. Beli Awal & DCA Berkala (Semua 10 Saham NPC)
     addSlider(
         PageMarket,
-        "Beli Awal Jika Harga <= (dari Base)",
-        0.70, 1.00, 0.02,
+        "Beli 1x Saat Diskon <= (75% - 96% Base)",
+        0.75, 0.96, 0.01,
         Settings.StockBuyDipPct,
         function(v) return string.format("%d%% Base", math.floor(v * 100 + 0.5)) end,
         Theme.Accent,
-        function(v) Settings.StockBuyDipPct = v end,
+        function(v)
+            Settings.StockBuyDipPct = v
+            pcall(Stock.refreshMonitorUI, Runtime.LatestState)
+        end,
         "StockBuyDipPct"
     )
 
     addSlider(
         PageMarket,
-        "DCA Drop Tambahan (Jika DCA Minus OFF)",
-        0.01, 0.20, 0.01,
-        Settings.StockDcaDropPct,
-        function(v) return string.format("-%d%% Drop", math.floor(v * 100 + 0.5)) end,
-        Theme.Accent,
-        function(v) Settings.StockDcaDropPct = v end,
-        "StockDcaDropPct"
-    )
-
-    addSlider(
-        PageMarket,
-        "Porsi Beli Per Transaksi (10% - 100%)",
-        0.10, 1.00, 0.05,
-        Settings.StockBuyTranchePct,
-        function(v)
-            local p = math.floor(v * 100 + 0.5)
-            return p >= 100 and "100% (Full)" or string.format("%d%% Alokasi", p)
-        end,
-        Theme.Accent,
-        function(v) Settings.StockBuyTranchePct = v end,
-        "StockBuyTranchePct"
-    )
-
-    -- 3. Langsung Jual Minimal Untung Bersih 5% - 50% (Bersih Setelah Fee 0.25%)
-    addSlider(
-        PageMarket,
-        "Jual Minimal Untung Bersih (5% - 50%)",
-        0.05, 0.50, 0.05,
+        "Target Jual All Untung Bersih (+5% - +30%)",
+        0.05, 0.30, 0.05,
         Settings.StockSellMinProfitPct,
-        function(v) return string.format("+%d%% TP", math.floor(v * 100 + 0.5)) end,
+        function(v) return string.format("+%d%% All", math.floor(v * 100 + 0.5)) end,
         Theme.Green,
         function(v)
             Settings.StockSellMinProfitPct = v
@@ -6897,51 +7131,75 @@ do
         "StockSellMinProfitPct"
     )
 
-    addSlider(
+    -- 3. Proxy / Player IPO Whitelist Auto-Buyer (Main Only, Hold Permanen / Never Auto-Sell)
+    local ProxyHeader = mk("Frame", {
+        Name = "ProxyBuyerHeader",
+        BackgroundColor3 = Theme.Header,
+        BorderSizePixel = 0,
+        Size = UDim2.new(1, 0, 0, 52),
+    }, PageMarket)
+    addCorner(ProxyHeader, 8)
+    addStroke(ProxyHeader, Theme.Gold, 1.1)
+
+    mk("TextLabel", {
+        BackgroundTransparency = 1,
+        Position = UDim2.fromOffset(12, 6),
+        Size = UDim2.new(1, -24, 0, 18),
+        Font = Enum.Font.GothamBold,
+        Text = "PROXY IPO AUTO-BUYER  •  HOLD PERMANEN (MAIN ONLY)",
+        TextColor3 = Theme.Gold,
+        TextSize = 12,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        TextTruncate = Enum.TextTruncate.AtEnd,
+    }, ProxyHeader)
+
+    UI.ProxyStatusLabel = mk("TextLabel", {
+        BackgroundTransparency = 1,
+        Position = UDim2.fromOffset(12, 26),
+        Size = UDim2.new(1, -24, 0, 18),
+        Font = Enum.Font.GothamMedium,
+        Text = "Proxy Hold [OFF]: 0 target · Never Auto-Sell",
+        TextColor3 = Theme.SubText,
+        TextSize = 11,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        TextTruncate = Enum.TextTruncate.AtEnd,
+    }, ProxyHeader)
+
+    addToggle(PageMarket, "Auto Borong Saham Proxy (Whitelist)", Settings.AutoBuyProxy, function(v)
+        Settings.AutoBuyProxy = v
+        pushLog(v and "Proxy Auto-Buyer AKTIF (Hold Permanen)" or "Proxy Auto-Buyer NONAKTIF")
+        pcall(Stock.refreshMonitorUI, Runtime.LatestState)
+    end, "AutoBuyProxy")
+
+    addTextInput(
         PageMarket,
-        "Jual Tahap Berikut Jika Naik Lagi",
-        0.02, 0.20, 0.01,
-        Settings.StockSellStepPct,
-        function(v) return string.format("+%d%% Step", math.floor(v * 100 + 0.5)) end,
-        Theme.Green,
-        function(v) Settings.StockSellStepPct = v end,
-        "StockSellStepPct"
+        "Whitelist 4 Akun Proxy (Pisah koma: Nama Company / Ticker / User / ID)",
+        "cth: ProxyA, ProxyB, ProxyC, ProxyD",
+        Settings.ProxyWhitelist,
+        function(val)
+            Settings.ProxyWhitelist = val
+            pcall(Stock.refreshMonitorUI, Runtime.LatestState)
+        end,
+        function(val)
+            local _, cnt = Stock.parseProxyWhitelist(val)
+            pushLog("Proxy Whitelist tersimpan (" .. tostring(cnt) .. " target)")
+        end,
+        "ProxyWhitelist"
     )
 
     addSlider(
         PageMarket,
-        "Porsi Jual Per Tahap (100% = Langsung All)",
-        0.20, 1.00, 0.05,
-        Settings.StockSellChunkPct,
+        "Alokasi Kas Main Borong Proxy (10% - 100%)",
+        0.10, 1.00, 0.05,
+        Settings.ProxyAllocPct,
         function(v)
             local p = math.floor(v * 100 + 0.5)
-            return p >= 100 and "100% (All)" or string.format("%d%% Lot", p)
-        end,
-        Theme.Green,
-        function(v) Settings.StockSellChunkPct = v end,
-        "StockSellChunkPct"
-    )
-
-    addSlider(
-        PageMarket,
-        "Interval Berkala Beli / Jual",
-        1, 10, 1,
-        Settings.StockTradeIntervalTicks,
-        function(v)
-            local t = math.floor(v + 0.5)
-            return string.format("%d Tick (%s)", t, formatDurationFromTicks(t))
+            return p >= 100 and "100% (Max)" or string.format("%d%% Kas", p)
         end,
         Theme.Gold,
-        function(v) Settings.StockTradeIntervalTicks = math.floor(v + 0.5) end,
-        "StockTradeIntervalTicks"
+        function(v) Settings.ProxyAllocPct = v end,
+        "ProxyAllocPct"
     )
-
-    addButton(PageMarket, "Scan Semua Saham NPC Sekarang", Theme.Accent, function()
-        if Runtime.LatestState then
-            Stock.runTrader(Runtime.LatestState, true)
-            pushLog("Scan 10 saham NPC selesai!")
-        end
-    end)
 end
 
 -- === PROYEKSI TAB (LIVE NET WORTH PROJECTION MONITOR, 0 FPS DROP) ===
@@ -7317,7 +7575,7 @@ do
     }, CustomCard)
 end
 
--- === MISC TAB (CHECKLIST ANTI-AFK, SAVE CONFIG & AUTO EXECUTE) ===
+-- === MISC TAB (CHECKLIST ANTI-AFK, PER-ACCOUNT SAVE CONFIG & AUTO EXECUTE) ===
 do
     local ChecklistCard = mk("Frame", {
         Name = "MiscChecklistCard",
@@ -7344,7 +7602,7 @@ do
         BackgroundTransparency = 1,
         Size = UDim2.new(1, 0, 0, 16),
         Font = Enum.Font.GothamBold,
-        Text = "CHECKLIST UTAMA  •  AFK, CONFIG & AUTO EXECUTE",
+        Text = "CHECKLIST UTAMA  •  AFK, CONFIG PER-AKUN & AUTO EXEC",
         TextColor3 = Theme.Gold,
         TextSize = 11,
         TextXAlignment = Enum.TextXAlignment.Left,
@@ -7354,7 +7612,7 @@ do
     local r1 = addChecklist(
         ChecklistCard,
         "Anti-AFK (Anti Kick 20 Menit)",
-        "Otomatis cegah idle kick selama AFK lama",
+        "Otomatis cegah idle kick & jaga listing IPO tetap aktif",
         Settings.AntiAFK,
         function(v)
             Settings.AntiAFK = v
@@ -7366,8 +7624,8 @@ do
 
     local r2 = addChecklist(
         ChecklistCard,
-        "Save Config (Simpan Otomatis)",
-        "Simpan semua setting & ukuran panel ke " .. CONFIG_FILE,
+        "Save Config Per-Akun (Anti Bentrok)",
+        "Isolasi per UserId: " .. CONFIG_FILE,
         Settings.SaveConfig,
         function(v)
             Settings.SaveConfig = v
@@ -7384,7 +7642,7 @@ do
     local r3 = addChecklist(
         ChecklistCard,
         "Auto Execute (Auto-Load & Rejoin)",
-        "Otomatis muat config saat masuk & antre ulang saat teleport",
+        "Otomatis muat config akun ini saat masuk & rejoin",
         Settings.AutoExecute,
         function(v)
             Settings.AutoExecute = v
@@ -7408,7 +7666,7 @@ do
         Size = UDim2.new(1, 0, 0, 0),
         AutomaticSize = Enum.AutomaticSize.Y,
         Font = Enum.Font.GothamMedium,
-        Text = "Status: Memeriksa config tersimpan...",
+        Text = "Status: Memeriksa config akun " .. USER_ID_TAG .. "...",
         TextColor3 = Theme.SubText,
         TextSize = 11,
         TextWrapped = true,
@@ -7471,9 +7729,9 @@ addButton(PageMisc, "Reset Ukuran Panel (Default)", Theme.Card, function()
     pushLog("Ukuran panel di-reset ke default")
 end)
 
-addButton(PageMisc, "Dump State, IPO, Empire, Legacy, Group & Board (F9)", Theme.Header, function()
+addButton(PageMisc, "Dump State, IPO, Proxy, Empire, Legacy & Board (F9)", Theme.Header, function()
     local st = Runtime.LatestState or safeInvoke("GetState")
-    print("=== [CorporateHub] STATE SNAPSHOT ===")
+    print("=== [CorporateHub] STATE SNAPSHOT (" .. CONFIG_FILE .. ") ===")
     if type(st) == "table" then
         local snap = LogicHelper.buildCompanySnapshot(st)
         print(string.format(
@@ -7482,7 +7740,7 @@ addButton(PageMisc, "Dump State, IPO, Empire, Legacy, Group & Board (F9)", Theme
             tostring(LogicHelper.isCompanyListed(st)),
             snap.totalUnits, snap.maxUnits, snap.minOwnedTier, snap.maxOwnedTier,
             snap.upgradableCount, formatMoney(snap.estMaxOutCost), tostring(snap.isFullyMaxed),
-            tostring(Runtime.MainIsMaxed), tostring(Runtime.MainNeedsEmpireCash), tostring(type(st.ipo) == "table")
+            tostring(Runtime.MainIsMaxed), tostring(Runtime.MainNeedsEmpireCash), tostring(st.ipo ~= nil and st.ipo ~= false)
         ))
         local grp = type(st.group) == "table" and st.group or nil
         if grp then
@@ -7545,14 +7803,20 @@ addButton(PageMisc, "Dump State, IPO, Empire, Legacy, Group & Board (F9)", Theme
                 ))
             end
         end
-        print("=== [CorporateHub] NPC HOLDINGS (ACTIVE COMPANY) ===")
+        print("=== [CorporateHub] NPC HOLDINGS (ONE-SHOT SWING) ===")
         local fee = tonumber(GameConfig.SHARE_FEE) or 0.0025
         for sym, h in pairs(Stock.extractHoldings(st.holdings)) do
             local netPct = (h.cost > 0) and ((((h.value * (1 - fee)) / h.cost) - 1) * 100) or 0
             print(string.format(
-                "Hold[%s] key=%s shares=%d avg=$%.2f now=$%.2f val=%s cost=%s net=%.2f%%",
-                sym, tostring(h.key), h.shares, h.avgPrice, h.price, formatMoney(h.value), formatMoney(h.cost), netPct
+                "Hold[%s] key=%s shares=%d avg=%s now=%s val=%s cost=%s net=%.2f%%",
+                sym, tostring(h.key), h.shares, formatSharePrice(h.avgPrice), formatSharePrice(h.price), formatMoney(h.value), formatMoney(h.cost), netPct
             ))
+        end
+        print("=== [CorporateHub] PROXY / PLAYER HOLDINGS (PERMANENT HOLD) ===")
+        local proxyHeld, proxyCnt, proxyVal = Stock.extractProxyHoldings(st.holdings)
+        print(string.format("AutoBuyProxy=%s | Whitelist=%q | Held=%d (%s)", tostring(Settings.AutoBuyProxy), tostring(Settings.ProxyWhitelist), proxyCnt, formatMoney(proxyVal)))
+        for key, ph in pairs(proxyHeld) do
+            print(string.format("ProxyHold[%s] sym=%s name=%s shares=%d val=%s", key, ph.sym, ph.name, ph.shares, formatMoney(ph.value)))
         end
     end
     print("=== [CorporateHub] SUB TELEMETRY ===")
@@ -7570,14 +7834,14 @@ addButton(PageMisc, "Dump State, IPO, Empire, Legacy, Group & Board (F9)", Theme
     print("=== [CorporateHub] NPC MARKET SNAPSHOT ===")
     if type(npcPrices) == "table" then
         for sym, info in pairs(npcPrices) do
-            print(string.format("NPC[%s] key=%s price=$%.2f base=$%.2f ratio=%.0f%% chg30=%.1f%%", sym, info.key, info.price, info.base, info.ratio * 100, info.change30 * 100))
+            print(string.format("NPC[%s] key=%s price=%s base=%s ratio=%.0f%% chg=%.2f%%", sym, info.key, formatSharePrice(info.price), formatSharePrice(info.base), info.ratio * 100, info.change * 100))
         end
     end
     print("=== [CorporateHub] ALL REMOTES ===")
     for _, rName in ipairs(Auto.getAllRemoteNames()) do
         print("Remote:", rName)
     end
-    pushLog("Dumped State, IPO, Empire, Legacy, Group & Board ke F9")
+    pushLog("Dumped State, IPO, Proxy, Empire, Legacy & Board ke F9")
 end)
 
 do
@@ -7595,7 +7859,7 @@ do
         Position = UDim2.fromOffset(10, 8),
         Size = UDim2.new(1, -20, 1, -16),
         Font = Enum.Font.Code,
-        Text = "[Ready] Corporate Hub initialized.",
+        Text = "[Ready] Corporate Hub initialized (" .. USER_ID_TAG .. ").",
         TextColor3 = Theme.SubText,
         TextSize = 12,
         LineHeight = 1.15,
@@ -7824,7 +8088,7 @@ refreshProjectionUI = function(state)
 end
 
 -- ==========================================
--- AUTO-LOAD SAVED CONFIG ON STARTUP
+-- AUTO-LOAD PER-ACCOUNT SAVED CONFIG ON STARTUP
 -- ==========================================
 pcall(ConfigMgr.load, UIControls, Main, updateResponsiveScale, false)
 if Settings.AutoTakeLoan and Settings.AutoRepayLoan then
@@ -7834,6 +8098,9 @@ end
 if not Settings.KeepDirectorMood then
     Runtime.DirectorCashFloor.main = 0
     Runtime.DirectorNoDebtHold = false
+end
+if not Settings.AutoMegaproject or (Settings.AutoSellEmpire and Settings.AutoSellEmpireMode ~= "Max24") then
+    Runtime.MainNeedsEmpireCash = false
 end
 
 -- ==========================================
@@ -7912,7 +8179,8 @@ task.spawn(function()
         pushLog("Connected: " .. tostring(st.name or "Company"))
         task.delay(0.5, function()
             if Runtime.Alive and Runtime.LatestState then
-                pcall(Stock.runTrader, Runtime.LatestState, true)
+                local prices = Stock.getMarketData(true)
+                pcall(Stock.refreshMonitorUI, Runtime.LatestState, prices)
             end
         end)
     end
@@ -7936,7 +8204,7 @@ task.spawn(function()
     end
 end)
 
--- Main Automation Loop (Zero-Conflict Priority: IPO + 3-4 Directors + 100% Leverage + DCA/TP 5% + 24/24 Megaprojects + SellEmpire + Parallel Subs)
+-- Main Automation Loop (Fix #3: SellEmpire Prioritas Sebelum Belanja + Fix #10: Pengingat Mode Sub Manual)
 task.spawn(function()
     while Runtime.Alive do
         if type(Runtime.LatestState) ~= "table" or (os.clock() - Runtime.LastStateTime) > 45 then
@@ -7953,8 +8221,19 @@ task.spawn(function()
             Runtime.DirectorCashFloor.main = 0
             Runtime.DirectorNoDebtHold = false
         end
-        if not Settings.AutoMegaproject then
+        if not Settings.AutoMegaproject or (Settings.AutoSellEmpire and Settings.AutoSellEmpireMode ~= "Max24") then
             Runtime.MainNeedsEmpireCash = false
+        end
+
+        -- Fix #10: Pengingat ringan (1x/60s) jika user sedang membuka Sub secara manual saat AutoCycleSubs OFF
+        local curSt = getFreshState()
+        if curSt and curSt.isSub == true and not Settings.AutoCycleSubs then
+            local hasMainFeature = Settings.AutoIPO or Settings.AutoBoardroom or Settings.KeepDirectorMood
+                or Settings.AutoMegaproject or Settings.AutoSellEmpire or Settings.AutoBuyProxy
+                or Settings.AutoBuySubs or Settings.AutoFundSubs or Settings.AutoSellSubs
+            if hasMainFeature and not onCooldown("SubManualWarn", 60) then
+                pushLog("Info: Kamu di Sub (AutoCycleSubs OFF) - fitur Main jeda sementara.")
+            end
         end
 
         local function runStep(enabled, fn)
@@ -7965,46 +8244,60 @@ task.spawn(function()
             end
         end
 
-        -- 1. Sinkronkan Cash Floor & No-Debt Hold Finance Director PALING AWAL
-        runStep(Settings.KeepDirectorMood, Auto.syncDirectorCashFloor)
-
-        -- 2. Klaim gratis, iklan & Auto IPO ($1M GoPublic)
-        runStep(Settings.AutoDailyGoals, Auto.claimDailyAndGoals)
-        runStep(Settings.AutoFreeRewards, Auto.claimFreeRewards)
-        runStep(Settings.AutoAds, Auto.watchAds)
-        runStep(Settings.AutoIPO, Auto.goPublic)
-
-        -- 3. Manajemen Utang Bank (Full Repay ATAU Cicil Berkala + Auto Utang 100% Zero Ping-Pong)
-        if Settings.AutoRepayLoan then
-            runStep(true, Auto.repayLoan)
-        else
-            runStep(Settings.SmartGradualRepay, Auto.smartGradualRepay)
-            runStep(Settings.AutoTakeLoan, Auto.autoTakeLoan)
+        -- 1. Cek Auto SellEmpire() PALING AWAL sebelum belanja (Fix #3: 0 buang kas ke Megaproject/Build saat sudah siap Prestige)
+        local soldEmpire = false
+        if Settings.AutoSellEmpire and Runtime.Alive then
+            local st = getFreshState()
+            if st then
+                local okSell, didSell = pcall(Auto.checkAndSellEmpire, st)
+                if okSell and didSell == true then
+                    soldEmpire = true
+                end
+            end
         end
 
-        -- 4. Kontrak anti-penalty & harga smooth
-        runStep(Settings.AutoContracts, Auto.acceptContracts)
-        runStep(Settings.AutoPricing, Auto.optimizeStorePrices)
+        if not soldEmpire then
+            -- 2. Sinkronkan Cash Floor & No-Debt Hold Finance Director
+            runStep(Settings.KeepDirectorMood, Auto.syncDirectorCashFloor)
 
-        -- 5. Boardroom (CEO Inbox, Rival & Request 3-4 Director termasuk SL Shareholder Rep)
-        runStep(Settings.AutoBoardroom, Auto.handleBoardroom)
-        runStep(Settings.KeepDirectorMood, Auto.maintainDirectorMoods)
+            -- 3. Klaim gratis, iklan & Auto IPO ($1M GoPublic)
+            runStep(Settings.AutoDailyGoals, Auto.claimDailyAndGoals)
+            runStep(Settings.AutoFreeRewards, Auto.claimFreeRewards)
+            runStep(Settings.AutoAds, Auto.watchAds)
+            runStep(Settings.AutoIPO, Auto.goPublic)
 
-        -- 6. Exact PageMarket Saham NPC (DCA terus jika minus + langsung jual All >= +5% untung bersih)
-        runStep(Settings.AutoStocks, Stock.runTrader)
+            -- 4. Manajemen Utang Bank (Full Repay ATAU Cicil Berkala + Auto Utang 100% Zero Ping-Pong)
+            if Settings.AutoRepayLoan then
+                runStep(true, Auto.repayLoan)
+            else
+                runStep(Settings.SmartGradualRepay, Auto.smartGradualRepay)
+                runStep(Settings.AutoTakeLoan, Auto.autoTakeLoan)
+            end
 
-        -- 7. Ekspansi Multi-Region (3x burst), Upgrade, R&D, Megaprojects (24/24) & Auto SellEmpire()
-        runStep(Settings.AutoBuild, Auto.autoBuild)
-        runStep(Settings.AutoUpgrade, Auto.upgradeUnits)
-        runStep(Settings.AutoResearch, Auto.buyResearch)
-        runStep(Settings.AutoMegaproject, Auto.buildMegaprojects)
-        runStep(Settings.AutoSellEmpire, Auto.checkAndSellEmpire)
+            -- 5. Kontrak anti-penalty & harga smooth
+            runStep(Settings.AutoContracts, Auto.acceptContracts)
+            runStep(Settings.AutoPricing, Auto.optimizeStorePrices)
 
-        -- 8. Subsidiari Paralel (HQ ME 15%): jual/beli -> cycle (utang + kontrak + pricing + NPC stock DCA/5% + build/upgrade + sweep maxed) -> transfer 2 arah
-        runStep(Settings.AutoSellSubs, Auto.autoSellSubsidiary)
-        runStep(Settings.AutoBuySubs, Auto.autoBuySubsidiary)
-        runStep(Settings.AutoCycleSubs, Auto.cycleCompanies)
-        runStep(Settings.AutoFundSubs, Auto.autoFundSubsidiaries)
+            -- 6. Boardroom (CEO Inbox, Rival & Request 3-4 Director termasuk SL Shareholder Rep)
+            runStep(Settings.AutoBoardroom, Auto.handleBoardroom)
+            runStep(Settings.KeepDirectorMood, Auto.maintainDirectorMoods)
+
+            -- 7. Proxy IPO Auto-Buyer (Prioritas sebelum NPC/Build) & One-Shot NPC Swing (Zero DCA)
+            runStep(Settings.AutoBuyProxy, Stock.runProxyBuyer)
+            runStep(Settings.AutoStocks, Stock.runTrader)
+
+            -- 8. Ekspansi Multi-Region (3x burst), Upgrade, R&D & Megaprojects (24/24)
+            runStep(Settings.AutoBuild, Auto.autoBuild)
+            runStep(Settings.AutoUpgrade, Auto.upgradeUnits)
+            runStep(Settings.AutoResearch, Auto.buyResearch)
+            runStep(Settings.AutoMegaproject, Auto.buildMegaprojects)
+
+            -- 9. Subsidiari Paralel (HQ ME 15%): jual/beli -> cycle (utang + kontrak + pricing + One-Shot Swing + build/upgrade + sweep maxed) -> transfer 2 arah
+            runStep(Settings.AutoSellSubs, Auto.autoSellSubsidiary)
+            runStep(Settings.AutoBuySubs, Auto.autoBuySubsidiary)
+            runStep(Settings.AutoCycleSubs, Auto.cycleCompanies)
+            runStep(Settings.AutoFundSubs, Auto.autoFundSubsidiaries)
+        end
 
         task.wait(Settings.LoopDelay)
     end
@@ -8019,6 +8312,7 @@ local function cleanup()
     Runtime.DirectorNoDebtHold = false
     Runtime.MainIsMaxed = false
     Runtime.MainNeedsEmpireCash = false
+    Runtime.CachedRawMarket = nil
     Runtime.CachedMarket = nil
 
     for conn in pairs(ActiveDragConns) do
