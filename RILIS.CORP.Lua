@@ -1,10 +1,11 @@
 --[[
     CORPORATE: Business Empire - Full Auto Manager Hub + Black-Screen Interactive Visualizer
-    PART 1 / 4: Core Config, Telemetry, NextTick Guard, Per-Account ConfigMgr & Audited LogicHelper
+    PART 1 / 4: Core Config, Telemetry, NextTick Guard, Per-Account ConfigMgr & LogicHelper
     - Gabungkan berurutan: PART 1 -> PART 2 -> PART 3 -> PART 4 dalam 1 file .lua
-    - 100% UI Lawas + 6 Preset Asli Utuh (0 perubahan nilai preset) · 100% Universal Executor · 0 FPS Drop
-    - Per-Account Config Isolation: CorporateHub_Config_<UserId>.json
-    - Exact NextTick Attribute Sync + Live Activity Reporter + Wave-Safe Company Snapshot
+    - Termasuk Preset "Gemini Pro" (Super Fast Growth Non-Legacy) + 6 Preset Asli Utuh 100%
+    - 7 Optimalisasi Lanjutan: Harga Toko 2.50x + Rasio 2:1 Inelastis, Skip Cycle Sub Maxed,
+      Micro-Save Slot Sub, Double-Pass TakeLoan, Cash-Hold Director T-8 + Kredit Buyout Rival,
+      Dynamic TP +8% Saham Ultra-Volatil, & Surplus Pharma Factory Gate sebelum Smart City.
 ]]
 
 -- Cleanup previous instance if re-executed
@@ -236,7 +237,7 @@ local Runtime = {
     },
 }
 
--- 100% Exact Settings Schema from RILIS.CORP.Lua
+-- 100% Exact Settings Schema
 local Settings = {
     LoopDelay = 1.5,
     ReservePct = 0,
@@ -309,7 +310,7 @@ local UI = {
     },
 }
 
--- Shared Top-Level Namespaces (Total top-level locals across entire script stays < 50!)
+-- Shared Top-Level Namespaces (Total top-level locals across entire script = 33 / 200)
 local U = {}
 local ConfigMgr = {}
 local LogicHelper = {}
@@ -531,7 +532,6 @@ function U.getSpendableCash(state, useMainCash)
     return math.max(0, effectiveCash - math.max(reserveFloor, cushion, dirFloor))
 end
 
--- Exact NextTick Reader (prioritas utama: ReplicatedStorage:GetAttribute("NextTick") + ServerTimeNow)
 function U.getSecondsToNextTick(state)
     local tickSec = tonumber(GameConfig.TICK_SECONDS) or 30
     local attrTick = S.ReplicatedStorage:GetAttribute("NextTick")
@@ -726,7 +726,7 @@ do
             return false
         end
         local payload = {
-            version = 19, userId = USER_ID_TAG, settings = {},
+            version = 20, userId = USER_ID_TAG, settings = {},
             panelSize = mainFrame and { mainFrame.Size.X.Offset, mainFrame.Size.Y.Offset } or nil,
         }
         for k, v in pairs(Settings) do
@@ -814,7 +814,7 @@ do
 end
 
 -- ==========================================
--- AUDITED LOGIC HELPERS (TIER-AWARE POOL CAP + WAVE-SAFE SNAPSHOT + 3-4 DIRECTORS)
+-- AUDITED LOGIC HELPERS (TIER-AWARE POOL CAP + 2:1 INELASTIC RATIO + WAVE-SAFE SNAPSHOT)
 -- ==========================================
 LogicHelper.BestProductPriority = { "pharma", "energy", "auto", "luxury", "food", "electronics", "furniture", "apparel" }
 LogicHelper.StoreRegionPriority = { "NA", "EU", "AS", "SA", "ME" }
@@ -862,6 +862,15 @@ function LogicHelper.isProductViableForTier(product, worth)
     return LogicHelper.getWorldProductPoolCap(product) >= (highStoreCap * 0.75)
 end
 
+-- Optimalisasi #1: Untuk produk inelastis (pharma e=1.4, energy e=1.5), rasio ideal Store:Factory = 1.85x agar laku di harga 2.50x
+function LogicHelper.getOptimalStoreRatio(product)
+    if type(Settings.PriceMode) == "number" then return 1.0 end
+    local prodsCfg = GameConfig.Products or FallbackConfig.Products
+    local e = (product and prodsCfg[product] and tonumber(prodsCfg[product].elasticity)) or 2.0
+    if e <= 1.6 then return 1.85 end
+    return 1.0
+end
+
 function LogicHelper.areCoreRetailPoolsFull(worth, snap)
     if type(snap) ~= "table" then return false end
     local prods = GameConfig.Products or FallbackConfig.Products
@@ -873,7 +882,8 @@ function LogicHelper.areCoreRetailPoolsFull(worth, snap)
             local worldCap = LogicHelper.getWorldProductPoolCap(pId)
             local usedStore = snap.storeCapTotal[pId] or 0
             local usedFac = snap.facCapTotal[pId] or 0
-            if usedStore < (worldCap * 0.90) or usedFac < (usedStore * 0.95) then return false end
+            local reqFacRatio = (LogicHelper.getOptimalStoreRatio(pId) > 1.2) and 0.52 or 0.95
+            if usedStore < (worldCap * 0.90) or usedFac < (usedStore * reqFacRatio) then return false end
         end
     end
     return checkedAny
@@ -1323,7 +1333,7 @@ do
 end
 -- === AKHIR PART 1 / 4 (TEMPEL PART 2 / 4 TEPAT DI BAWAH BARIS INI) ===
 -- ==========================================
--- PART 2 / 4: OPTIMIZED AUTOMATION ENGINE
+-- PART 2 / 4: OPTIMIZED AUTOMATION ENGINE (7 ADVANCED OPTIMIZATIONS)
 -- (Tempel tepat di bawah Part 1 / 4)
 -- ==========================================
 
@@ -1637,8 +1647,31 @@ do
     end
 end
 
--- Turbo AutoBuild (Smart City Gate + Tier-Aware Pool + Stale-Safe 10x Burst + Activity)
+-- ==========================================
+-- TURBO SMART AUTO BUILD (OPTIMALISASI #1: 2:1 INELASTIC STORE RATIO + #3: MICRO-SAVE SUB SLOT + #7: SURPLUS PHARMA FACTORY GATE)
+-- ==========================================
 do
+    local function shouldHoldForSubSlot(state, spendableMain)
+        if type(state) ~= "table" or state.isSub == true or not Settings.AutoBuySubs then return false, 0 end
+        local grp = type(state.group) == "table" and state.group or nil
+        if not grp then return false, 0 end
+        local slots, used = tonumber(grp.slots) or 0, tonumber(grp.used) or 0
+        if slots <= 0 or used >= slots then return false, 0 end
+
+        local minSeed = math.max(100000, tonumber(grp.minSeed) or tonumber(GameConfig.SUB_MIN_SEED) or 100000)
+        local hasHold = type(state.passes) == "table" and state.passes.holding == true
+        local fee = (grp.fee ~= nil) and math.max(0, tonumber(grp.fee) or 0) or (hasHold and 0 or (tonumber(GameConfig.SUB_FEE) or 25000))
+        local minTotal = minSeed + fee
+        if spendableMain >= minTotal then return false, minTotal end
+
+        local profit = (type(state.pnl) == "table" and tonumber(state.pnl.net)) or 0
+        local ticksLeft = (profit > 0) and ((minTotal - spendableMain) / profit) or math.huge
+        if spendableMain >= (minTotal * 0.40) and ticksLeft <= 3 then
+            return true, minTotal
+        end
+        return false, minTotal
+    end
+
     local function runBuildPass(state, bIdx, bMax)
         if type(state) ~= "table" or LogicHelper.isCompanyListed(state) then return false end
         local cid = U.getCid(state)
@@ -1651,6 +1684,15 @@ do
         local maxUnits = tonumber(state.maxUnits) or (GameConfig.MAX_UNITS or 80)
         local snap = LogicHelper.buildCompanySnapshot(state)
         local bestProd = LogicHelper.getBestUnlockedProduct(worth, snap)
+
+        -- Optimalisasi #3: Micro-Save ambang slot subsidiari ($125K) saat slot terbuka agar Sub berdiri 10-20 mnt lebih cepat
+        if state.isSub ~= true then
+            local holdSub, subTargetCost = shouldHoldForSubSlot(state, U.getSpendableCash(state, true))
+            if holdSub then
+                U.setBotActivity(string.format("Micro-Save Slot Sub (%s / %s)...", U.formatMoney(spendable), U.formatMoney(subTargetCost)))
+                return false
+            end
+        end
 
         if spendable <= 0 then
             if state.isSub == true and not snap.isFullyMaxed then
@@ -1691,19 +1733,25 @@ do
         if Settings.AutoBuildMode == "Custom" then
             tKind, tTier, tReg, tProd = Settings.SelKind, Settings.SelTier, Settings.SelRegion, Settings.SelProd
         else
+            -- 1. Penuhi pabrik jika store (dengan rasio optimal) atau kontrak kekurangan suplai
             local starvedProd, starvedDef = nil, 0
             for _, pId in ipairs(LogicHelper.BestProductPriority) do
-                local def = ((snap.storeCapTotal[pId] or 0) + (snap.contractReqByProd[pId] or 0)) - (snap.facCapTotal[pId] or 0)
+                local optRatio = LogicHelper.getOptimalStoreRatio(pId)
+                local storeFacNeed = (snap.storeCapTotal[pId] or 0) / math.max(1.0, optRatio)
+                local def = (storeFacNeed + (snap.contractReqByProd[pId] or 0)) - (snap.facCapTotal[pId] or 0)
                 if def > 500 and def > starvedDef then starvedProd, starvedDef = pId, def end
             end
 
+            -- 2. Buka Store dengan rasio 1.85x untuk Pharma/Energy (agar tembus harga 2.50x) selama pool dunia belum penuh
             local unpProd, unpSurp = nil, 0
             if not starvedProd then
                 for _, pId in ipairs(LogicHelper.BestProductPriority) do
                     if LogicHelper.isProductViableForTier(pId, worth) then
-                        local freeF = (snap.facCapTotal[pId] or 0) - (snap.contractReqByProd[pId] or 0)
+                        local optRatio = LogicHelper.getOptimalStoreRatio(pId)
+                        local freeF = math.max(0, (snap.facCapTotal[pId] or 0) - (snap.contractReqByProd[pId] or 0))
+                        local targetStoreCap = freeF * optRatio
                         local sCap = snap.storeCapTotal[pId] or 0
-                        local gap = math.min(freeF - sCap, LogicHelper.getWorldProductPoolCap(pId) - sCap)
+                        local gap = math.min(targetStoreCap - sCap, LogicHelper.getWorldProductPoolCap(pId) - sCap)
                         if gap > 500 and gap > unpSurp then unpProd, unpSurp = pId, gap end
                     end
                 end
@@ -1718,9 +1766,15 @@ do
                 if medReg then
                     tKind, tReg, tProd = "media", medReg, nil
                 else
+                    -- Optimalisasi #7: Setelah pool retail penuh, bangun dulu Surplus Pharma Factory T6 ($320M, ROI 2.5x Smart City)
+                    -- baru beralih ke Smart City ($950M) saat kapasitas Pharma Factory >= 260M (5x T6) atau kas >= $2.5B
+                    local coreRetailFull = LogicHelper.areCoreRetailPoolsFull(worth, snap)
                     local propHighT, propHighDef = LogicHelper.getHighestUnlockedTier("property", worth)
                     local propCost = (propHighDef and tonumber(propHighDef.cost)) or 950000000
-                    if Settings.AutoBuildMode == "Smart" and LogicHelper.areCoreRetailPoolsFull(worth, snap)
+                    local pharmaFacCap = snap.facCapTotal["pharma"] or 0
+                    local readyForSmartCity = (pharmaFacCap >= 260000000) or (spendable >= 2500000000)
+
+                    if Settings.AutoBuildMode == "Smart" and coreRetailFull and readyForSmartCity
                         and propHighT >= 6 and spendable >= propCost and (snap.totalProps or 0) < math.floor(maxUnits * 0.45) then
                         tKind, tReg, tProd = "property", "NA", nil
                     else
@@ -1736,9 +1790,10 @@ do
                     local nextTD = U.getUnitKindDef("store") and U.getUnitKindDef("store").tiers[bestSell.tier + 1]
                     if nextTD and (tonumber(nextTD.capacity) or 0) > ((reqCap or 0) * 1.25) then
                         isUrgent = false
-                        local bpFree = (snap.facCapTotal[bestProd] or 0) - (snap.contractReqByProd[bestProd] or 0)
+                        local optRatio = LogicHelper.getOptimalStoreRatio(bestProd)
+                        local bpTargetStore = math.max(0, (snap.facCapTotal[bestProd] or 0) - (snap.contractReqByProd[bestProd] or 0)) * optRatio
                         local bpUsed = snap.storeCapTotal[bestProd] or 0
-                        if (bpFree - bpUsed) > 500 and bpUsed < (LogicHelper.getWorldProductPoolCap(bestProd) * 0.92) and LogicHelper.isProductViableForTier(bestProd, worth) then
+                        if (bpTargetStore - bpUsed) > 500 and bpUsed < (LogicHelper.getWorldProductPoolCap(bestProd) * 0.92) and LogicHelper.isProductViableForTier(bestProd, worth) then
                             tKind, tReg, tProd = "store", LogicHelper.pickBestStoreRegion(snap, bestProd), bestProd
                         else
                             tKind, tReg, tProd = "factory", "AS", bestProd
@@ -1945,7 +2000,8 @@ do
 
         local surplus = {}
         for p, fCap in pairs(snap.facCapActive) do
-            local stNeed = snap.storeCapTotal[p] or 0
+            local optRatio = LogicHelper.getOptimalStoreRatio(p)
+            local stNeed = (snap.storeCapTotal[p] or 0) / math.max(1.0, optRatio)
             surplus[p] = (isSub and Settings.SubContractMode == "SafeSurplus" and Settings.AutoBuild and stNeed <= 0)
                 and 0 or (fCap - stNeed - (snap.contractReqByProd[p] or 0))
         end
@@ -1999,14 +2055,11 @@ function Auto.upgradeUnits(state)
     local highFacT = snap.highestFacTier or LogicHelper.getHighestUnlockedTier("factory", LogicHelper.getUnlockWorth(state))
     local maxLvl = GameConfig.MAX_LEVEL or 5
 
-    -- Fix Bug Transisi Tier: bandingkan ke highestUnlockedTier, bukan cuma maxOwnedTier!
     local isReplacingOld = Settings.AutoBuild and Settings.AutoReplaceOld and (snap.minOwnedTier < highFacT)
     local isFillingSlots = Settings.AutoBuild and (Settings.AutoBuildMode ~= "Custom") and (snap.totalUnits < snap.maxUnits)
     local isSavingHigher = Settings.AutoBuild and (Runtime.SavingForTier[cid] ~= nil)
     local expanding = isFillingSlots or isReplacingOld
 
-    -- Selama fase ekspansi/transisi Tier: hanya upgrade pabrik yang benar-benar defisit suplai (starved) di Tier tertinggi
-    -- Setelah 80/80 penuh di Tier tertinggi: Wave Upgrade mulus Lvl 1->2->3->4->5
     local waveCap = expanding and 1 or math.min(maxLvl, (snap.minWaveLevel or 1) + 1)
     local minTierForUpg = (Settings.AutoBuild and Settings.AutoReplaceOld) and highFacT or 1
 
@@ -2014,8 +2067,10 @@ function Auto.upgradeUnits(state)
     for k, u in pairs(state.units) do
         if type(u) == "table" and not LogicHelper.isUnitBuilding(u) then
             local ut, lvl = tonumber(u.tier) or 1, tonumber(u.level) or 1
+            local optRatio = (u.product) and LogicHelper.getOptimalStoreRatio(u.product) or 1.0
+            local stFacNeed = (u.product) and ((snap.storeCapTotal[u.product] or 0) / math.max(1.0, optRatio)) or 0
             local starved = (u.kind == "factory" and u.product)
-                and (((snap.storeCapTotal[u.product] or 0) + (snap.contractReqByProd[u.product] or 0)) > (snap.facCapActive[u.product] or 0))
+                and ((stFacNeed + (snap.contractReqByProd[u.product] or 0)) > (snap.facCapActive[u.product] or 0))
             local tierEligible = (ut >= minTierForUpg) or (starved and not isSavingHigher and ut >= snap.maxOwnedTier)
             local cap = (starved and tierEligible) and maxLvl or waveCap
             if lvl < maxLvl and lvl >= cap then anyOverCap = true end
@@ -2210,7 +2265,9 @@ do
     end
 end
 
--- Exact Boardroom Engine (3-4 Directors: VH, MC, AO + SL + Instant 60% Rival Buyout + Harmonious Product)
+-- ==========================================
+-- EXACT BOARDROOM ENGINE (OPTIMALISASI #5: CASH-HOLD T-8 + KREDIT DARURAT BUYOUT RIVAL)
+-- ==========================================
 do
     local function getMainCashActual(state)
         local raw = (type(state.group) == "table" and type(state.group.mainCash) == "number")
@@ -2256,14 +2313,17 @@ do
         if kind == "store" then
             for _, pId in ipairs(LogicHelper.BestProductPriority) do
                 if LogicHelper.isProductViableForTier(pId, worth or 0) then
-                    local freeFac = (snap.facCapTotal[pId] or 0) - (snap.contractReqByProd[pId] or 0)
+                    local optRatio = LogicHelper.getOptimalStoreRatio(pId)
+                    local freeFac = math.max(0, (snap.facCapTotal[pId] or 0) - (snap.contractReqByProd[pId] or 0))
                     local sCap = snap.storeCapTotal[pId] or 0
-                    if (freeFac - sCap) > 500 and sCap < (LogicHelper.getWorldProductPoolCap(pId) * 0.92) then return pId end
+                    if ((freeFac * optRatio) - sCap) > 500 and sCap < (LogicHelper.getWorldProductPoolCap(pId) * 0.92) then return pId end
                 end
             end
         elseif kind == "factory" then
             for _, pId in ipairs(LogicHelper.BestProductPriority) do
-                if (((snap.storeCapTotal[pId] or 0) + (snap.contractReqByProd[pId] or 0)) - (snap.facCapTotal[pId] or 0)) > 500 then
+                local optRatio = LogicHelper.getOptimalStoreRatio(pId)
+                local stNeed = (snap.storeCapTotal[pId] or 0) / math.max(1.0, optRatio)
+                if ((stNeed + (snap.contractReqByProd[pId] or 0)) - (snap.facCapTotal[pId] or 0)) > 500 then
                     return pId
                 end
             end
@@ -2340,7 +2400,7 @@ do
         else
             local cap = spendable * 0.25
             local surp = (kind == "store" and prod and snap)
-                and ((snap.facCapTotal[prod] or 0) - (snap.contractReqByProd[prod] or 0) - (snap.storeCapTotal[prod] or 0)) or nil
+                and ((math.max(0, (snap.facCapTotal[prod] or 0) - (snap.contractReqByProd[prod] or 0)) * LogicHelper.getOptimalStoreRatio(prod)) - (snap.storeCapTotal[prod] or 0)) or nil
             for t = highT, 1, -1 do
                 local td = kd.tiers[t]
                 if td and (tonumber(td.unlock) or 0) <= worth and (tonumber(td.cost) or 0) <= cap then
@@ -2362,6 +2422,7 @@ do
         return false
     end
 
+    -- Optimalisasi #5a: Jendela Cash-Hold diperlebar menjadi nextIn <= 8 tick agar Perk +5% tidak pernah putus
     function Auto.syncDirectorCashFloor(state)
         if not Settings.KeepDirectorMood then
             Runtime.DirectorCashFloor.main, Runtime.DirectorNoDebtHold = 0, false; return
@@ -2378,19 +2439,20 @@ do
                     local low = string.lower(txt)
                     local isHold = (d.req.keep == true or low:find("keep") or low:find("hold") or low:find("reserve") or low:find("have"))
                         and (low:find("cash") or low:find("reserve") or low:find("balance") or low:find("hand"))
-                    if isHold and dirInfo.nextIn <= 4 then
+                    if isHold and dirInfo.nextIn <= 8 then
                         local reqAmt = LogicHelper.parseMoneyFromText(txt)
-                        if reqAmt and reqAmt > 0 and rawCash >= reqAmt * 0.55 then
+                        if reqAmt and reqAmt > 0 and rawCash >= reqAmt * 0.40 then
                             floor = math.max(floor, math.min(reqAmt * 1.02, rawCash * 0.90))
                         end
                     end
-                    if LogicHelper.isNoDebtRequestText(low) and (d.req.keep ~= true or dirInfo.nextIn <= 4) then noDebt = true end
+                    if LogicHelper.isNoDebtRequestText(low) and (d.req.keep ~= true or dirInfo.nextIn <= 8) then noDebt = true end
                 end
             end
         end
         Runtime.DirectorCashFloor.main, Runtime.DirectorNoDebtHold = floor, noDebt
     end
 
+    -- Optimalisasi #5b: Kredit darurat untuk buyout Rival (hentikan perang harga 0.95x & aktifkan +6% demand)
     function Auto.handleRival(state, urgent)
         if type(state) ~= "table" or state.isSub == true then return false end
         local riv = (type(state.board) == "table" and type(state.board.rival) == "table") and state.board.rival or nil
@@ -2398,6 +2460,15 @@ do
 
         local spendableMain = U.getSpendableCash(state, true)
         local buyCost, adCost, strength = tonumber(riv.buyCost) or math.huge, tonumber(riv.adCost) or math.huge, tonumber(riv.strength) or 0
+
+        if buyCost > 0 and buyCost > (spendableMain * 0.60) and Settings.AutoTakeLoan and not Settings.AutoRepayLoan then
+            local _, _, availLoan = LogicHelper.getLoanMetrics(state)
+            if availLoan >= 1000 and buyCost <= ((spendableMain + availLoan) * 0.65) then
+                pcall(Auto.autoTakeLoan, state)
+                state = U.getFreshState() or state
+                spendableMain = U.getSpendableCash(state, true)
+            end
+        end
 
         if buyCost > 0 and buyCost <= (spendableMain * 0.60) then
             local ok, _, resMsg = U.safeInvoke("RivalAction", "buy")
@@ -2447,7 +2518,7 @@ do
                 local low, acted = string.lower(tostring(req.text or "")), false
 
                 if LogicHelper.isNoDebtRequestText(low) and LogicHelper.getDebtAmount(state) > 0 then
-                    if req.keep ~= true or dirInfo.nextIn <= 4 then
+                    if req.keep ~= true or dirInfo.nextIn <= 8 then
                         Runtime.Cooldowns["RepayLoan_" .. U.getCid(state)] = 0
                         pcall(Auto.repayLoan, state); acted = true
                     end
@@ -2578,7 +2649,7 @@ do
     end
 end
 
--- Bank Loan Engine: Credit Line Surfing (+3% Re-Loan Trigger + Hold Repay Until Maxed / Director Req)
+-- Bank Loan Engine: Credit Line Surfing (+3% Re-Loan + Double-Pass Support)
 do
     local function isLimitErr(msg)
         if type(msg) ~= "string" then return false end
@@ -2629,11 +2700,12 @@ do
         end
     end
 
-    function Auto.autoTakeLoan(state)
+    function Auto.autoTakeLoan(state, isSecondPass)
         if type(state) ~= "table" or Settings.AutoRepayLoan == true then return end
         if state.isSub ~= true and Settings.KeepDirectorMood and Runtime.DirectorNoDebtHold == true then return end
         local cid = U.getCid(state)
-        if U.onCooldown("TakeLoan_" .. cid, 4.5) then return end
+        local cdKey = isSecondPass and ("TakeLoanPost_" .. cid) or ("TakeLoan_" .. cid)
+        if U.onCooldown(cdKey, 2.5) then return end
 
         local debt, limit, avail, _, isEst = LogicHelper.getLoanMetrics(state)
         if limit < 2000 or avail < 1000 then return end
@@ -2659,12 +2731,12 @@ do
         if ok then
             Runtime.DebtHighWaterLimit[cid] = math.max(Runtime.DebtHighWaterLimit[cid] or 0, limit)
             Runtime.LastGradualRepayTick[cid] = tonumber(state.tick) or 0
-            local reason = isOverdraft and "anti-overdraft" or string.format("leverage %.0f%%", targetPct * 100)
+            local reason = isOverdraft and "anti-overdraft" or (isSecondPass and "post-build +3%" or string.format("leverage %.0f%%", targetPct * 100))
             U.setBotActivity(string.format("[%s] Tarik Kredit +%s (%s)", compLabel, U.formatMoney(rawNeed), reason))
             U.pushLog(string.format("%sTakeLoan +%s (%s)", (state.isSub == true) and ("[" .. compLabel .. "] ") or "", U.formatMoney(rawNeed), reason))
             U.waitForStateUpdate(prevTime, 0.55, cid)
         else
-            U.setCooldown("TakeLoan_" .. cid, 20)
+            U.setCooldown(cdKey, 15)
             if msg and not isLimitErr(msg) then U.pushLog("TakeLoan err: " .. tostring(msg)) end
         end
     end
@@ -2701,7 +2773,9 @@ do
     end
 end
 
--- Monopoly Store Pricing: P* = (e / (e - 1)) * SPOT_PRICE (Cap 2.25x, Rival War 0.95x)
+-- ==========================================
+-- MONOPOLY STORE PRICING (OPTIMALISASI #1: BUKA KUNCI 2.50x PRICE_MAX + 2:1 INELASTIC CLEARING)
+-- ==========================================
 function Auto.optimizeStorePrices(state)
     if type(state.units) ~= "table" or LogicHelper.isCompanyListed(state) then return end
     local cid = U.getCid(state)
@@ -2714,6 +2788,7 @@ function Auto.optimizeStorePrices(state)
     local activeRival = (type(state.board) == "table" and type(state.board.rival) == "table") and state.board.rival or nil
     local warP = (BoardroomConfig and tonumber(BoardroomConfig.RIVAL_WAR_PRICE)) or 0.95
     local npcCost, spotPrice = GameConfig.NPC_STOCK_PRICE or 0.95, GameConfig.SPOT_PRICE or 0.50
+    local priceMaxCfg = tonumber(GameConfig.PRICE_MAX) or 2.50
 
     local changed = 0
     for k, u in pairs(state.units) do
@@ -2734,18 +2809,16 @@ function Auto.optimizeStorePrices(state)
                 local monoSpotP = (e / math.max(0.25, e - 1)) * spotPrice
                 local monoNpcP = (e / math.max(0.25, e - 1)) * npcCost
 
-                if supRatio >= 0.95 then
-                    if activeRival and activeRival.product == p and activeRival.region == u.region then
-                        targetMult = warP
-                    else
-                        local clearP = math.pow(math.max(0.5, effDem), 1 / math.max(1.1, e))
-                        targetMult = math.clamp(math.max(clearP, monoSpotP, 1.05), GameConfig.PRICE_MIN or 0.5, 2.25)
-                    end
+                if activeRival and activeRival.product == p and activeRival.region == u.region then
+                    targetMult = warP
+                elseif supRatio >= 0.95 then
+                    local clearP = math.pow(math.max(0.5, effDem), 1 / math.max(1.1, e))
+                    targetMult = math.clamp(math.max(clearP, monoSpotP, 1.05), GameConfig.PRICE_MIN or 0.5, priceMaxCfg)
                 elseif supRatio > 0.05 then
                     local ownP = math.pow(math.max(0.5, effDem / supRatio), 1 / math.max(1.1, e))
-                    targetMult = math.clamp(math.min(math.max(ownP, monoSpotP), monoNpcP), 1.05, GameConfig.PRICE_MAX or 2.5)
+                    targetMult = math.clamp(math.min(math.max(ownP, monoSpotP), monoNpcP), 1.05, priceMaxCfg)
                 else
-                    targetMult = math.clamp(monoNpcP, 1.15, GameConfig.PRICE_MAX or 2.5)
+                    targetMult = math.clamp(monoNpcP, 1.15, priceMaxCfg)
                 end
             end
 
@@ -2758,16 +2831,16 @@ function Auto.optimizeStorePrices(state)
         end
     end
     if changed > 0 then
-        U.pushLog(string.format("%sOptimized price on %d store(s)", (state.isSub == true) and ("[" .. tostring(state.name or "Sub") .. "] ") or "", changed))
+        U.pushLog(string.format("%sOptimized price on %d store(s) (up to %.2fx)", (state.isSub == true) and ("[" .. tostring(state.name or "Sub") .. "] ") or "", changed, priceMaxCfg))
     end
 end
 -- === AKHIR PART 2 / 4 (TEMPEL PART 3 / 4 TEPAT DI BAWAH BARIS INI) ===
 -- ==========================================
--- PART 3 / 4: HIGH-VOL STOCK + 1.5s PROXY SNIPE, SUBSIDIARIES, UI LAWAS BAGIAN A & 6 PRESET UTUH
+-- PART 3 / 4: DYNAMIC TP +8% ULTRA-VOL STOCK, SKIP CYCLE SUB MAXED, SUBSIDIARIES, UI LAWAS BAGIAN A & PRESETS
 -- (Tempel tepat di bawah Part 2 / 4)
 -- ==========================================
 
--- High-Vol One-Shot NPC Swing (vol >= 0.10 · 60% saat Maxed · Zero DCA) & 1.5s Proxy Snipe (12x Step-Down)
+-- High-Vol One-Shot NPC Swing (vol >= 0.10 · Dynamic TP +8% Ultra-Vol · 60% saat Maxed · Zero DCA) & 1.5s Proxy Snipe
 do
     local NpcStockMap, NpcStockCount = {}, 0
     local npcSrc = (type(GameConfig.NPC_STOCKS) == "table" and #GameConfig.NPC_STOCKS > 0)
@@ -2786,6 +2859,17 @@ do
         local b = Runtime.StockState[cid]
         if not b then b = { lastSellTick = {}, lastTickSeen = nil }; Runtime.StockState[cid] = b end
         return b
+    end
+
+    -- Optimalisasi #6: Target TP dinamis (+8% untuk saham ultra-volatil NOVA/SKYL/PIXL yang dibeli di diskon dalam <= 82%)
+    local function getDynamicSellTarget(info, holding, baseMinTP)
+        if info and holding and (tonumber(info.vol) or 0) >= 0.16 and (tonumber(info.base) or 0) > 0 then
+            local entryRatio = (tonumber(holding.avgPrice) or info.base) / info.base
+            if entryRatio <= 0.82 then
+                return math.max(baseMinTP, 0.08)
+            end
+        end
+        return baseMinTP
     end
 
     function Stock.parseProxyWhitelist(raw)
@@ -2845,6 +2929,22 @@ do
 
     function Stock.getMarketPrices(force) return (Stock.getMarketData(force)) end
     function Stock.getNpcCount() return NpcStockCount end
+
+    -- Helper untuk Optimalisasi #2: Cek cepat apakah market punya dip high-vol layak beli
+    function Stock.hasMarketDipOpportunity(prices)
+        prices = prices or Runtime.CachedMarket
+        if type(prices) ~= "table" then return false end
+        local dipPct = math.clamp(tonumber(Settings.StockBuyDipPct) or 0.90, 0.75, 0.96)
+        local deepCut = (dipPct <= 0.82) and dipPct or math.min(0.84, dipPct - 0.03)
+        for _, info in pairs(prices) do
+            if info.vol >= 0.10 and info.ratio <= dipPct then
+                if info.ratio <= deepCut or info.change >= 0 or (info.change30 <= -0.06 and info.change >= -0.005) then
+                    return true
+                end
+            end
+        end
+        return false
+    end
 
     function Stock.extractHoldings(holdings)
         local out = {}
@@ -2966,7 +3066,7 @@ do
         if UI.MarketSubLabel and UI.MarketSubLabel.Parent then
             local plTxt = sm.topSym and string.format("Top: %s (%s%.1f%%)", sm.topSym, sm.topPct >= 0 and "+" or "", sm.topPct * 100) or "Top: --"
             UI.MarketSubLabel.Text = string.format(
-                "Alloc %.0f%% (%s | Dip<=%.0f%% | TP +%.0f%%): %s · Port: %s · %s",
+                "Alloc %.0f%% (%s | Dip<=%.0f%% | TP +%.0f%%/+8%%): %s · Port: %s · %s",
                 sm.allocPct * 100, Settings.SubAutoStocks and "Main+Subs" or "Main Only", dipPct * 100, minTP * 100, U.formatMoney(sm.budget), U.formatMoney(sm.portVal), plTxt
             )
         end
@@ -3003,18 +3103,19 @@ do
         if not Runtime.IsCyclingSubs then Stock.refreshMonitorUI(state, prices) end
         if not Settings.AutoStocks then return false end
 
-        local minTP = math.clamp(tonumber(Settings.StockSellMinProfitPct) or 0.05, 0.05, 0.30)
+        local baseMinTP = math.clamp(tonumber(Settings.StockSellMinProfitPct) or 0.05, 0.05, 0.30)
         local dipPct = math.clamp(tonumber(Settings.StockBuyDipPct) or 0.90, 0.75, 0.96)
         local traded, soldAny, prevTime = false, false, Runtime.LastStateTime
 
-        -- Fase 1: Instant 100% Take-Profit
+        -- Fase 1: Instant 100% Take-Profit (Dynamic +8% untuk Ultra-Volatil NOVA/SKYL/PIXL diskon <= 82%)
         local sells = {}
         for sym, h in pairs(held) do
             local info = prices[sym]
             if info and h.shares > 0 and h.cost > 0 then
                 local lv = h.shares * info.price
                 local np = ((lv * (1 - fee)) / h.cost) - 1
-                if np >= minTP then table.insert(sells, { sym = sym, key = info.key, info = info, lv = lv, np = np }) end
+                local reqTP = getDynamicSellTarget(info, h, baseMinTP)
+                if np >= reqTP then table.insert(sells, { sym = sym, key = info.key, info = info, lv = lv, np = np }) end
             end
         end
         table.sort(sells, function(a, b) return a.np > b.np end)
@@ -3195,7 +3296,7 @@ do
 end
 
 -- ==========================================
--- EXACT PageGroup SUBSIDIARIES ENGINE (UNCAPPED SEED + ALL-SUBS FUNDING + 6s TURBO CYCLE)
+-- EXACT PageGroup SUBSIDIARIES ENGINE (OPTIMALISASI #2: SKIP SWITCH KE SUB MAXED KECUALI ADA TRADE SAHAM)
 -- ==========================================
 do
     local function getAvailAcq(state)
@@ -3338,6 +3439,7 @@ do
         local spendMain = U.getSpendableCash(state, true)
         local mode, now, sent = isManual and "Aggressive" or (Settings.SubFundMode or "MaxedOverflow"), os.clock(), 0
 
+        -- FASE A: Tarik Overflow langsung jarak jauh dari semua Sub MAXED -> Main tanpa perlu SwitchCompany
         if mode == "MaxedOverflow" or mode == "Aggressive" then
             local needCash = (not mainMaxed) or (Runtime.MainNeedsEmpireCash and Settings.AutoMegaproject)
             if not needCash then
@@ -3603,18 +3705,38 @@ do
         return nil
     end
 
+    -- Optimalisasi #2: Skip SwitchCompany ke Sub yang sudah MAXED (kas sudah ditarik jarak jauh lewat TransferCash),
+    -- kecuali jika Sub tersebut masih pegang saham NPC atau market sedang ada diskon high-vol layak beli!
     function Auto.cycleCompanies(state)
         local grp = state.group
         if type(grp) ~= "table" or type(grp.companies) ~= "table" or #grp.companies <= 1 then return end
 
-        local anyUnmaxed, totalSubs = false, 0
+        local prices = (Settings.AutoStocks and Settings.SubAutoStocks) and Stock.getMarketPrices(false) or nil
+        local hasMarketDip = (prices ~= nil) and Stock.hasMarketDipOpportunity(prices) or false
+
+        local visitList, anyUnmaxed = {}, false
         for _, c in ipairs(grp.companies) do
             if type(c) == "table" and c.id and c.isMain ~= true then
-                totalSubs = totalSubs + 1
-                local t = Runtime.SubTelemetry[tostring(c.id)]
-                if not t or not t.isFullyMaxed then anyUnmaxed = true end
+                local tid = tostring(c.id)
+                local t = Runtime.SubTelemetry[tid]
+                local isSubMaxed = (t ~= nil and t.isFullyMaxed == true and (tonumber(c.building) or 0) == 0)
+                if not isSubMaxed then
+                    anyUnmaxed = true
+                    table.insert(visitList, c)
+                elseif Settings.AutoStocks and Settings.SubAutoStocks and ((t and (t.npcStockVal or 0) > 0) or hasMarketDip) then
+                    table.insert(visitList, c)
+                end
             end
         end
+
+        if #visitList == 0 then
+            if Settings.AutoFundSubs then
+                local ms = U.getFreshState()
+                if ms and ms.isSub ~= true then pcall(Auto.autoFundSubsidiaries, ms, false) end
+            end
+            return
+        end
+
         if U.onCooldown("CycleSubs", anyUnmaxed and 6 or 14) then return end
 
         local origId = tostring(grp.active or state.companyId or "")
@@ -3623,17 +3745,16 @@ do
         for _, c in ipairs(grp.companies) do if type(c) == "table" and c.isMain == true and c.id then mainId = tostring(c.id); break end end
 
         if state.isSub ~= true then LogicHelper.buildCompanySnapshot(state) end
-        if Settings.AutoStocks and Settings.SubAutoStocks then pcall(Stock.getMarketPrices, false) end
 
         Runtime.IsCyclingSubs = true
-        local sIdx = 0
+        local totalVisit = #visitList
         pcall(function()
-            for _, c in ipairs(grp.companies) do
+            for idx, c in ipairs(visitList) do
                 if not Runtime.Alive or Runtime.BotPaused or not Settings.AutoCycleSubs then break end
-                if type(c) == "table" and c.id and tostring(c.id) ~= origId then
-                    sIdx = sIdx + 1
-                    local tid, sName = tostring(c.id), tostring(c.name or c.id)
-                    U.setBotActivity(string.format("Cycle Sub (%d/%d): %s...", sIdx, math.max(1, totalSubs), sName))
+                local tid = tostring(c.id)
+                if tid ~= origId then
+                    local sName = tostring(c.name or tid)
+                    U.setBotActivity(string.format("Cycle Sub (%d/%d): %s...", idx, totalVisit, sName))
                     if U.safeInvoke("SwitchCompany", tid) == true then
                         local st = waitCompanyState(tid)
                         if type(st) == "table" and tostring(st.companyId) == tid then
@@ -3641,7 +3762,7 @@ do
                             if Settings.AutoRepayLoan then pcall(Auto.repayLoan, st)
                             elseif Settings.SmartGradualRepay then pcall(Auto.smartGradualRepay, st) end
                             st = scopedState(tid, st)
-                            if Settings.AutoTakeLoan and not Settings.AutoRepayLoan then pcall(Auto.autoTakeLoan, st) end
+                            if Settings.AutoTakeLoan and not Settings.AutoRepayLoan then pcall(Auto.autoTakeLoan, st, false) end
                             st = scopedState(tid, st)
                             if Settings.AutoContracts then pcall(Auto.acceptContracts, st) end
                             st = scopedState(tid, st)
@@ -3692,7 +3813,7 @@ do
 end
 
 -- ==========================================
--- UI LAWAS BAGIAN A (100% TEMA, RESIZE, DRAG, SLIDER & 6 PRESET UTUH + TOMBOL BLK)
+-- UI LAWAS BAGIAN A (100% TEMA, RESIZE, DRAG, SLIDER + TOMBOL BLK)
 -- ==========================================
 local Theme = {
     Bg = Color3.fromRGB(14, 21, 37),
@@ -3831,7 +3952,7 @@ do
         end))
     end
 
-    -- Bottom-Right Resize Grip (On-demand, 0 idle listeners)
+    -- Bottom-Right Resize Grip
     do
         local ResizeHandle = UIKit.mk("TextButton", {
             Name = "ResizeHandle", AutoButtonColor = false, BackgroundColor3 = Theme.Header,
@@ -3879,7 +4000,7 @@ do
         end))
     end
 
-    -- TopBar + Floating Minimize Button + Tombol Cepat BLK (Black-Screen Visualizer)
+    -- TopBar + Floating Minimize Button + Tombol Cepat BLK
     do
         local FloatBtn = UIKit.mk("TextButton", {
             Name = "FloatToggle", Visible = false, AutoButtonColor = true,
@@ -3908,7 +4029,6 @@ do
             TextColor3 = Theme.Text, TextSize = 15, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
         }, TopBar)
 
-        -- Tombol BLK: Tutup layar jadi hitam + tampilkan Interactive Visualizer
         local BlkBtn = UIKit.mk("TextButton", {
             Name = "VisToggleBtn", BackgroundColor3 = Theme.Accent, BorderSizePixel = 0,
             AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -78, 0.5, 0),
@@ -4160,7 +4280,7 @@ do
 end
 
 -- ==========================================
--- 6 PRESET ASLI UTUH 100% (ZERO PERUBAHAN NILAI SETELAN)
+-- 6 PRESET ASLI UTUH 100% + PRESET BARU: "Gemini Pro" (SUPER FAST GROWTH NON-LEGACY)
 -- ==========================================
 local Presets = {
     {
@@ -4253,6 +4373,21 @@ local Presets = {
             StockSellMinProfitPct = 0.05, AntiAFK = true, UltraFPS = false, LowMotion = false,
         },
     },
+    {
+        name = "Gemini Pro",
+        short = "Super Fast Growth (No Legacy Reset) + IPO 50% + 6 Sub FoundOnly HQ ME (15%) + Utang 100% + High-Vol Swing 25% + 24/24 Empire.",
+        desc = "Preset Super Fast Growth tanpa reset Legacy! Suntikan modal IPO 50% di $1M + aktifkan Perk 4 Director (VH, MC, AO, SL), dirikan seluruh 6 Subsidiari murni di HQ ME (pajak terendah 15% via FoundOnly) dengan Micro-Save otomatis, tarik Utang 100% (+3% Credit Surfing), harga monopoli 2.50x + rasio 2:1 Pharma/Energy, swing saham ultra-volatil 25%->60%, serta bangun 24/24 Megaprojects setelah $1.2T tanpa pernah menjual Empire.",
+        values = {
+            ReservePct = 0, LoopDelay = 1.5, AutoDailyGoals = true, AutoFreeRewards = true, AutoAds = false, AutoCloseAd = true,
+            AutoBuild = true, AutoBuildMode = "Smart", AutoReplaceOld = true, AutoUpgrade = true, AutoContracts = true, SubContractMode = "SafeSurplus",
+            AutoResearch = true, AutoMegaproject = true, AutoIPO = true, IPOFloatPct = 0.50, AutoSellEmpire = false, AutoSellEmpireMode = "Max24",
+            AutoBoardroom = true, KeepDirectorMood = true, DirectorMoodTarget = 80, AutoRepayLoan = false, AutoTakeLoan = true, LoanTargetPct = 1.00,
+            SmartGradualRepay = true, GradualRepayPct = 0.20, GradualRepayEveryTicks = 8, AutoCycleSubs = true, AutoFundSubs = true,
+            SubFundMode = "MaxedOverflow", SubFundPct = 1.00, AutoBuySubs = true, SubBuyMode = "FoundOnly", AutoSellSubs = false,
+            AutoPricing = true, PriceMode = "Auto", AutoStocks = true, SubAutoStocks = true, StockAllocPct = 0.25, StockBuyDipPct = 0.90,
+            StockSellMinProfitPct = 0.05, AntiAFK = true, UltraFPS = false, LowMotion = false,
+        },
+    },
 }
 
 function UIKit.syncPostSettingChange()
@@ -4296,7 +4431,7 @@ function UIKit.applyPreset(preset)
 end
 -- === AKHIR PART 3 / 4 (TEMPEL PART 4 / 4 TEPAT DI BAWAH BARIS INI) ===
 -- ==========================================
--- PART 4 / 4: 5 TAB UI LAWAS UTUH + BLACK-SCREEN INTERACTIVE VISUALIZER + NEXT-TICK LOOP & CLEANUP
+-- PART 4 / 4: 5 TAB UI LAWAS UTUH + BLACK-SCREEN INTERACTIVE VISUALIZER + DOUBLE-PASS NEXT-TICK LOOP & CLEANUP
 -- (Tempel tepat di bawah Part 3 / 4 — Penutup Skrip Lengkap)
 -- ==========================================
 
@@ -4397,7 +4532,7 @@ local function runFullDumpF9()
 end
 
 -- ==========================================
--- UI LAWAS BAGIAN B: 5 TAB ASLI 100% UTUH
+-- UI LAWAS BAGIAN B: 5 TAB ASLI 100% UTUH (TERMASUK PRESET "GEMINI PRO")
 -- ==========================================
 do
     local PageAuto     = UIKit.Pages.Auto
@@ -4407,7 +4542,7 @@ do
     local PageMisc     = UIKit.Pages.Misc
     local mk, addCorner, addStroke = UIKit.mk, UIKit.addCorner, UIKit.addStroke
 
-    -- === QUICK 1-CLICK PRESET DROPDOWN CARD (TOP OF AUTO TAB - 6 PRESET ASLI UTUH) ===
+    -- === QUICK 1-CLICK PRESET DROPDOWN CARD (6 PRESET ASLI + GEMINI PRO) ===
     do
         local selectedIdx, dropdownOpen, applyVer = 1, false, 0
         local optionButtons = {}
@@ -4417,7 +4552,7 @@ do
         mk("UIPadding", { PaddingTop = UDim.new(0, 10), PaddingBottom = UDim.new(0, 10), PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10) }, PresetCard)
         mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 7) }, PresetCard)
 
-        mk("TextLabel", { LayoutOrder = 1, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 16), Font = Enum.Font.GothamBold, Text = "QUICK SETUP  •  6 PRESET (SWING & NON-SAHAM · 1x KLIK)", TextColor3 = Theme.Gold, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, PresetCard)
+        mk("TextLabel", { LayoutOrder = 1, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 16), Font = Enum.Font.GothamBold, Text = "QUICK SETUP  •  " .. tostring(#Presets) .. " PRESET (TERMASUK GEMINI PRO · 1x KLIK)", TextColor3 = Theme.Gold, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, PresetCard)
 
         local DropTrigger = mk("TextButton", { LayoutOrder = 2, AutoButtonColor = false, BackgroundColor3 = Theme.CardDark, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 36), Text = "" }, PresetCard)
         addCorner(DropTrigger, 7); local DropTriggerStroke = addStroke(DropTrigger, Theme.Border, 1)
@@ -4500,7 +4635,7 @@ do
     }, 1, function(v) Settings.LoopDelay = v end, "LoopDelay")
 
     UIKit.addToggle(PageAuto, "Auto Claim Daily & Goals", Settings.AutoDailyGoals, function(v) Settings.AutoDailyGoals = v end, "AutoDailyGoals")
-    UIKit.addToggle(PageAuto, "Auto Build Units (Multi-Region)", Settings.AutoBuild, function(v) Settings.AutoBuild = v end, "AutoBuild")
+    UIKit.addToggle(PageAuto, "Auto Build Units (2:1 Inelastic + Micro-Save)", Settings.AutoBuild, function(v) Settings.AutoBuild = v end, "AutoBuild")
     UIKit.addCycle(PageAuto, "Auto Build Strategy", {
         { label = "Smart (Fac+Store+Media)", value = "Smart" },
         { label = "Pair Only (Fac AS+Store)", value = "Pair" },
@@ -4557,7 +4692,7 @@ do
             U.pushLog("Full Repay ON (Auto Utang & Cicil Berkala dimatikan)")
         end
     end, "AutoRepayLoan")
-    UIKit.addToggle(PageAuto, "Auto Take Loan (Credit Surfing +3%)", Settings.AutoTakeLoan, function(v)
+    UIKit.addToggle(PageAuto, "Auto Take Loan (Double-Pass +3%)", Settings.AutoTakeLoan, function(v)
         Settings.AutoTakeLoan = v
         if v and Settings.AutoRepayLoan and UIControls.AutoRepayLoan then
             UIControls.AutoRepayLoan.set(false, false); U.pushLog("Auto Take Loan ON (Full Repay OFF)")
@@ -4584,7 +4719,7 @@ do
     UIKit.addToggle(PageAuto, "Auto Free Rewards (Group/Fav/Club)", Settings.AutoFreeRewards, function(v) Settings.AutoFreeRewards = v end, "AutoFreeRewards")
     UIKit.addToggle(PageAuto, "Auto Watch Ads / Board Boost", Settings.AutoAds, function(v) Settings.AutoAds = v end, "AutoAds")
     UIKit.addToggle(PageAuto, "Auto Close Ad (Saat Waktu Habis)", Settings.AutoCloseAd, function(v) Settings.AutoCloseAd = v end, "AutoCloseAd")
-    UIKit.addToggle(PageAuto, "Auto Manage Subsidiaries (Cycle All)", Settings.AutoCycleSubs, function(v) Settings.AutoCycleSubs = v end, "AutoCycleSubs")
+    UIKit.addToggle(PageAuto, "Auto Manage Subsidiaries (Skip Maxed)", Settings.AutoCycleSubs, function(v) Settings.AutoCycleSubs = v end, "AutoCycleSubs")
     UIKit.addToggle(PageAuto, "Auto Fund Subsidiaries (2-Way Transfer)", Settings.AutoFundSubs, function(v) Settings.AutoFundSubs = v end, "AutoFundSubs")
     UIKit.addCycle(PageAuto, "Sub Fund Strategy", {
         { label = "SmartTier (Pair Tier Naik)", value = "SmartTier" }, { label = "Aggressive (Boost Max Tier)", value = "Aggressive" },
@@ -4616,9 +4751,9 @@ do
     }, 1, function(v) Settings.SubSellMode = v end, "SubSellMode")
 
     -- === OPS TAB ===
-    UIKit.addToggle(PageOps, "Auto Optimal Store Pricing (P* Monopoli)", Settings.AutoPricing, function(v) Settings.AutoPricing = v end, "AutoPricing")
+    UIKit.addToggle(PageOps, "Auto Optimal Store Pricing (P* up to 2.50x)", Settings.AutoPricing, function(v) Settings.AutoPricing = v end, "AutoPricing")
     UIKit.addCycle(PageOps, "Store Pricing Mode", {
-        { label = "Auto Formula (P* Cap 2.25x)", value = "Auto" }, { label = "Fixed 1.05x", value = 1.05 },
+        { label = "Auto Formula (P* Cap 2.50x)", value = "Auto" }, { label = "Fixed 1.05x", value = 1.05 },
         { label = "Fixed 1.15x", value = 1.15 }, { label = "Fixed 1.25x", value = 1.25 }, { label = "Fixed 1.40x", value = 1.40 },
     }, 1, function(v) Settings.PriceMode = v end, "PriceMode")
     UIKit.addCycle(PageOps, "Unit Type", {
@@ -4663,7 +4798,7 @@ do
         UI.MarketInfoLabel = mk("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(12, 7), Size = UDim2.new(1, -24, 0, 20), Font = Enum.Font.GothamBold, Text = "NPC High-Vol Swing ready (Zero DCA)...", TextColor3 = Theme.Gold, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, MarketCard)
         UI.MarketSubLabel = mk("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(12, 29), Size = UDim2.new(1, -24, 0, 18), Font = Enum.Font.GothamMedium, Text = "Alokasi: -- · Main + Subsidiari Siap", TextColor3 = Theme.SubText, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, MarketCard)
 
-        UIKit.addToggle(PageMarket, "Auto NPC Stock Bot (High-Vol Swing)", Settings.AutoStocks, function(v)
+        UIKit.addToggle(PageMarket, "Auto NPC Stock Bot (High-Vol + Dynamic TP)", Settings.AutoStocks, function(v)
             Settings.AutoStocks = v
             U.pushLog(v and "NPC High-Vol Swing AKTIF (Zero DCA)" or "NPC High-Vol Swing NONAKTIF")
             pcall(Stock.refreshMonitorUI, Runtime.LatestState)
@@ -4697,7 +4832,6 @@ do
             if Runtime.VisualizerOpen and type(Vis.syncButtons) == "function" then pcall(Vis.syncButtons) end
         end, "AutoBuyProxy")
 
-        -- Fix Audit: Otomatis reset cooldown ProxyBuyRetry_* saat whitelist diubah!
         UIKit.addTextInput(PageMarket, "Whitelist 4 Akun Proxy (Pisah koma: Nama / Ticker / User / ID)", "cth: ProxyA, ProxyB, ProxyC, ProxyD", Settings.ProxyWhitelist,
             function(val)
                 Settings.ProxyWhitelist = val
@@ -4867,7 +5001,6 @@ do
         Muted   = Color3.fromRGB(140, 158, 184),
     }
 
-    -- DisplayOrder 110 (< Hub 120) agar tombol "Buka Hub" memunculkan UI lawas tepat di atas layar hitam!
     local VisGui = mk("ScreenGui", {
         Name = "CorporateHub_Vis", ResetOnSpawn = false, DisplayOrder = 110,
         IgnoreGuiInset = true, Enabled = false, ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
@@ -4997,7 +5130,7 @@ do
     local RightCol = mk("Frame", { BackgroundTransparency = 1, Position = UDim2.new(0.5, 5, 0, 0), Size = UDim2.new(0.5, -5, 0, 0), AutomaticSize = Enum.AutomaticSize.Y }, Grid)
     mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 10) }, RightCol)
 
-    -- LEFT 1: Group & Subsidiaries (Interactive Switch + Fund/Found)
+    -- LEFT 1: Group & Subsidiaries
     local SubCard = mkCard(LeftCol, "GRUP & SUBSIDIARI (KLIK BARIS UNTUK SWITCH)", VC.Stroke, 1)
     V.SubRows = {}
     for i = 1, 7 do
@@ -5035,12 +5168,10 @@ do
     V.RivalRow = mk("Frame", { LayoutOrder = 2, Visible = false, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 28) }, BrdCard)
     mk("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6) }, V.RivalRow)
     V.BtnRivalBuy = mkBtn(V.RivalRow, "🦈 Buyout Rival", VC.Red, 185, 28, function()
-        local st = Runtime.LatestState
-        if type(st) == "table" and U.safeInvoke("RivalAction", "buy") == true then U.pushLog("Visualizer: Rival Buyout sukses!") end
+        if U.safeInvoke("RivalAction", "buy") == true then U.pushLog("Visualizer: Rival Buyout sukses!") end
     end)
     V.BtnRivalAd = mkBtn(V.RivalRow, "📢 Rival Ads", VC.Gold, 185, 28, function()
-        local st = Runtime.LatestState
-        if type(st) == "table" and U.safeInvoke("RivalAction", "ads") == true then U.pushLog("Visualizer: Rival Ad Campaign sukses!") end
+        if U.safeInvoke("RivalAction", "ads") == true then U.pushLog("Visualizer: Rival Ad Campaign sukses!") end
     end)
 
     V.MarketText = mk("TextLabel", { LayoutOrder = 3, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, Font = Enum.Font.GothamMedium, Text = "NPC Swing: --", TextColor3 = VC.SubText, TextSize = 11, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left }, BrdCard)
@@ -5100,7 +5231,6 @@ do
     end)
     mkBtn(LogBtnRow, "🔍 Dump F9", VC.SubCard, 185, 28, runFullDumpF9)
 
-    -- Visualizer Updaters (Zero Allocation, Zero Idle Cost)
     function Vis.syncButtons()
         if not VisGui or not VisGui.Parent then return end
         V.BtnPause.Text = Runtime.BotPaused and "▶ RESUME" or "⏸ PAUSE"
@@ -5174,7 +5304,6 @@ do
         V.ProfitVal.TextColor3 = grpProf >= 0 and VC.Green or VC.Red
         V.ProfitSub.Text = string.format("Per Jam: %s%s", grpProf >= 0 and "+" or "", U.formatMoney(grpProf * 120))
 
-        -- Group & Subsidiaries Rows (Zero GC)
         local activeCid = U.getCid(state)
         local comps = (grp and type(grp.companies) == "table" and #grp.companies > 0) and grp.companies
             or { { id = activeCid, name = activeName, isMain = (state.isSub ~= true), cash = cash, profit = activeProf, units = type(state.units) == "table" and U.countEntries(state.units) or 0 } }
@@ -5200,7 +5329,6 @@ do
             end
         end
 
-        -- Empire $1.2T Gate, Loan & Projection
         local gatePct = math.clamp(grpWorth / EMPIRE_START_WORTH, 0, 1)
         local remGate = math.max(0, EMPIRE_START_WORTH - grpWorth)
         local rate = (Settings.ProjMode == "Trend" and Runtime.EmaDeltaPerTick and Runtime.SampleCount >= 1) and Runtime.EmaDeltaPerTick or grpProf
@@ -5244,7 +5372,6 @@ do
             U.formatMoney(grpWorth + pDelta), pDelta >= 0 and "+" or "", U.formatMoney(pDelta)
         )
 
-        -- Boardroom, Rival, Market & Proxy
         local dirInfo = LogicHelper.extractDirectors(state)
         local holdF = Settings.KeepDirectorMood and (tonumber(Runtime.DirectorCashFloor.main) or 0) or 0
         local extraB = (holdF > 0 and (" · Hold " .. U.formatMoney(holdF)) or "") .. ((Settings.KeepDirectorMood and Runtime.DirectorNoDebtHold) and " · NoDebt" or "")
@@ -5485,7 +5612,7 @@ task.spawn(function()
     end
 end)
 
--- Lightweight 1s Tick Countdown + Ad Closer Loop (Synced to both Hub & Visualizer)
+-- Lightweight 1s Tick Countdown + Ad Closer Loop
 task.spawn(function()
     while Runtime.Alive do
         local secLeft, isValid = U.getSecondsToNextTick(Runtime.LatestState)
@@ -5503,7 +5630,7 @@ task.spawn(function()
 end)
 
 -- ==========================================
--- NEXT-TICK SYNCED MAIN AUTOMATION LOOP (AUDITED EXECUTION ORDER)
+-- NEXT-TICK SYNCED MAIN AUTOMATION LOOP (DOUBLE-PASS LOAN + GUARD WINDOW <= 4s)
 -- ==========================================
 task.spawn(function()
     while Runtime.Alive do
@@ -5549,7 +5676,7 @@ task.spawn(function()
             end
 
             if not soldEmpire then
-                -- 2. Sinkronkan Cash Floor & cek Guard Window NextTick <= 4s (anti overdraft 0.5%)
+                -- 2. Sinkronkan Cash Floor (T-8) & cek Guard Window NextTick <= 4s (anti overdraft 0.5%)
                 runStep(Settings.KeepDirectorMood, Auto.syncDirectorCashFloor)
                 local preTickGuard, secLeft = U.isPreTickGuardWindow(U.getFreshState())
 
@@ -5557,7 +5684,7 @@ task.spawn(function()
                     U.setBotActivity(string.format("NextTick <= 4s (%ds): Guard anti-overdraft & Cash Floor Director", math.ceil(secLeft)))
                     local st = U.getFreshState()
                     if st and (tonumber(st.cash) or 0) < 0 and Settings.AutoTakeLoan and not Settings.AutoRepayLoan then
-                        pcall(Auto.autoTakeLoan, st)
+                        pcall(Auto.autoTakeLoan, st, false)
                     end
                     runStep(Settings.AutoBuyProxy, Stock.runProxyBuyer)
                     U.refreshBotActivity(U.getFreshState())
@@ -5571,32 +5698,39 @@ task.spawn(function()
                     -- 4. Proxy Snipe 1.5s (Prioritas sebelum belanja lain!)
                     runStep(Settings.AutoBuyProxy, Stock.runProxyBuyer)
 
-                    -- 5. Utang Bank (Full Repay ATAU Credit Surfing +3% + Tahan Cicil s/d Maxed)
+                    -- 5. Utang Bank Pass-1 (Full Repay ATAU Credit Surfing +3% + Tahan Cicil s/d Maxed)
                     if Settings.AutoRepayLoan then
                         runStep(true, Auto.repayLoan)
                     else
                         runStep(Settings.SmartGradualRepay, Auto.smartGradualRepay)
-                        runStep(Settings.AutoTakeLoan, Auto.autoTakeLoan)
+                        if Settings.AutoTakeLoan then
+                            runStep(true, function(st) Auto.autoTakeLoan(st, false) end)
+                        end
                     end
 
-                    -- 6. Boardroom (Inbox, Rival 60% Buyout & Request 3-4 Directors)
+                    -- 6. Boardroom (Inbox, Rival 60% Buyout + Kredit Darurat & Request 3-4 Directors)
                     runStep(Settings.AutoBoardroom, Auto.handleBoardroom)
                     runStep(Settings.KeepDirectorMood, Auto.maintainDirectorMoods)
 
-                    -- 7. AUDIT FIX: Megaproject ($1.2T Gate) SEBELUM Build/Upgrade/R&D/Stock agar MainNeedsEmpireCash langsung kunci kas!
+                    -- 7. Megaproject ($1.2T Gate) SEBELUM belanja agar MainNeedsEmpireCash langsung kunci kas
                     runStep(Settings.AutoMegaproject, Auto.buildMegaprojects)
 
-                    -- 8. Kontrak (+10% Bonus), Pricing Monopoli P* & High-Vol NPC Swing
+                    -- 8. Kontrak (+10% Bonus), Pricing Monopoli 2.50x & High-Vol NPC Swing (+8% Ultra-Vol)
                     runStep(Settings.AutoContracts, Auto.acceptContracts)
                     runStep(Settings.AutoPricing, Auto.optimizeStorePrices)
                     runStep(Settings.AutoStocks, Stock.runTrader)
 
-                    -- 9. Ekspansi (10x Burst Build), Fixed Wave Upgrade & ROI R&D
+                    -- 9. Ekspansi (10x Burst Build + 2:1 Inelastic + Micro-Save), Fixed Wave Upgrade & ROI R&D
                     runStep(Settings.AutoBuild, Auto.autoBuild)
                     runStep(Settings.AutoUpgrade, Auto.upgradeUnits)
                     runStep(Settings.AutoResearch, Auto.buyResearch)
 
-                    -- 10. Subsidiari Paralel (Sell -> Buy/Found -> 6s Cycle -> 2-Way Fund/Sweep)
+                    -- 9b. Optimalisasi #4: Double-Pass TakeLoan setelah Build/Upgrade langsung cairkan kenaikan credit limit!
+                    if Settings.AutoTakeLoan and not Settings.AutoRepayLoan then
+                        runStep(true, function(st) Auto.autoTakeLoan(st, true) end)
+                    end
+
+                    -- 10. Subsidiari Paralel (Sell -> Buy/Found -> Skip-Maxed Cycle -> 2-Way Fund/Sweep)
                     runStep(Settings.AutoSellSubs, Auto.autoSellSubsidiary)
                     runStep(Settings.AutoBuySubs, Auto.autoBuySubsidiary)
                     runStep(Settings.AutoCycleSubs, Auto.cycleCompanies)
@@ -5606,7 +5740,6 @@ task.spawn(function()
                 end
             end
 
-            -- Percepat loop tepat setelah tick baru (25-30s) agar konstruksi langsung potong 1 tick
             local secNow, validTick = U.getSecondsToNextTick(Runtime.LatestState)
             local waitDelay = (validTick and secNow >= 25 and secNow <= 30)
                 and math.min(0.65, tonumber(Settings.LoopDelay) or 1.5)
