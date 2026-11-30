@@ -1,17 +1,10 @@
 --[[
-    CORPORATE: Business Empire - Full Auto Manager Hub (Part 1: Final Audited High-Speed Core Engine)
-    - 100% Verified 1:1 against Shared.Config, PageMarket, PageBoardroom, PageGroup, PageEmpire & ClientMain
-    - Zero external dependencies (Pure Luau UI, 100% Universal Executor Support, 0 FPS Drop)
-    - Per-Account Config Isolation: CorporateHub_Config_<UserId>.json (Multi-Instance & Proxy Safe)
-    - $1.2T Empire Gate: Megaprojects & MainNeedsEmpireCash strictly wait until Group Worth >= $1.2T;
-      AutoBuild, AutoUpgrade, BuyResearch, Stock & FundSubs all respect MainNeedsEmpireCash uniformly
-    - Non-Blocking Tier Saving: Never freezes AutoUpgrade or AutoFundSubs; max 8-tick wait when >= 65% funded
-    - Stale-Safe Turbo Expansion: 10x burst build (0.8s cd, verifies LastStateTime per step against >300ms ping),
-      0.4s replace cooldown, 6s active sub cycle, uncapped Smart Seed (up to 25% Main cash), all-subs funding
-    - Tier-Aware REGION_POOL Anti-Saturation: Filters out low-pool products at high tiers, fills Pharma & Energy
-      retail pools >= 90% first, then pivots to Smart City (Property T6) without pool decay
-    - Exact 2-Way TransferCash(fromId, toId, amt), Auto IPO (bool/table safe), 3-4 Director Mood Engine,
-      One-Shot NPC Swing (Zero DCA), Audited Proxy Whitelist Buyer (12x step-down), Smart 100% Leverage
+    CORPORATE: Business Empire - Full Auto Manager Hub + Black-Screen Interactive Visualizer
+    PART 1 / 4: Core Config, Telemetry, NextTick Guard, Per-Account ConfigMgr & Audited LogicHelper
+    - Gabungkan berurutan: PART 1 -> PART 2 -> PART 3 -> PART 4 dalam 1 file .lua
+    - 100% UI Lawas + 6 Preset Asli Utuh (0 perubahan nilai preset) · 100% Universal Executor · 0 FPS Drop
+    - Per-Account Config Isolation: CorporateHub_Config_<UserId>.json
+    - Exact NextTick Attribute Sync + Live Activity Reporter + Wave-Safe Company Snapshot
 ]]
 
 -- Cleanup previous instance if re-executed
@@ -32,12 +25,8 @@ local S = {
     VirtualUser = nil,
     VirtualInputManager = nil,
 }
-pcall(function()
-    S.VirtualUser = game:GetService("VirtualUser")
-end)
-pcall(function()
-    S.VirtualInputManager = game:GetService("VirtualInputManager")
-end)
+pcall(function() S.VirtualUser = game:GetService("VirtualUser") end)
+pcall(function() S.VirtualInputManager = game:GetService("VirtualInputManager") end)
 
 local LocalPlayer = S.Players.LocalPlayer
 local RemotesFolder = S.ReplicatedStorage:WaitForChild("Remotes", 15)
@@ -46,44 +35,19 @@ if not RemotesFolder then
     return
 end
 
--- Load game Config & Boardroom modules with 1:1 exact fallback (Shared.Config & Shared.Boardroom)
+-- 1:1 Exact Fallback (Shared.Config & Shared.Boardroom)
 local FallbackConfig = {
-    TICK_SECONDS = 30,
-    MAX_UNITS = 80,
-    MAX_LEVEL = 5,
-    LEVEL_OUTPUT = 0.25,
-    UPGRADE_COST = 0.5,
-    RESALE = 0.7,
-    SPOT_PRICE = 0.5,
-    PRICE_MIN = 0.5,
-    PRICE_MAX = 2.5,
-    PRICE_STEP = 0.05,
-    NPC_STOCK_PRICE = 0.95,
-    SHIPPING = 0.04,
-    DEMAND_AT_REF = 0.9,
-    REGION_POOL = 250000,
-    BRAND_CAP = 0.3,
-    MARKETING_BRAND = 0.01,
-    FINANCE_CREDIT = 0.03,
-    LOAN_RATE = 0.002,
-    LOAN_MAX_RATIO = 0.5,
-    OVERDRAFT_RATE = 0.005,
-    TOTAL_SHARES = 1000000000,
-    SHARE_FEE = 0.0025,
-    IPO_MIN_WORTH = 1000000,
-    FLOAT_OPTIONS = { 0.1, 0.25, 0.5 },
-    NPC_IPO_TAKE = 0.3,
-    CONTRACT_PENALTY = 0.5,
-    CONTRACT_CANCEL_FEE = 0.15,
-    CONTRACT_BONUS = 0.1,
-    BROKER_PRICE = 1.15,
-    RESEARCH_MAX = 10,
-    SUB_SLOTS_AT = { 500000, 5000000, 50000000, 500000000 },
-    SUB_MAX = 6,
-    SUB_MIN_SEED = 100000,
-    SUB_FEE = 25000,
-    ACQUISITION_PREMIUM = 1.2,
-    ACQUISITION_CAPITAL = 0.05,
+    TICK_SECONDS = 30, MAX_UNITS = 80, MAX_LEVEL = 5, LEVEL_OUTPUT = 0.25,
+    UPGRADE_COST = 0.5, RESALE = 0.7, SPOT_PRICE = 0.5, PRICE_MIN = 0.5,
+    PRICE_MAX = 2.5, PRICE_STEP = 0.05, NPC_STOCK_PRICE = 0.95, SHIPPING = 0.04,
+    DEMAND_AT_REF = 0.9, REGION_POOL = 250000, BRAND_CAP = 0.3, MARKETING_BRAND = 0.01,
+    FINANCE_CREDIT = 0.03, LOAN_RATE = 0.002, LOAN_MAX_RATIO = 0.5, OVERDRAFT_RATE = 0.005,
+    TOTAL_SHARES = 1000000000, SHARE_FEE = 0.0025, IPO_MIN_WORTH = 1000000,
+    FLOAT_OPTIONS = { 0.1, 0.25, 0.5 }, NPC_IPO_TAKE = 0.3, CONTRACT_PENALTY = 0.5,
+    CONTRACT_CANCEL_FEE = 0.15, CONTRACT_BONUS = 0.1, BROKER_PRICE = 1.15,
+    RESEARCH_MAX = 10, SUB_SLOTS_AT = { 500000, 5000000, 50000000, 500000000 },
+    SUB_MAX = 6, SUB_MIN_SEED = 100000, SUB_FEE = 25000,
+    ACQUISITION_PREMIUM = 1.2, ACQUISITION_CAPITAL = 0.05,
     LOGOS = { "🏢", "🚀", "🌐", "⚡", "🦁", "💎", "🍔", "👟", "📱", "🛋️", "🌿", "🔥" },
     REGION_ORDER = { "NA", "EU", "AS", "SA", "ME" },
     Regions = {
@@ -106,7 +70,7 @@ local FallbackConfig = {
     },
     UNIT_KIND_ORDER = { "factory", "store", "media", "property" },
     UnitKinds = {
-        factory  = { name = "Factory",     usesProduct = true,  tiers = {
+        factory = { name = "Factory", usesProduct = true, tiers = {
             { name = "Workshop", cost = 11000, capacity = 2000, unlock = 0 },
             { name = "Factory", cost = 90000, capacity = 15000, unlock = 100000 },
             { name = "Industrial Plant", cost = 700000, capacity = 110000, unlock = 750000 },
@@ -114,7 +78,7 @@ local FallbackConfig = {
             { name = "Gigafactory", cost = 40000000, capacity = 6200000, unlock = 25000000 },
             { name = "Global Production Hub", cost = 320000000, capacity = 52000000, unlock = 250000000 },
         }},
-        store    = { name = "Store",       usesProduct = true,  tiers = {
+        store = { name = "Store", usesProduct = true, tiers = {
             { name = "Corner Shop", cost = 12000, capacity = 2000, unlock = 0 },
             { name = "Retail Store", cost = 95000, capacity = 15000, unlock = 100000 },
             { name = "Department Store", cost = 720000, capacity = 110000, unlock = 750000 },
@@ -122,7 +86,7 @@ local FallbackConfig = {
             { name = "Hypermarket Group", cost = 42000000, capacity = 6200000, unlock = 25000000 },
             { name = "Global Retail Empire", cost = 330000000, capacity = 52000000, unlock = 250000000 },
         }},
-        media    = { name = "Media",       usesProduct = false, tiers = {
+        media = { name = "Media", usesProduct = false, tiers = {
             { name = "Blog Network", cost = 8000, unlock = 0 },
             { name = "Radio Station", cost = 70000, unlock = 100000 },
             { name = "TV Channel", cost = 550000, unlock = 750000 },
@@ -172,67 +136,52 @@ local FallbackBoardroom = {
         { id = "b", name = "Amara Okafor",    role = "Brand Director",   initials = "AO", color = "purple" },
         { id = "s", name = "Sofia Lindqvist", role = "Shareholder Rep",  initials = "SL", color = "orange" },
     },
-    PERK_AT = 70,
-    PERK_AT_CHAIRMAN = 50,
-    PERK = 0.05,
-    MOOD_WIN = 12,
-    MOOD_MISS = 10,
-    RIVAL_WAR_PRICE = 0.95,
-    RIVAL_BUY_BOOST = 0.06,
-    RIVAL_BUY_TICKS = 30,
+    PERK_AT = 70, PERK_AT_CHAIRMAN = 50, PERK = 0.05,
+    MOOD_WIN = 12, MOOD_MISS = 10, RIVAL_WAR_PRICE = 0.95,
+    RIVAL_BUY_BOOST = 0.06, RIVAL_BUY_TICKS = 30,
 }
 
-local GameConfig = FallbackConfig
-local BoardroomConfig = FallbackBoardroom
+local GameConfig, BoardroomConfig = FallbackConfig, FallbackBoardroom
 do
     local shared = S.ReplicatedStorage:WaitForChild("Shared", 5)
     if shared then
         local okC, modC = pcall(function()
-            local cfgObj = shared:WaitForChild("Config", 5)
-            return (cfgObj and cfgObj:IsA("ModuleScript")) and require(cfgObj) or nil
+            local o = shared:WaitForChild("Config", 5)
+            return (o and o:IsA("ModuleScript")) and require(o) or nil
         end)
-        if okC and type(modC) == "table" and modC.Products then
-            GameConfig = modC
-        end
+        if okC and type(modC) == "table" and modC.Products then GameConfig = modC end
 
         local okB, modB = pcall(function()
-            local brObj = shared:WaitForChild("Boardroom", 5)
-            return (brObj and brObj:IsA("ModuleScript")) and require(brObj) or nil
+            local o = shared:WaitForChild("Boardroom", 5)
+            return (o and o:IsA("ModuleScript")) and require(o) or nil
         end)
-        if okB and type(modB) == "table" and type(modB.DIRECTORS) == "table" then
-            BoardroomConfig = modB
-        end
+        if okB and type(modB) == "table" and type(modB.DIRECTORS) == "table" then BoardroomConfig = modB end
     end
 end
 
-local function getUnitKindDef(kind)
-    return (GameConfig.UnitKinds and GameConfig.UnitKinds[kind])
-        or (FallbackConfig.UnitKinds and FallbackConfig.UnitKinds[kind])
-end
-
--- Official Game Titles / Rank Milestones
 local RankMilestones = {
-    { worth = 0,     name = "🌱 Startup Founder" },
-    { worth = 1e5,   name = "💼 Business Owner" },
-    { worth = 5e5,   name = "👔 Executive" },
-    { worth = 1e6,   name = "💎 Millionaire" },
-    { worth = 1e7,   name = "🎩 Tycoon" },
-    { worth = 1e8,   name = "🌐 Mogul" },
-    { worth = 1e9,   name = "🏛️ Billionaire" },
-    { worth = 1e10,  name = "🏙️ Magnate" },
-    { worth = 1e12,  name = "🌍 Trillionaire" },
-    { worth = 1e14,  name = "🪐 Global Titan" },
-    { worth = 1e15,  name = "🚀 Interplanetary CEO" },
+    { worth = 0,    name = "🌱 Startup Founder" },
+    { worth = 1e5,  name = "💼 Business Owner" },
+    { worth = 5e5,  name = "👔 Executive" },
+    { worth = 1e6,  name = "💎 Millionaire" },
+    { worth = 1e7,  name = "🎩 Tycoon" },
+    { worth = 1e8,  name = "🌐 Mogul" },
+    { worth = 1e9,  name = "🏛️ Billionaire" },
+    { worth = 1e10, name = "🏙️ Magnate" },
+    { worth = 1e12, name = "🌍 Trillionaire" },
+    { worth = 1e14, name = "🪐 Global Titan" },
+    { worth = 1e15, name = "🚀 Interplanetary CEO" },
 }
 
--- Per-Account Isolated Config File (Anti-Konflik Multi-Window / 5 Akun Proxy dalam 1 Workspace)
 local USER_ID_TAG = tostring((LocalPlayer and LocalPlayer.UserId) or "default")
 local CONFIG_FILE = "CorporateHub_Config_" .. USER_ID_TAG .. ".json"
 local AUTOEXEC_FILE = "CorporateHub_AutoExec.lua"
-local EMPIRE_START_WORTH = 1.2e12 -- Baru mulai bangun Megaprojects setelah Group Net Worth >= $1.2T
+local EMPIRE_START_WORTH = 1.2e12
 
 local Runtime = {
     Alive = true,
+    BotPaused = false,
+    VisualizerOpen = false,
     LatestState = nil,
     LastStateTime = 0,
     LocalSpentCash = 0,
@@ -240,18 +189,21 @@ local Runtime = {
     LocalSpentCid = "",
     MainIsMaxed = false,
     MainNeedsEmpireCash = false,
+    MainSnapshot = nil,
     SavingForTier = {},
     DirectorCashFloor = {},
     DirectorNoDebtHold = false,
     LastGradualRepayTick = {},
     DebtHighWaterLimit = {},
-    StockState = {},         -- Per-company One-Shot NPC Swing anti ping-pong tracker
-    CachedRawMarket = nil,   -- Shared 4s full GetMarket() cache (NPC + Player/Proxy)
-    CachedMarket = nil,      -- Shared 4s parsed NPC market price cache
+    StockState = {},
+    CachedRawMarket = nil,
+    CachedMarket = nil,
     CachedMarketTime = 0,
     SubTelemetry = {},
     DirectorSummary = "",
-    OnStateRefreshed = nil,  -- Hook diisi di Part 2 (acceptNewState)
+    OnStateRefreshed = nil,
+    OnVisualizerRefresh = nil,
+    OnLogUpdated = nil,
     RemoteCache = {},
     Connections = {},
     Cooldowns = {},
@@ -276,13 +228,18 @@ local Runtime = {
     ConfigSavePending = false,
     AutoExecQueued = false,
     IsLoadingConfig = false,
+    BotActivity = {
+        phaseText = "🚀 FASE EKSPANSI (< $1.2T)",
+        phaseColor = Color3.fromRGB(96, 175, 255),
+        actionText = "Menunggu siklus otomasi...",
+        progressText = "Gate $1.2T: 0.0% · Main: 0/80 · Mega: 0/24",
+    },
 }
 
+-- 100% Exact Settings Schema from RILIS.CORP.Lua
 local Settings = {
     LoopDelay = 1.5,
     ReservePct = 0,
-
-    -- Auto Tab
     AutoDailyGoals = true,
     AutoFreeRewards = true,
     AutoAds = false,
@@ -291,55 +248,47 @@ local Settings = {
     AutoBuildMode = "Smart",
     AutoReplaceOld = false,
     AutoContracts = false,
-    SubContractMode = "SafeSurplus", -- "SafeSurplus" | "CancelOnly" | "Normal"
+    SubContractMode = "SafeSurplus",
     AutoUpgrade = false,
     AutoResearch = false,
     AutoMegaproject = false,
-    AutoIPO = false,                 -- Exact PageMarket GoPublic(IPOFloatPct) at $1M worth
-    IPOFloatPct = 0.50,              -- 0.10 / 0.25 / 0.50
-    AutoSellEmpire = false,          -- Exact PageEmpire SellEmpire() when legacy.canSell
-    AutoSellEmpireMode = "Fast1",    -- "Fast1" (+1 Pt) | "Fast2" (+2 Pts) | "Fast3" (+3 Pts) | "Max24" (24/24 Megaprojects)
+    AutoIPO = false,
+    IPOFloatPct = 0.50,
+    AutoSellEmpire = false,
+    AutoSellEmpireMode = "Fast1",
     AutoBoardroom = false,
-    KeepDirectorMood = true,         -- Jaga mood 3-4 Director (VH, MC, AO + SL Shareholder Rep)
-    DirectorMoodTarget = 80,         -- Target mood minimal (70/80/85/90)
-    AutoRepayLoan = false,           -- Full repay langsung (OFF saat Leverage aktif)
-    AutoTakeLoan = false,            -- Auto pinjam bank 100% di semua company (Main + Subs)
-    LoanTargetPct = 1.00,            -- Target pinjaman 100% credit line (0.50 / 0.75 / 1.00)
-    SmartGradualRepay = false,       -- Cicil utang berkala secara bertahap dari profit (zero ping-pong)
-    GradualRepayPct = 0.20,          -- Porsi cash spendable per cicilan berkala
-    GradualRepayEveryTicks = 8,      -- Interval cicilan berkala
+    KeepDirectorMood = true,
+    DirectorMoodTarget = 80,
+    AutoRepayLoan = false,
+    AutoTakeLoan = false,
+    LoanTargetPct = 1.00,
+    SmartGradualRepay = false,
+    GradualRepayPct = 0.20,
+    GradualRepayEveryTicks = 8,
     AutoCycleSubs = false,
     AutoFundSubs = false,
-    SubFundMode = "MaxedOverflow",   -- "SmartTier" | "Aggressive" | "MaxedOverflow" | "KeepHealthy"
-    SubFundPct = 1.00,               -- 0.15 / 0.25 / 0.35 / 0.50 / 1.00
+    SubFundMode = "MaxedOverflow",
+    SubFundPct = 1.00,
     AutoBuySubs = false,
     SubBuyMode = "AcquireAndFound",
     AutoSellSubs = false,
     SubSellMode = "UpgradeSlot",
-
-    -- Ops Tab
     AutoPricing = false,
     PriceMode = "Auto",
     SelKind = "factory",
     SelTier = 1,
     SelRegion = "AS",
     SelProd = "food",
-
-    -- Market Tab (SIMPLIFIED ONE-SHOT NPC SWING - ZERO DCA + PROXY WHITELIST AUTO-BUYER)
     AutoStocks = false,
-    SubAutoStocks = true,            -- Semua Subsidiari ikut One-Shot Swing saham NPC saat cycle
-    StockAllocPct = 0.20,            -- 5% .. 100% (kelipatan 5%), Reserve-Safe & Debt-Agnostic
-    StockBuyDipPct = 0.90,           -- 75% .. 96% dari base price untuk 1x entry murah (anti pisau jatuh)
-    StockSellMinProfitPct = 0.05,    -- 5% .. 30% (kelipatan 5%) langsung jual 100% (All) setelah fee 0.25%
-    AutoBuyProxy = false,            -- Auto borong saham proxy/player di Whitelist (Main only, Hold Permanen)
-    ProxyWhitelist = "",             -- Pisahkan dengan koma: nama company, simbol ticker, username, atau UserId
-    ProxyAllocPct = 0.80,            -- 10% .. 100% spendable cash Main untuk borong float proxy saat IPO
-
-    -- Projection Tab
+    SubAutoStocks = true,
+    StockAllocPct = 0.20,
+    StockBuyDipPct = 0.90,
+    StockSellMinProfitPct = 0.05,
+    AutoBuyProxy = false,
+    ProxyWhitelist = "",
+    ProxyAllocPct = 0.80,
     ProjMode = "Linear",
     ProjCustomTicks = 100,
-
-    -- Misc Tab
     AntiAFK = true,
     SaveConfig = true,
     AutoExecute = true,
@@ -347,49 +296,50 @@ local Settings = {
     LowMotion = false,
 }
 
--- UI Reference Table (populated in Part 2)
 local UI = {
-    LogLabel = nil,
-    CashLabel = nil,
-    WorthLabel = nil,
-    ProfitLabel = nil,
-    TickLabel = nil,
-    MarketInfoLabel = nil,
-    MarketSubLabel = nil,
-    ProxyStatusLabel = nil,
-    DirectorMoodLabel = nil,
-    StatusDot = nil,
+    LogLabel = nil, CashLabel = nil, WorthLabel = nil, ProfitLabel = nil,
+    TickLabel = nil, MarketInfoLabel = nil, MarketSubLabel = nil,
+    ProxyStatusLabel = nil, DirectorMoodLabel = nil, StatusDot = nil,
     ConfigStatusLabel = nil,
     Proj = {
-        CurrentWorth = nil,
-        RatePerTick = nil,
-        RateSource = nil,
-        RankHeader = nil,
-        RankMeta = nil,
-        RankBarFill = nil,
-        Rows = {},
-        CustomTitle = nil,
-        CustomWorth = nil,
-        CustomDetail = nil,
+        CurrentWorth = nil, RatePerTick = nil, RateSource = nil,
+        RankHeader = nil, RankMeta = nil, RankBarFill = nil, Rows = {},
+        CustomTitle = nil, CustomWorth = nil, CustomDetail = nil,
+        ActivityPhase = nil, ActivityAction = nil, ActivityProgress = nil,
     },
 }
 
--- Utility Functions
-local function addConn(conn)
-    if conn then
-        table.insert(Runtime.Connections, conn)
-    end
+-- Shared Top-Level Namespaces (Total top-level locals across entire script stays < 50!)
+local U = {}
+local ConfigMgr = {}
+local LogicHelper = {}
+local Auto = {}
+local Stock = {}
+local Vis = {}
+local UIControls = {}
+local scheduleConfigSave = nil
+
+-- ==========================================
+-- UTILITIES, EXACT NEXT-TICK SYNC & LIVE ACTIVITY REPORTER
+-- ==========================================
+function U.getUnitKindDef(kind)
+    return (GameConfig.UnitKinds and GameConfig.UnitKinds[kind])
+        or (FallbackConfig.UnitKinds and FallbackConfig.UnitKinds[kind])
+end
+
+function U.addConn(conn)
+    if conn then table.insert(Runtime.Connections, conn) end
     return conn
 end
 
-local function countEntries(tbl)
+function U.countEntries(tbl)
     if type(tbl) ~= "table" then return 0 end
     local n = 0
     for _ in pairs(tbl) do n = n + 1 end
     return n
 end
 
-local function formatMoney(n)
+function U.formatMoney(n)
     n = tonumber(n) or 0
     local sign = n < 0 and "-" or ""
     local abs = math.abs(n)
@@ -402,90 +352,71 @@ local function formatMoney(n)
     else return string.format("%s$%.0f", sign, abs) end
 end
 
-local function formatSharePrice(p)
+function U.formatSharePrice(p)
     p = tonumber(p) or 0
-    if p > 0 and p < 1 then
-        return string.format("$%.4f", p)
-    end
-    return string.format("$%.2f", p)
+    return (p > 0 and p < 1) and string.format("$%.4f", p) or string.format("$%.2f", p)
 end
 
-local function formatDurationFromTicks(ticks)
+function U.formatDurationFromTicks(ticks)
     local sec = math.max(0, (tonumber(ticks) or 0) * (GameConfig.TICK_SECONDS or 30))
-    if sec < 60 then
-        return string.format("%d dtk", math.floor(sec))
+    if sec < 60 then return string.format("%d dtk", math.floor(sec))
     elseif sec < 3600 then
         local m = sec / 60
-        if m == math.floor(m) then
-            return string.format("%d mnt", m)
-        end
-        return string.format("%.1f mnt", m)
+        return (m == math.floor(m)) and string.format("%d mnt", m) or string.format("%.1f mnt", m)
     elseif sec < 86400 then
         local h = sec / 3600
-        if math.abs(h - math.floor(h)) < 0.05 then
-            return string.format("%d jam", math.floor(h + 0.5))
-        end
-        return string.format("%.1f jam", h)
+        return (math.abs(h - math.floor(h)) < 0.05) and string.format("%d jam", math.floor(h + 0.5)) or string.format("%.1f jam", h)
     else
         local d = sec / 86400
-        if d > 99 then
-            return ">99 hari"
-        end
-        return string.format("%.1f hari", d)
+        return (d > 99) and ">99 hari" or string.format("%.1f hari", d)
     end
 end
 
-local function getRankInfo(worth)
+function U.getRankInfo(worth)
     worth = tonumber(worth) or 0
     local idx = 1
     for i, r in ipairs(RankMilestones) do
-        if worth >= r.worth then
-            idx = i
-        end
+        if worth >= r.worth then idx = i end
     end
     return RankMilestones[idx], RankMilestones[idx + 1]
 end
 
-local function getCid(state)
-    if type(state) == "table" and state.companyId ~= nil then
-        return tostring(state.companyId)
-    end
-    return "main"
+function U.getCid(state)
+    return (type(state) == "table" and state.companyId ~= nil) and tostring(state.companyId) or "main"
 end
 
-local function onCooldown(key, duration)
+function U.roundStep(val, step)
+    step = step or 0.05
+    return math.floor((val / step) + 0.5) * step
+end
+
+function U.onCooldown(key, duration)
     local now = os.clock()
     local expiry = Runtime.Cooldowns[key]
-    if expiry and now < expiry then
-        return true
-    end
+    if expiry and now < expiry then return true end
     Runtime.Cooldowns[key] = now + (duration or 3)
     return false
 end
 
-local function setCooldown(key, duration)
+function U.setCooldown(key, duration)
     Runtime.Cooldowns[key] = os.clock() + (duration or 10)
 end
 
-local function isCooldownReady(key)
+function U.isCooldownReady(key)
     local expiry = Runtime.Cooldowns[key]
     return (not expiry) or (os.clock() >= expiry)
 end
 
-local function getRemote(name)
+function U.getRemote(name)
     local cached = Runtime.RemoteCache[name]
-    if cached and cached.Parent then
-        return cached
-    end
+    if cached and cached.Parent then return cached end
     local obj = RemotesFolder:FindFirstChild(name)
-    if obj then
-        Runtime.RemoteCache[name] = obj
-    end
+    if obj then Runtime.RemoteCache[name] = obj end
     return obj
 end
 
-local function safeInvoke(name, ...)
-    local rf = getRemote(name)
+function U.safeInvoke(name, ...)
+    local rf = U.getRemote(name)
     if not rf or not rf:IsA("RemoteFunction") then
         return false, "Remote tidak ditemukan: " .. tostring(name)
     end
@@ -493,41 +424,33 @@ local function safeInvoke(name, ...)
     local ok, r1, r2, r3, r4, r5 = pcall(function()
         return rf:InvokeServer(table.unpack(args, 1, args.n))
     end)
-    if not ok then
-        return false, tostring(r1)
-    end
+    if not ok then return false, tostring(r1) end
     return r1, r2, r3, r4, r5
 end
 
-local function pushLog(msg)
+function U.pushLog(msg)
     local stamp = os.date("%H:%M:%S")
     table.insert(Runtime.Logs, 1, string.format("[%s] %s", stamp, tostring(msg)))
-    if #Runtime.Logs > 10 then
-        table.remove(Runtime.Logs)
-    end
+    if #Runtime.Logs > 12 then table.remove(Runtime.Logs) end
     if UI.LogLabel and UI.LogLabel.Parent then
         UI.LogLabel.Text = table.concat(Runtime.Logs, "\n")
     end
-end
-
-local function getFreshState()
-    local st = Runtime.LatestState
-    if type(st) == "table" and st.hasCompany == true then
-        return st
+    if type(Runtime.OnLogUpdated) == "function" then
+        pcall(Runtime.OnLogUpdated)
     end
-    return nil
 end
 
--- Fix #3: Polling cepat 0.05s dengan cap 0.55s agar tahan ping >300ms di Redfinger/MuMu
-local function waitForStateUpdate(prevTime, maxWait, expectedCid)
-    local waited = 0
-    local cap = maxWait or 0.55
+function U.getFreshState()
+    local st = Runtime.LatestState
+    return (type(st) == "table" and st.hasCompany == true) and st or nil
+end
+
+function U.waitForStateUpdate(prevTime, maxWait, expectedCid)
+    local waited, cap = 0, maxWait or 0.55
     while Runtime.Alive and waited < cap do
         local cur = Runtime.LatestState
         if Runtime.LastStateTime > prevTime and type(cur) == "table" then
-            if not expectedCid or tostring(cur.companyId) == expectedCid then
-                return cur
-            end
+            if not expectedCid or tostring(cur.companyId) == expectedCid then return cur end
         end
         task.wait(0.05)
         waited = waited + 0.05
@@ -539,10 +462,10 @@ local function waitForStateUpdate(prevTime, maxWait, expectedCid)
     return nil
 end
 
-local function trackSpend(state, amount, isMainCash)
+function U.trackSpend(state, amount, isMainCash)
     amount = tonumber(amount) or 0
     if amount <= 0 then return end
-    local cid = getCid(state)
+    local cid = U.getCid(state)
     if Runtime.LocalSpentCid ~= cid then
         Runtime.LocalSpentCid = cid
         Runtime.LocalSpentCash = 0
@@ -560,9 +483,9 @@ local function trackSpend(state, amount, isMainCash)
     end
 end
 
-local function getOperatingCushion(state)
+function U.getOperatingCushion(state)
     if type(state) ~= "table" then return 0 end
-    local unitCount = type(state.units) == "table" and countEntries(state.units) or 0
+    local unitCount = type(state.units) == "table" and U.countEntries(state.units) or 0
     if unitCount < 2 then return 0 end
 
     local rawCash = tonumber(state.cash) or 0
@@ -570,9 +493,7 @@ local function getOperatingCushion(state)
     local netProfit = (pnl and tonumber(pnl.net)) or 0
 
     if Settings.ReservePct <= 0.001 then
-        if netProfit >= 0 then
-            return 0
-        end
+        if netProfit >= 0 then return 0 end
         return math.min(math.abs(netProfit) * 2, math.max(0, rawCash * 0.15))
     end
 
@@ -584,17 +505,15 @@ local function getOperatingCushion(state)
         local expenses = math.abs(tonumber(pnl.expenses) or tonumber(pnl.costs) or 0)
         opCost = math.max(expenses, wages + mats + upkeep)
     end
-
     if state.isSub == true then
-        local dynamicFloor = math.max(opCost * 0.65, math.min(rawCash * 0.05, 50000))
-        return math.min(dynamicFloor, math.max(0, rawCash * 0.25))
+        return math.min(math.max(opCost * 0.65, math.min(rawCash * 0.05, 50000)), math.max(0, rawCash * 0.25))
     end
     return opCost * 0.25
 end
 
-local function getSpendableCash(state, useMainCash)
+function U.getSpendableCash(state, useMainCash)
     if type(state) ~= "table" then return 0 end
-    local cid = getCid(state)
+    local cid = U.getCid(state)
     local rawCash = tonumber(state.cash) or 0
     local spent = (Runtime.LocalSpentCid == cid) and Runtime.LocalSpentCash or 0
 
@@ -606,42 +525,149 @@ local function getSpendableCash(state, useMainCash)
     local effectiveCash = rawCash - spent
     if effectiveCash <= 0 then return 0 end
     local reserveFloor = rawCash * Settings.ReservePct
-    local cushion = (not useMainCash) and getOperatingCushion(state) or 0
-    local dirFloor = 0
-    if Settings.KeepDirectorMood and (useMainCash or state.isSub ~= true) then
-        dirFloor = tonumber(Runtime.DirectorCashFloor.main) or 0
-    end
+    local cushion = (not useMainCash) and U.getOperatingCushion(state) or 0
+    local dirFloor = (Settings.KeepDirectorMood and (useMainCash or state.isSub ~= true))
+        and (tonumber(Runtime.DirectorCashFloor.main) or 0) or 0
     return math.max(0, effectiveCash - math.max(reserveFloor, cushion, dirFloor))
 end
 
-local function roundStep(val, step)
-    step = step or 0.05
-    return math.floor((val / step) + 0.5) * step
+-- Exact NextTick Reader (prioritas utama: ReplicatedStorage:GetAttribute("NextTick") + ServerTimeNow)
+function U.getSecondsToNextTick(state)
+    local tickSec = tonumber(GameConfig.TICK_SECONDS) or 30
+    local attrTick = S.ReplicatedStorage:GetAttribute("NextTick")
+    if type(attrTick) == "number" then
+        return math.clamp(attrTick - workspace:GetServerTimeNow(), 0, tickSec), true
+    end
+    state = state or Runtime.LatestState
+    if type(state) == "table" then
+        local elapsed = math.max(0, os.clock() - (Runtime.LastStateTime or os.clock()))
+        local nextTs = tonumber(state.nextTick) or tonumber(state.nextTickAt)
+        if nextTs and nextTs > 1e9 then
+            return math.clamp((nextTs - (tonumber(state.now) or os.time())) - elapsed, 0, tickSec), true
+        end
+        local rem = tonumber(state.tickLeft) or tonumber(state.untilTick)
+        if rem and rem >= 0 and rem <= tickSec then
+            return math.max(0, rem - elapsed), true
+        end
+    end
+    return 15, false
 end
 
-local function applyUltraFPS(enabled, silent)
+function U.isPreTickGuardWindow(state)
+    local secLeft, isValid = U.getSecondsToNextTick(state)
+    return (isValid and secLeft <= 4.0), secLeft
+end
+
+function U.setBotActivity(actionText)
+    if type(actionText) ~= "string" or actionText == "" then return end
+    local act = Runtime.BotActivity
+    if act.actionText == actionText then return end
+    act.actionText = actionText
+    if UI.Proj and UI.Proj.ActivityAction and UI.Proj.ActivityAction.Parent then
+        UI.Proj.ActivityAction.Text = actionText
+    end
+    if Runtime.VisualizerOpen and type(Vis.updateActivityOnly) == "function" then
+        pcall(Vis.updateActivityOnly)
+    end
+end
+
+function U.refreshBotActivity(state)
+    state = state or Runtime.LatestState
+    local act = Runtime.BotActivity
+    if Runtime.BotPaused then
+        act.phaseText = "⏸ BOT DIJEDA (PAUSED)"
+        act.phaseColor = Color3.fromRGB(251, 191, 36)
+    elseif type(state) ~= "table" or state.hasCompany ~= true then
+        act.phaseText = "⏳ MENUNGGU PERUSAHAAN"
+        act.phaseColor = Color3.fromRGB(178, 193, 212)
+        act.progressText = "Belum ada perusahaan aktif"
+    else
+        local grpWorth = math.max(tonumber(state.groupWorth) or 0, tonumber(state.netWorth) or 0)
+        local eg = type(state.endgame) == "table" and state.endgame or nil
+        local leg = (eg and type(eg.legacy) == "table") and eg.legacy or nil
+        local totalLv, maxLv = 0, 24
+        if eg and type(eg.projects) == "table" then
+            maxLv = 0
+            for _, proj in ipairs(eg.projects) do
+                if type(proj) == "table" and type(proj.id) == "string" then
+                    totalLv = totalLv + math.clamp(math.floor(tonumber(proj.level) or 0), 0, 3)
+                    maxLv = maxLv + 3
+                end
+            end
+            if maxLv == 0 then maxLv = 24 end
+        end
+
+        local mainSnap = Runtime.MainSnapshot
+        local mainUnits = (mainSnap and mainSnap.totalUnits)
+            or (state.isSub ~= true and type(state.units) == "table" and U.countEntries(state.units)) or 0
+        local mainMax = (mainSnap and mainSnap.maxUnits) or (tonumber(state.maxUnits) or (GameConfig.MAX_UNITS or 80))
+
+        local subTotal, subMaxedCnt = 0, 0
+        if type(state.group) == "table" and type(state.group.companies) == "table" then
+            for _, comp in ipairs(state.group.companies) do
+                if type(comp) == "table" and comp.id and comp.isMain ~= true then
+                    subTotal = subTotal + 1
+                    local t = Runtime.SubTelemetry[tostring(comp.id)]
+                    if t and t.isFullyMaxed then subMaxedCnt = subMaxedCnt + 1 end
+                end
+            end
+        end
+
+        local canSellNow = Settings.AutoSellEmpire and leg and leg.maxed ~= true and leg.canSell == true and (tonumber(leg.earn) or 0) >= 1
+        if canSellNow then
+            act.phaseText = string.format("⭐ FASE PRESTIGE (+%d Legacy Siap Jual)", math.floor(tonumber(leg.earn) or 1))
+            act.phaseColor = Color3.fromRGB(251, 191, 36)
+        elseif grpWorth >= EMPIRE_START_WORTH and Settings.AutoMegaproject then
+            act.phaseText = string.format("🏛️ FASE EMPIRE (>= $1.2T · %d/%d Lv)", totalLv, maxLv)
+            act.phaseColor = Color3.fromRGB(192, 132, 252)
+        elseif mainUnits >= mainMax and not Runtime.MainIsMaxed then
+            act.phaseText = "⬆️ FASE UPGRADE GELOMBANG (80/80 Penuh)"
+            act.phaseColor = Color3.fromRGB(22, 185, 122)
+        else
+            act.phaseText = "🚀 FASE EKSPANSI (< $1.2T · Isi 80 Slot T6)"
+            act.phaseColor = Color3.fromRGB(96, 175, 255)
+        end
+
+        local gatePct = math.min(100, (grpWorth / EMPIRE_START_WORTH) * 100)
+        local subStr = (subTotal > 0) and string.format(" · Subs: %d/%d Max", subMaxedCnt, subTotal) or ""
+        act.progressText = string.format(
+            "Gate $1.2T: %.1f%% (%s)%s · Main: %d/%d · Mega: %d/%d",
+            gatePct, U.formatMoney(grpWorth), subStr, mainUnits, mainMax, totalLv, maxLv
+        )
+    end
+
+    if UI.Proj then
+        if UI.Proj.ActivityPhase and UI.Proj.ActivityPhase.Parent then
+            UI.Proj.ActivityPhase.Text = act.phaseText
+            UI.Proj.ActivityPhase.TextColor3 = act.phaseColor
+        end
+        if UI.Proj.ActivityAction and UI.Proj.ActivityAction.Parent then
+            UI.Proj.ActivityAction.Text = act.actionText
+        end
+        if UI.Proj.ActivityProgress and UI.Proj.ActivityProgress.Parent then
+            UI.Proj.ActivityProgress.Text = act.progressText
+        end
+    end
+    if Runtime.VisualizerOpen and type(Vis.updateActivityOnly) == "function" then
+        pcall(Vis.updateActivityOnly)
+    end
+end
+
+function U.applyUltraFPS(enabled, silent)
     Settings.UltraFPS = enabled == true
     Runtime.RenderingDisabled = Settings.UltraFPS
-    pcall(function()
-        S.RunService:Set3dRenderingEnabled(not Settings.UltraFPS)
-    end)
-    if not silent then
-        pushLog(Settings.UltraFPS and "3D Rendering OFF (Ultra FPS)" or "3D Rendering ON")
-    end
+    pcall(function() S.RunService:Set3dRenderingEnabled(not Settings.UltraFPS) end)
+    if not silent then U.pushLog(Settings.UltraFPS and "3D Rendering OFF (Ultra FPS)" or "3D Rendering ON") end
+    if Runtime.VisualizerOpen and type(Vis.syncButtons) == "function" then pcall(Vis.syncButtons) end
 end
 
-local function applyLowMotion(enabled, silent)
+function U.applyLowMotion(enabled, silent)
     Settings.LowMotion = enabled == true
-    safeInvoke("SaveSettings", {
-        motion = Settings.LowMotion and "reduced" or "full",
-        ticker = not Settings.LowMotion,
-    })
-    if not silent then
-        pushLog(Settings.LowMotion and "Game motion reduced" or "Game motion restored")
-    end
+    U.safeInvoke("SaveSettings", { motion = Settings.LowMotion and "reduced" or "full", ticker = not Settings.LowMotion })
+    if not silent then U.pushLog(Settings.LowMotion and "Game motion reduced" or "Game motion restored") end
 end
 
-local function resetRunTrackersForPrestige()
+function U.resetRunTrackersForPrestige()
     table.clear(Runtime.SavingForTier)
     table.clear(Runtime.SubTelemetry)
     table.clear(Runtime.LastGradualRepayTick)
@@ -650,17 +676,14 @@ local function resetRunTrackersForPrestige()
     table.clear(Runtime.SubCreatedAt)
     table.clear(Runtime.SubLossStreak)
     table.clear(Runtime.SubLossLastTick)
-
     for k in pairs(Runtime.Cooldowns) do
-        if type(k) == "string" and k:sub(1, 11) ~= "FreeReward_" then
-            Runtime.Cooldowns[k] = nil
-        end
+        if type(k) == "string" and k:sub(1, 11) ~= "FreeReward_" then Runtime.Cooldowns[k] = nil end
     end
-
     Runtime.DirectorCashFloor.main = 0
     Runtime.DirectorNoDebtHold = false
     Runtime.MainIsMaxed = false
     Runtime.MainNeedsEmpireCash = false
+    Runtime.MainSnapshot = nil
     Runtime.LocalSpentCash = 0
     Runtime.LocalSpentMain = 0
     Runtime.GroupNameIdx = 1
@@ -668,242 +691,163 @@ local function resetRunTrackersForPrestige()
     Runtime.LastProjWorth = nil
     Runtime.EmaDeltaPerTick = nil
     Runtime.SampleCount = 0
+    U.setBotActivity("⭐ Prestige baru dimulai! Membangun ulang dari awal...")
 end
 
 -- ==========================================
--- PER-ACCOUNT CONFIG & AUTO EXECUTE MANAGER (ISOLATED BY USERID)
+-- PER-ACCOUNT CONFIG MANAGER (ISOLATED BY USERID)
 -- ==========================================
-local ConfigMgr = {}
-local scheduleConfigSave -- diinisialisasi di Part 2
-
-local function getQueueOnTeleport()
-    if type(queue_on_teleport) == "function" then return queue_on_teleport end
-    if type(queueonteleport) == "function" then return queueonteleport end
-    if type(syn) == "table" and type(syn.queue_on_teleport) == "function" then return syn.queue_on_teleport end
-    if type(fluxus) == "table" and type(fluxus.queue_on_teleport) == "function" then return fluxus.queue_on_teleport end
-    return nil
-end
-
-function ConfigMgr.hasFileAPI()
-    return type(writefile) == "function" and type(readfile) == "function" and type(isfile) == "function"
-end
-
-function ConfigMgr.setStatus(msg, color)
-    if UI.ConfigStatusLabel and UI.ConfigStatusLabel.Parent then
-        UI.ConfigStatusLabel.Text = tostring(msg)
-        if color then
-            UI.ConfigStatusLabel.TextColor3 = color
-        end
-    end
-end
-
-function ConfigMgr.save(mainFrame, silent)
-    if not ConfigMgr.hasFileAPI() then
-        if not silent then
-            pushLog("Save Config: executor tidak support writefile")
-            ConfigMgr.setStatus("Status: Executor tidak mendukung file save")
-        end
-        return false
+do
+    local function getQueueOnTeleport()
+        if type(queue_on_teleport) == "function" then return queue_on_teleport end
+        if type(queueonteleport) == "function" then return queueonteleport end
+        if type(syn) == "table" and type(syn.queue_on_teleport) == "function" then return syn.queue_on_teleport end
+        if type(fluxus) == "table" and type(fluxus.queue_on_teleport) == "function" then return fluxus.queue_on_teleport end
+        return nil
     end
 
-    local payload = {
-        version = 18,
-        userId = USER_ID_TAG,
-        settings = {},
-        panelSize = mainFrame and { mainFrame.Size.X.Offset, mainFrame.Size.Y.Offset } or nil,
-    }
-    for k, v in pairs(Settings) do
-        local tv = type(v)
-        if tv == "boolean" or tv == "number" or tv == "string" then
-            payload.settings[k] = v
+    function ConfigMgr.hasFileAPI()
+        return type(writefile) == "function" and type(readfile) == "function" and type(isfile) == "function"
+    end
+
+    function ConfigMgr.setStatus(msg, color)
+        if UI.ConfigStatusLabel and UI.ConfigStatusLabel.Parent then
+            UI.ConfigStatusLabel.Text = tostring(msg)
+            if color then UI.ConfigStatusLabel.TextColor3 = color end
         end
     end
 
-    local okEnc, encoded = pcall(S.HttpService.JSONEncode, S.HttpService, payload)
-    if not okEnc or type(encoded) ~= "string" then
-        if not silent then pushLog("Save Config gagal encode JSON") end
-        return false
-    end
-
-    local okWrite, err = pcall(writefile, CONFIG_FILE, encoded)
-    if okWrite then
-        local stamp = os.date("%H:%M:%S")
-        ConfigMgr.setStatus("Status: Tersimpan (" .. stamp .. ") · " .. CONFIG_FILE)
-        if not silent then
-            pushLog("Config per-akun disimpan: " .. CONFIG_FILE)
-        end
-        return true
-    else
-        if not silent then pushLog("Save Config err: " .. tostring(err)) end
-        return false
-    end
-end
-
-function ConfigMgr.setupAutoExecute(silent)
-    if not Settings.AutoExecute then
-        Runtime.AutoExecQueued = false
-        return false
-    end
-
-    local qot = getQueueOnTeleport()
-    if qot and not Runtime.AutoExecQueued then
-        local loaderCode = nil
-        if type(Env.CorporateHubLoader) == "string" and Env.CorporateHubLoader ~= "" then
-            loaderCode = Env.CorporateHubLoader
-        elseif ConfigMgr.hasFileAPI() then
-            local okEx, exists = pcall(isfile, AUTOEXEC_FILE)
-            if okEx and exists then
-                loaderCode = string.format(
-                    'if isfile and isfile(%q) then loadstring(readfile(%q))() end',
-                    AUTOEXEC_FILE, AUTOEXEC_FILE
-                )
+    function ConfigMgr.save(mainFrame, silent)
+        if not ConfigMgr.hasFileAPI() then
+            if not silent then
+                U.pushLog("Save Config: executor tidak support writefile")
+                ConfigMgr.setStatus("Status: Executor tidak mendukung file save")
             end
+            return false
         end
+        local payload = {
+            version = 19, userId = USER_ID_TAG, settings = {},
+            panelSize = mainFrame and { mainFrame.Size.X.Offset, mainFrame.Size.Y.Offset } or nil,
+        }
+        for k, v in pairs(Settings) do
+            local tv = type(v)
+            if tv == "boolean" or tv == "number" or tv == "string" then payload.settings[k] = v end
+        end
+        local okEnc, encoded = pcall(S.HttpService.JSONEncode, S.HttpService, payload)
+        if not okEnc or type(encoded) ~= "string" then return false end
+        local okWrite, err = pcall(writefile, CONFIG_FILE, encoded)
+        if okWrite then
+            ConfigMgr.setStatus("Status: Tersimpan (" .. os.date("%H:%M:%S") .. ") · " .. CONFIG_FILE)
+            if not silent then U.pushLog("Config per-akun disimpan: " .. CONFIG_FILE) end
+            return true
+        end
+        if not silent then U.pushLog("Save Config err: " .. tostring(err)) end
+        return false
+    end
 
-        if loaderCode then
-            local okQ = pcall(qot, loaderCode)
-            if okQ then
-                Runtime.AutoExecQueued = true
-                if not silent then
-                    pushLog("Auto Execute: aktif untuk teleport/rejoin!")
+    function ConfigMgr.setupAutoExecute(silent)
+        if not Settings.AutoExecute then Runtime.AutoExecQueued = false return false end
+        local qot = getQueueOnTeleport()
+        if qot and not Runtime.AutoExecQueued then
+            local code = (type(Env.CorporateHubLoader) == "string" and Env.CorporateHubLoader ~= "") and Env.CorporateHubLoader or nil
+            if not code and ConfigMgr.hasFileAPI() then
+                local okEx, exists = pcall(isfile, AUTOEXEC_FILE)
+                if okEx and exists then
+                    code = string.format('if isfile and isfile(%q) then loadstring(readfile(%q))() end', AUTOEXEC_FILE, AUTOEXEC_FILE)
                 end
+            end
+            if code and pcall(qot, code) then
+                Runtime.AutoExecQueued = true
+                if not silent then U.pushLog("Auto Execute: aktif untuk teleport/rejoin!") end
                 return true
             end
         end
+        if not silent then U.pushLog("Auto Execute: Auto-Load Config per-akun aktif!") end
+        return true
     end
 
-    if not silent then
-        pushLog("Auto Execute: Auto-Load Config per-akun aktif!")
-    end
-    return true
-end
-
-function ConfigMgr.load(uiControls, mainFrame, updateScaleFn, forceLoad)
-    if not ConfigMgr.hasFileAPI() then
-        ConfigMgr.setStatus("Status: Ready (File API tidak tersedia)")
-        if forceLoad then pushLog("Muat Config: executor tidak support readfile") end
-        return false
-    end
-
-    local okEx, exists = pcall(isfile, CONFIG_FILE)
-    if not okEx or not exists then
-        ConfigMgr.setStatus("Status: Belum ada config untuk akun ini (" .. USER_ID_TAG .. ")")
-        if forceLoad then pushLog("Belum ada config tersimpan: " .. CONFIG_FILE) end
-        return false
-    end
-
-    local okRead, raw = pcall(readfile, CONFIG_FILE)
-    if not okRead or type(raw) ~= "string" or raw == "" then
-        if forceLoad then pushLog("File config kosong / gagal dibaca") end
-        return false
-    end
-
-    local okDec, data = pcall(S.HttpService.JSONDecode, S.HttpService, raw)
-    if not okDec or type(data) ~= "table" or type(data.settings) ~= "table" then
-        if forceLoad then pushLog("File config rusak / format invalid") end
-        return false
-    end
-
-    if not forceLoad and data.settings.AutoExecute == false then
-        Settings.AutoExecute = false
-        if uiControls.AutoExecute then
-            uiControls.AutoExecute.set(false, false)
+    function ConfigMgr.load(uiControls, mainFrame, updateScaleFn, forceLoad)
+        if not ConfigMgr.hasFileAPI() then
+            ConfigMgr.setStatus("Status: Ready (File API tidak tersedia)")
+            return false
         end
-        ConfigMgr.setStatus("Status: Config ada (Auto Execute OFF - klik Muat Config)")
-        return false
-    end
+        local okEx, exists = pcall(isfile, CONFIG_FILE)
+        if not okEx or not exists then
+            ConfigMgr.setStatus("Status: Belum ada config (" .. USER_ID_TAG .. ")")
+            return false
+        end
+        local okRead, raw = pcall(readfile, CONFIG_FILE)
+        if not okRead or type(raw) ~= "string" or raw == "" then return false end
+        local okDec, data = pcall(S.HttpService.JSONDecode, S.HttpService, raw)
+        if not okDec or type(data) ~= "table" or type(data.settings) ~= "table" then return false end
 
-    Runtime.IsLoadingConfig = true
-    for key, val in pairs(data.settings) do
-        if Settings[key] ~= nil then
-            local ctrl = uiControls[key]
-            if ctrl and type(ctrl.set) == "function" then
-                ctrl.set(val, false)
-            else
-                Settings[key] = val
+        if not forceLoad and data.settings.AutoExecute == false then
+            Settings.AutoExecute = false
+            if uiControls.AutoExecute then uiControls.AutoExecute.set(false, false) end
+            ConfigMgr.setStatus("Status: Config ada (Auto Execute OFF - klik Muat Config)")
+            return false
+        end
+
+        Runtime.IsLoadingConfig = true
+        for key, val in pairs(data.settings) do
+            if Settings[key] ~= nil then
+                local ctrl = uiControls[key]
+                if ctrl and type(ctrl.set) == "function" then ctrl.set(val, false) else Settings[key] = val end
             end
         end
-    end
-
-    if mainFrame and type(data.panelSize) == "table" then
-        local w = tonumber(data.panelSize[1])
-        local h = tonumber(data.panelSize[2])
-        if w and h then
-            mainFrame.Size = UDim2.fromOffset(math.clamp(w, 400, 920), math.clamp(h, 340, 760))
-            if updateScaleFn then updateScaleFn() end
+        if mainFrame and type(data.panelSize) == "table" then
+            local w, h = tonumber(data.panelSize[1]), tonumber(data.panelSize[2])
+            if w and h then
+                mainFrame.Size = UDim2.fromOffset(math.clamp(w, 400, 920), math.clamp(h, 340, 760))
+                if updateScaleFn then updateScaleFn() end
+            end
         end
-    end
-    Runtime.IsLoadingConfig = false
+        Runtime.IsLoadingConfig = false
 
-    applyUltraFPS(Settings.UltraFPS, true)
-    if Settings.LowMotion then
-        task.spawn(applyLowMotion, true, true)
+        U.applyUltraFPS(Settings.UltraFPS, true)
+        if Settings.LowMotion then task.spawn(U.applyLowMotion, true, true) end
+        if Settings.AutoExecute then ConfigMgr.setupAutoExecute(true) end
+        ConfigMgr.setStatus(forceLoad and ("Status: Dimuat (" .. os.date("%H:%M:%S") .. ")") or ("Status: Auto-load sukses · " .. CONFIG_FILE))
+        U.pushLog(forceLoad and "Config per-akun dimuat!" or "Auto Execute: Config per-akun dimuat!")
+        return true
     end
-    if Settings.AutoExecute then
-        ConfigMgr.setupAutoExecute(true)
-    end
-
-    if forceLoad then
-        ConfigMgr.setStatus("Status: Config dimuat manual (" .. os.date("%H:%M:%S") .. ")")
-        pushLog("Config per-akun dimuat!")
-    else
-        ConfigMgr.setStatus("Status: Auto-load sukses · " .. CONFIG_FILE)
-        pushLog("Auto Execute: Config per-akun dimuat!")
-    end
-    return true
 end
 
 -- ==========================================
--- SHARED SYNCHRONIZED LOGIC HELPERS (TIER-AWARE POOL CAP + ANTI-SATURATION + SMART CITY GATE)
+-- AUDITED LOGIC HELPERS (TIER-AWARE POOL CAP + WAVE-SAFE SNAPSHOT + 3-4 DIRECTORS)
 -- ==========================================
-local LogicHelper = {}
 LogicHelper.BestProductPriority = { "pharma", "energy", "auto", "luxury", "food", "electronics", "furniture", "apparel" }
 LogicHelper.StoreRegionPriority = { "NA", "EU", "AS", "SA", "ME" }
 
 function LogicHelper.isCompanyListed(state)
     if type(state) ~= "table" then return false end
-    local cid = getCid(state)
-    if state.listed ~= nil and tostring(state.listed) == cid then
-        return true
-    end
+    local cid = U.getCid(state)
+    if state.listed ~= nil and tostring(state.listed) == cid then return true end
     if type(state.deals) == "table" and type(state.deals.listed) == "table" then
-        local lid = state.deals.listed.id
-        if lid ~= nil and tostring(lid) == cid then
-            return true
-        end
+        return state.deals.listed.id ~= nil and tostring(state.deals.listed.id) == cid
     end
     return false
 end
 
 function LogicHelper.getUnlockWorth(state)
-    return math.max(
-        tonumber(state.unlockWorth) or 0,
-        tonumber(state.groupWorth) or 0,
-        tonumber(state.netWorth) or 0
-    )
+    return math.max(tonumber(state.unlockWorth) or 0, tonumber(state.groupWorth) or 0, tonumber(state.netWorth) or 0)
 end
 
 function LogicHelper.getHighestUnlockedTier(kind, worth)
-    local kindDef = getUnitKindDef(kind)
+    local kindDef = U.getUnitKindDef(kind)
     if not kindDef or type(kindDef.tiers) ~= "table" then return 1, nil end
-    local bestIdx = 1
-    local bestDef = kindDef.tiers[1]
+    local bestIdx, bestDef = 1, kindDef.tiers[1]
     for i, t in ipairs(kindDef.tiers) do
-        if (tonumber(t.unlock) or 0) <= worth then
-            bestIdx = i
-            bestDef = t
-        end
+        if (tonumber(t.unlock) or 0) <= worth then bestIdx, bestDef = i, t end
     end
     return bestIdx, bestDef
 end
 
--- Hitung total kapasitas demand dunia berdasarkan REGION_POOL * market * sum(region.demand) * 1.35
 function LogicHelper.getWorldProductPoolCap(product)
     local prodsCfg = GameConfig.Products or FallbackConfig.Products
     local regsCfg = GameConfig.Regions or FallbackConfig.Regions
     local basePool = tonumber(GameConfig.REGION_POOL) or 250000
-    local prodDef = product and prodsCfg[product] or nil
-    local marketMult = (prodDef and tonumber(prodDef.market)) or 1
+    local marketMult = (product and prodsCfg[product] and tonumber(prodsCfg[product].market)) or 1
     local demandSum = 0
     for _, reg in ipairs(LogicHelper.StoreRegionPriority) do
         local rDef = regsCfg[reg]
@@ -912,21 +856,16 @@ function LogicHelper.getWorldProductPoolCap(product)
     return basePool * marketMult * demandSum * 1.35
 end
 
--- Fix #2: Produk hanya layak dibuka retail-nya jika total worldPoolCap >= 75% kapasitas 1 Store Tier tertinggi
--- Di Tier 6 (Store = $52M -> min pool $39M): hanya pharma ($99M) & energy ($413M) yang lolos (0 bocor ke food/auto!)
 function LogicHelper.isProductViableForTier(product, worth)
     local _, highStoreDef = LogicHelper.getHighestUnlockedTier("store", worth)
     local highStoreCap = (highStoreDef and tonumber(highStoreDef.capacity)) or 2000
-    local worldCap = LogicHelper.getWorldProductPoolCap(product)
-    return worldCap >= (highStoreCap * 0.75)
+    return LogicHelper.getWorldProductPoolCap(product) >= (highStoreCap * 0.75)
 end
 
--- Fix #1: Pastikan seluruh retail inti yang layak (pharma & energy di T6) sudah penuh >= 90% sebelum boleh bangun Smart City
 function LogicHelper.areCoreRetailPoolsFull(worth, snap)
     if type(snap) ~= "table" then return false end
     local prods = GameConfig.Products or FallbackConfig.Products
     local checkedAny = false
-
     for _, pId in ipairs(LogicHelper.BestProductPriority) do
         local def = prods[pId]
         if def and (tonumber(def.unlock) or 0) <= worth and LogicHelper.isProductViableForTier(pId, worth) then
@@ -934,12 +873,9 @@ function LogicHelper.areCoreRetailPoolsFull(worth, snap)
             local worldCap = LogicHelper.getWorldProductPoolCap(pId)
             local usedStore = snap.storeCapTotal[pId] or 0
             local usedFac = snap.facCapTotal[pId] or 0
-            if usedStore < (worldCap * 0.90) or usedFac < (usedStore * 0.95) then
-                return false
-            end
+            if usedStore < (worldCap * 0.90) or usedFac < (usedStore * 0.95) then return false end
         end
     end
-
     return checkedAny
 end
 
@@ -948,28 +884,15 @@ function LogicHelper.getBestUnlockedProduct(worth, snap)
     for _, pId in ipairs(LogicHelper.BestProductPriority) do
         local def = prods[pId]
         if def and (tonumber(def.unlock) or 0) <= worth and LogicHelper.isProductViableForTier(pId, worth) then
-            if not snap or not snap.storeCapTotal then
-                return pId
-            end
-            local worldCap = LogicHelper.getWorldProductPoolCap(pId)
-            local usedStore = snap.storeCapTotal[pId] or 0
-            if usedStore < (worldCap * 0.92) then
-                return pId
-            end
+            if not snap or not snap.storeCapTotal then return pId end
+            if (snap.storeCapTotal[pId] or 0) < (LogicHelper.getWorldProductPoolCap(pId) * 0.92) then return pId end
         end
     end
-    -- Jika seluruh retail inti sudah penuh: pabrik pharma di AS tetap tertinggi marginnya (kontrak + spot)
-    if prods.pharma and (tonumber(prods.pharma.unlock) or 0) <= worth then
-        return "pharma"
-    end
-    if prods.energy and (tonumber(prods.energy.unlock) or 0) <= worth then
-        return "energy"
-    end
+    if prods.pharma and (tonumber(prods.pharma.unlock) or 0) <= worth then return "pharma" end
+    if prods.energy and (tonumber(prods.energy.unlock) or 0) <= worth then return "energy" end
     for _, pId in ipairs(LogicHelper.BestProductPriority) do
         local def = prods[pId]
-        if def and (tonumber(def.unlock) or 0) <= worth then
-            return pId
-        end
+        if def and (tonumber(def.unlock) or 0) <= worth then return pId end
     end
     return "food"
 end
@@ -984,186 +907,113 @@ function LogicHelper.getDebtAmount(state)
 end
 
 function LogicHelper.getLoanMetrics(state)
-    if type(state) ~= "table" then
-        return 0, 0, 0, GameConfig.LOAN_RATE or 0.002, true
-    end
+    if type(state) ~= "table" then return 0, 0, 0, GameConfig.LOAN_RATE or 0.002, true end
     local debt = LogicHelper.getDebtAmount(state)
     local loanTbl = type(state.loan) == "table" and state.loan or nil
+    local finLvl = (type(state.research) == "table" and type(state.research.finance) == "table")
+        and (tonumber(state.research.finance.level) or 0) or 0
+    local effRate = (loanTbl and tonumber(loanTbl.rate)) or ((GameConfig.LOAN_RATE or 0.002) * math.max(0.2, 1 - finLvl * 0.06))
 
-    local finLvl = 0
-    if type(state.research) == "table" and type(state.research.finance) == "table" then
-        finLvl = tonumber(state.research.finance.level) or 0
+    local sLim = loanTbl and (tonumber(loanTbl.limit) or tonumber(loanTbl.max) or tonumber(loanTbl.maxLoan) or tonumber(loanTbl.creditLine) or tonumber(loanTbl.cap)) or nil
+    local sAvl = loanTbl and (tonumber(loanTbl.available) or tonumber(loanTbl.canBorrow) or tonumber(loanTbl.remaining) or tonumber(loanTbl.headroom)) or nil
+
+    if sLim and sLim > 0 then
+        return debt, sLim, sAvl and math.max(0, sAvl) or math.max(0, sLim - debt), effRate, false
+    elseif sAvl and sAvl >= 0 then
+        return debt, debt + sAvl, sAvl, effRate, false
     end
-    local baseRate = GameConfig.LOAN_RATE or 0.002
-    local effRate = (loanTbl and tonumber(loanTbl.rate)) or (baseRate * math.max(0.2, 1 - (finLvl * 0.06)))
-
-    local serverLimit = loanTbl and (
-        tonumber(loanTbl.limit)
-        or tonumber(loanTbl.max)
-        or tonumber(loanTbl.maxLoan)
-        or tonumber(loanTbl.creditLine)
-        or tonumber(loanTbl.cap)
-    ) or nil
-    local serverAvail = loanTbl and (
-        tonumber(loanTbl.available)
-        or tonumber(loanTbl.canBorrow)
-        or tonumber(loanTbl.remaining)
-        or tonumber(loanTbl.headroom)
-    ) or nil
-
-    local isEstimated = false
-    local creditLimit = 0
-    local available = 0
-
-    if serverLimit and serverLimit > 0 then
-        creditLimit = serverLimit
-        available = serverAvail and math.max(0, serverAvail) or math.max(0, creditLimit - debt)
-    elseif serverAvail and serverAvail >= 0 then
-        available = serverAvail
-        creditLimit = debt + available
-    else
-        isEstimated = true
-        local baseRatio = GameConfig.LOAN_MAX_RATIO or 0.5
-        local creditBoost = finLvl * (GameConfig.FINANCE_CREDIT or 0.03)
-        local worthBase = math.max(0, tonumber(state.netWorth) or 0)
-        creditLimit = math.floor(worthBase * (baseRatio + creditBoost))
-        available = math.max(0, creditLimit - debt)
-    end
-
-    return debt, creditLimit, available, effRate, isEstimated
+    local limit = math.floor(math.max(0, tonumber(state.netWorth) or 0) * ((GameConfig.LOAN_MAX_RATIO or 0.5) + finLvl * (GameConfig.FINANCE_CREDIT or 0.03)))
+    return debt, limit, math.max(0, limit - debt), effRate, true
 end
 
 function LogicHelper.getPnlPenalty(state)
     if type(state) ~= "table" or type(state.pnl) ~= "table" then return 0 end
-    local pnl = state.pnl
-    local p = math.abs(tonumber(pnl.penalty) or 0)
-        + math.abs(tonumber(pnl.penalties) or 0)
-        + math.abs(tonumber(pnl.contractPenalty) or 0)
-        + math.abs(tonumber(pnl.fines) or 0)
-        + math.abs(tonumber(pnl.shortfall) or 0)
-    return p
+    local p = state.pnl
+    return math.abs(tonumber(p.penalty) or 0) + math.abs(tonumber(p.penalties) or 0)
+        + math.abs(tonumber(p.contractPenalty) or 0) + math.abs(tonumber(p.fines) or 0) + math.abs(tonumber(p.shortfall) or 0)
 end
 
 function LogicHelper.isUnitBuilding(u)
     if type(u) ~= "table" then return true end
-    local buildLeft = tonumber(u.buildLeft) or tonumber(u.build) or tonumber(u.building) or 0
-    return buildLeft > 0
+    return (tonumber(u.buildLeft) or tonumber(u.build) or tonumber(u.building) or 0) > 0
 end
 
 function LogicHelper.getUnitCapacityValue(u, includeBuilding)
     if type(u) ~= "table" then return 0 end
     if not includeBuilding and LogicHelper.isUnitBuilding(u) then return 0 end
-
-    local kindDef = getUnitKindDef(u.kind)
-    local tierDef = kindDef and kindDef.tiers and kindDef.tiers[tonumber(u.tier) or 1]
-    local baseCap = (tierDef and tonumber(tierDef.capacity)) or 0
-    local lvl = math.max(1, tonumber(u.level) or 1)
-    local lvlMult = 1 + ((lvl - 1) * (GameConfig.LEVEL_OUTPUT or 0.25))
-    local estCap = baseCap * lvlMult
-
+    local kDef = U.getUnitKindDef(u.kind)
+    local tDef = kDef and kDef.tiers and kDef.tiers[tonumber(u.tier) or 1]
+    local baseCap = (tDef and tonumber(tDef.capacity)) or 0
+    local estCap = baseCap * (1 + (math.max(1, tonumber(u.level) or 1) - 1) * (GameConfig.LEVEL_OUTPUT or 0.25))
     local liveCap = tonumber(u.capacity) or tonumber(u.maxOutput)
-    if liveCap and liveCap >= (estCap * 0.5) and liveCap <= (estCap * 3.0) then
-        return liveCap
-    end
+    if liveCap and liveCap >= (estCap * 0.5) and liveCap <= (estCap * 3.0) then return liveCap end
     return estCap
 end
 
 function LogicHelper.getContractMetrics(c, prodDef, facCapForProd)
-    if type(c) ~= "table" then
-        return 0, 0, 0, false, true
-    end
+    if type(c) ~= "table" then return 0, 0, 0, false, true end
     local ref = math.max(0.01, (prodDef and tonumber(prodDef.ref)) or 1)
     local ticks = tonumber(c.ticksLeft) or tonumber(c.remaining) or tonumber(c.ticks) or tonumber(c.duration) or 30
-    local missedVal = tonumber(c.missed) or tonumber(c.shortfall) or tonumber(c.underdelivered) or 0
-    local penVal = tonumber(c.penalty) or tonumber(c.penalties) or tonumber(c.fine) or 0
-    local hasShortfall = (missedVal > 0) or (penVal > 0) or (c.failed == true) or (c.defaulted == true)
+    local hasShortfall = (tonumber(c.missed) or tonumber(c.shortfall) or tonumber(c.underdelivered) or 0) > 0
+        or (tonumber(c.penalty) or tonumber(c.penalties) or tonumber(c.fine) or 0) > 0
+        or c.failed == true or c.defaulted == true
 
     local deliv = tonumber(c.lastDelivered) or tonumber(c.deliveredThisTick)
-    local reqTickRaw = tonumber(c.perTick) or tonumber(c.qty) or tonumber(c.amount) or tonumber(c.volume)
-    if deliv and reqTickRaw and reqTickRaw > 0 and deliv < (reqTickRaw * 0.98) then
-        hasShortfall = true
-    end
+    local reqRaw = tonumber(c.perTick) or tonumber(c.qty) or tonumber(c.amount) or tonumber(c.volume)
+    if deliv and reqRaw and reqRaw > 0 and deliv < (reqRaw * 0.98) then hasShortfall = true end
 
     local rawPrice = tonumber(c.priceMult) or tonumber(c.mult) or tonumber(c.price) or tonumber(c.unitPrice) or tonumber(c.rate)
     local priceMult = 0.70
     if rawPrice and rawPrice > 0 then
-        if c.priceMult ~= nil or c.mult ~= nil or (rawPrice <= 2.6 and ref > 4) then
-            priceMult = rawPrice
-        else
-            priceMult = rawPrice / ref
-        end
+        priceMult = (c.priceMult ~= nil or c.mult ~= nil or (rawPrice <= 2.6 and ref > 4)) and rawPrice or (rawPrice / ref)
     end
 
     local isAmbiguous = false
     local reqVal = tonumber(c.perTickValue) or tonumber(c.valuePerTick) or tonumber(c.dollarPerTick)
-
     if not reqVal then
         local totalPay = tonumber(c.total) or tonumber(c.totalValue) or tonumber(c.payout) or tonumber(c.reward)
-        if totalPay and totalPay > 0 and ticks > 0 then
-            reqVal = (totalPay / ticks) / math.max(0.2, priceMult)
-        end
+        if totalPay and totalPay > 0 and ticks > 0 then reqVal = (totalPay / ticks) / math.max(0.2, priceMult) end
     end
-
     if not reqVal then
-        local rawQty = tonumber(c.perTick) or tonumber(c.qty) or tonumber(c.amount)
-            or tonumber(c.demand) or tonumber(c.volume) or tonumber(c.units)
+        local rawQty = tonumber(c.perTick) or tonumber(c.qty) or tonumber(c.amount) or tonumber(c.demand) or tonumber(c.volume) or tonumber(c.units)
         if rawQty and rawQty > 0 then
-            local explicitlyUnits = (c.units ~= nil) or (c.unitPrice ~= nil) or (c.unitQty ~= nil)
-            if explicitlyUnits then
+            if c.units ~= nil or c.unitPrice ~= nil or c.unitQty ~= nil then
                 reqVal = rawQty * ref
             elseif facCapForProd and facCapForProd > 0 then
-                local asUnitsVal = rawQty * ref
-                if asUnitsVal <= (facCapForProd * 1.05) then
-                    reqVal = asUnitsVal
-                elseif ref >= 100 and rawQty >= 100 and rawQty <= (facCapForProd * 0.90) then
-                    reqVal = rawQty
-                else
-                    reqVal = asUnitsVal
-                    isAmbiguous = true
-                end
+                local asUnits = rawQty * ref
+                if asUnits <= (facCapForProd * 1.05) then reqVal = asUnits
+                elseif ref >= 100 and rawQty >= 100 and rawQty <= (facCapForProd * 0.90) then reqVal = rawQty
+                else reqVal, isAmbiguous = asUnits, true end
             else
-                reqVal = rawQty * ref
-                isAmbiguous = true
+                reqVal, isAmbiguous = rawQty * ref, true
             end
-
-            if facCapForProd and facCapForProd > 0 and ticks >= 5
-                and reqVal > (facCapForProd * 3.0)
-                and (reqVal / ticks) <= (facCapForProd * 0.95)
-                and c.perTick == nil then
-                reqVal = reqVal / ticks
-                isAmbiguous = true
+            if facCapForProd and facCapForProd > 0 and ticks >= 5 and reqVal > (facCapForProd * 3.0)
+                and (reqVal / ticks) <= (facCapForProd * 0.95) and c.perTick == nil then
+                reqVal, isAmbiguous = reqVal / ticks, true
             end
         elseif tonumber(c.size) and tonumber(c.size) > 0 then
             local sz = tonumber(c.size)
-            if sz <= 1.5 and facCapForProd and facCapForProd > 0 then
-                reqVal = sz * facCapForProd
-            else
-                reqVal = sz
-            end
+            reqVal = (sz <= 1.5 and facCapForProd and facCapForProd > 0) and (sz * facCapForProd) or sz
         else
             isAmbiguous = true
         end
     end
-
     return reqVal or 0, priceMult, ticks, hasShortfall, isAmbiguous
 end
 
 function LogicHelper.buildCompanySnapshot(state)
     local prodsCfg = GameConfig.Products or FallbackConfig.Products
     local regsCfg = GameConfig.Regions or FallbackConfig.Regions
-
-    local leanLvl = 0
-    if type(state.research) == "table" and type(state.research.lean) == "table" then
-        leanLvl = tonumber(state.research.lean.level) or 0
-    end
-    local leanMult = math.max(0.5, 1 - (leanLvl * 0.03))
+    local leanLvl = (type(state.research) == "table" and type(state.research.lean) == "table")
+        and (tonumber(state.research.lean.level) or 0) or 0
+    local leanMult = math.max(0.5, 1 - leanLvl * 0.03)
 
     local matEventByProd = {}
     if type(state.events) == "table" then
         for _, ev in pairs(state.events) do
             if type(ev) == "table" and ev.kind == "material" and type(ev.mult) == "number" then
-                local pKey = ev.product or "_all"
-                matEventByProd[pKey] = (matEventByProd[pKey] or 1) * ev.mult
+                local pk = ev.product or "_all"
+                matEventByProd[pk] = (matEventByProd[pk] or 1) * ev.mult
             end
         end
     end
@@ -1174,54 +1024,60 @@ function LogicHelper.buildCompanySnapshot(state)
     local highFacTier, highFacDef = LogicHelper.getHighestUnlockedTier("factory", worth)
     local highUnitCost = (highFacDef and tonumber(highFacDef.cost)) or 320000000
 
-    local facCapActive, facCapTotal = {}, {}
-    local storeCapActive, storeCapTotal = {}, {}
+    local facCapActive, facCapTotal, storeCapActive, storeCapTotal = {}, {}, {}, {}
     local storeCapByProdReg, storeCountByReg, storeCapByReg, mediaCountByReg = {}, {}, {}, {}
-    local facMatSum, facMatWeight = {}, {}
-    local totalUnits, buildingCount, totalStores, totalProps, maxOwnedTier = 0, 0, 0, 0, 0
-    local minOwnedTier, upgradableCount, estMaxOutCost = 6, 0, 0
-    local tierCounts = {}
+    local facMatSum, facMatWeight, tierCounts = {}, {}, {}
+    local totalUnits, activeUnits, buildingCount, totalStores, totalProps = 0, 0, 0, 0, 0
+    local maxOwnedTier, minOwnedTier, minActiveLevel, minTopTierLevel, topTierActiveCnt = 0, 6, maxLvlCfg, maxLvlCfg, 0
+    local upgradableCount, estMaxOutCost = 0, 0
 
     if type(state.units) == "table" then
         for _, u in pairs(state.units) do
             if type(u) == "table" then
+                local ut = tonumber(u.tier) or 1
+                if ut > maxOwnedTier then maxOwnedTier = ut end
+            end
+        end
+        for _, u in pairs(state.units) do
+            if type(u) == "table" then
                 totalUnits = totalUnits + 1
-                local uTier = tonumber(u.tier) or 1
-                local uLvl = tonumber(u.level) or 1
+                local uTier, uLvl = tonumber(u.tier) or 1, tonumber(u.level) or 1
                 local isBld = LogicHelper.isUnitBuilding(u)
-                if isBld then buildingCount = buildingCount + 1 end
-                if uTier > maxOwnedTier then maxOwnedTier = uTier end
+                if isBld then
+                    buildingCount = buildingCount + 1
+                else
+                    activeUnits = activeUnits + 1
+                    if uLvl < minActiveLevel then minActiveLevel = uLvl end
+                    if uTier >= maxOwnedTier then
+                        topTierActiveCnt = topTierActiveCnt + 1
+                        if uLvl < minTopTierLevel then minTopTierLevel = uLvl end
+                    end
+                end
                 if uTier < minOwnedTier then minOwnedTier = uTier end
                 if uLvl < maxLvlCfg then upgradableCount = upgradableCount + 1 end
                 tierCounts[uTier] = (tierCounts[uTier] or 0) + 1
 
-                local kDef = getUnitKindDef(u.kind)
+                local kDef = U.getUnitKindDef(u.kind)
                 local tDef = kDef and kDef.tiers and kDef.tiers[uTier]
                 local uBaseCost = (tDef and tonumber(tDef.cost)) or 11000
                 if uTier < highFacTier and Settings.AutoReplaceOld then
                     estMaxOutCost = estMaxOutCost + (highUnitCost * 6)
                 elseif uLvl < maxLvlCfg then
-                    for lv = uLvl, maxLvlCfg - 1 do
-                        estMaxOutCost = estMaxOutCost + (uBaseCost * upgMult * lv)
-                    end
+                    for lv = uLvl, maxLvlCfg - 1 do estMaxOutCost = estMaxOutCost + (uBaseCost * upgMult * lv) end
                 end
 
                 local capTotal = LogicHelper.getUnitCapacityValue(u, true)
                 local capAct = isBld and 0 or capTotal
-                local p = u.product
-                local reg = tostring(u.region or "NA")
+                local p, reg = u.product, tostring(u.region or "NA")
 
                 if u.kind == "factory" and p then
                     facCapTotal[p] = (facCapTotal[p] or 0) + capTotal
                     if capAct > 0 then
                         facCapActive[p] = (facCapActive[p] or 0) + capAct
-                        local prodDef = prodsCfg[p]
-                        local regDef = regsCfg[reg]
-                        local matBase = (prodDef and tonumber(prodDef.material)) or 0.35
-                        local regMat = (regDef and tonumber(regDef.material)) or 1.0
+                        local matBase = (prodsCfg[p] and tonumber(prodsCfg[p].material)) or 0.35
+                        local regMat = (regsCfg[reg] and tonumber(regsCfg[reg].material)) or 1.0
                         local evMult = (matEventByProd[p] or 1) * (matEventByProd._all or 1)
-                        local unitMatCost = matBase * regMat * leanMult * evMult
-                        facMatSum[p] = (facMatSum[p] or 0) + (unitMatCost * capAct)
+                        facMatSum[p] = (facMatSum[p] or 0) + (matBase * regMat * leanMult * evMult * capAct)
                         facMatWeight[p] = (facMatWeight[p] or 0) + capAct
                     end
                 elseif u.kind == "store" then
@@ -1232,9 +1088,7 @@ function LogicHelper.buildCompanySnapshot(state)
                         storeCapTotal[p] = (storeCapTotal[p] or 0) + capTotal
                         storeCapByProdReg[p] = storeCapByProdReg[p] or {}
                         storeCapByProdReg[p][reg] = (storeCapByProdReg[p][reg] or 0) + capTotal
-                        if capAct > 0 then
-                            storeCapActive[p] = (storeCapActive[p] or 0) + capAct
-                        end
+                        if capAct > 0 then storeCapActive[p] = (storeCapActive[p] or 0) + capAct end
                     end
                 elseif u.kind == "media" then
                     mediaCountByReg[reg] = (mediaCountByReg[reg] or 0) + 1
@@ -1245,134 +1099,90 @@ function LogicHelper.buildCompanySnapshot(state)
         end
     end
 
-    if totalUnits == 0 then
-        minOwnedTier = 0
-    end
+    if totalUnits == 0 then minOwnedTier = 0 end
+    if activeUnits == 0 then minActiveLevel = 1 end
+    local minWaveLevel = (topTierActiveCnt > 0) and minTopTierLevel or minActiveLevel
 
     local maxUnits = tonumber(state.maxUnits) or (GameConfig.MAX_UNITS or 80)
-    local emptySlots = math.max(0, maxUnits - totalUnits)
-    estMaxOutCost = estMaxOutCost + (emptySlots * highUnitCost * 6)
+    estMaxOutCost = estMaxOutCost + (math.max(0, maxUnits - totalUnits) * highUnitCost * 6)
 
-    local contractReqByProd = {}
-    local contractedProducts = {}
-    local activeListByProd = {}
+    local contractReqByProd, contractedProducts, activeListByProd = {}, {}, {}
     local activeContractCount = 0
-
     if type(state.contracts) == "table" and type(state.contracts.active) == "table" then
         for k, c in pairs(state.contracts.active) do
             if type(c) == "table" then
                 activeContractCount = activeContractCount + 1
                 local p = c.product or c.prod or c.item or "_any"
-                local facCap = facCapActive[p] or 0
-                local reqVal, priceMult, ticks, hasShortfall, isAmbig = LogicHelper.getContractMetrics(c, prodsCfg[p], facCap)
+                local reqVal, priceMult, ticks, hasShortfall, isAmbig = LogicHelper.getContractMetrics(c, prodsCfg[p], facCapActive[p] or 0)
                 contractedProducts[p] = true
                 contractReqByProd[p] = (contractReqByProd[p] or 0) + reqVal
                 activeListByProd[p] = activeListByProd[p] or {}
                 table.insert(activeListByProd[p], {
-                    id = c.id or k,
-                    product = p,
-                    reqVal = reqVal,
-                    priceMult = priceMult,
-                    ticks = ticks,
-                    hasShortfall = hasShortfall,
-                    isAmbiguous = isAmbig,
+                    id = c.id or k, product = p, reqVal = reqVal, priceMult = priceMult,
+                    ticks = ticks, hasShortfall = hasShortfall, isAmbiguous = isAmbig,
                 })
             end
         end
     end
 
     local isFullyMaxed = (totalUnits >= maxUnits) and (minOwnedTier >= 6) and (upgradableCount == 0) and (buildingCount == 0)
+    local snapObj = {
+        facCapActive = facCapActive, facCapTotal = facCapTotal,
+        storeCapActive = storeCapActive, storeCapTotal = storeCapTotal,
+        storeCapByProdReg = storeCapByProdReg, storeCountByReg = storeCountByReg,
+        storeCapByReg = storeCapByReg, mediaCountByReg = mediaCountByReg,
+        facMatSum = facMatSum, facMatWeight = facMatWeight, leanMult = leanMult,
+        contractReqByProd = contractReqByProd, contractedProducts = contractedProducts,
+        activeListByProd = activeListByProd, activeContractCount = activeContractCount,
+        totalUnits = totalUnits, maxUnits = maxUnits, buildingCount = buildingCount,
+        totalStores = totalStores, totalProps = totalProps,
+        maxOwnedTier = maxOwnedTier, minOwnedTier = minOwnedTier,
+        highestFacTier = highFacTier, minWaveLevel = minWaveLevel,
+        upgradableCount = upgradableCount, estMaxOutCost = estMaxOutCost,
+        isFullyMaxed = isFullyMaxed, tierCounts = tierCounts,
+        pnlPenalty = LogicHelper.getPnlPenalty(state), debt = LogicHelper.getDebtAmount(state),
+    }
 
     if state.isSub ~= true then
         Runtime.MainIsMaxed = isFullyMaxed
+        Runtime.MainSnapshot = snapObj
     end
-
-    return {
-        facCapActive = facCapActive,
-        facCapTotal = facCapTotal,
-        storeCapActive = storeCapActive,
-        storeCapTotal = storeCapTotal,
-        storeCapByProdReg = storeCapByProdReg,
-        storeCountByReg = storeCountByReg,
-        storeCapByReg = storeCapByReg,
-        mediaCountByReg = mediaCountByReg,
-        facMatSum = facMatSum,
-        facMatWeight = facMatWeight,
-        leanMult = leanMult,
-        contractReqByProd = contractReqByProd,
-        contractedProducts = contractedProducts,
-        activeListByProd = activeListByProd,
-        activeContractCount = activeContractCount,
-        totalUnits = totalUnits,
-        maxUnits = maxUnits,
-        buildingCount = buildingCount,
-        totalStores = totalStores,
-        totalProps = totalProps,
-        maxOwnedTier = maxOwnedTier,
-        minOwnedTier = minOwnedTier,
-        upgradableCount = upgradableCount,
-        estMaxOutCost = estMaxOutCost,
-        isFullyMaxed = isFullyMaxed,
-        tierCounts = tierCounts,
-        pnlPenalty = LogicHelper.getPnlPenalty(state),
-        debt = LogicHelper.getDebtAmount(state),
-    }
+    return snapObj
 end
 
 function LogicHelper.pickBestStoreRegion(snap, product)
     local prodsCfg = GameConfig.Products or FallbackConfig.Products
     local regsCfg = GameConfig.Regions or FallbackConfig.Regions
     local basePool = tonumber(GameConfig.REGION_POOL) or 250000
-    local prodDef = product and prodsCfg[product] or nil
-    local marketMult = (prodDef and tonumber(prodDef.market)) or 1
+    local marketMult = (product and prodsCfg[product] and tonumber(prodsCfg[product].market)) or 1
     local usedByReg = (product and snap.storeCapByProdReg and snap.storeCapByProdReg[product]) or {}
 
     for _, reg in ipairs(LogicHelper.StoreRegionPriority) do
-        local rDef = regsCfg[reg]
-        local rDem = (rDef and tonumber(rDef.demand)) or 1.0
-        local pool = basePool * marketMult * rDem
-        local used = usedByReg[reg] or 0
-        if used < (pool * 0.95) then
-            return reg
-        end
+        local rDem = (regsCfg[reg] and tonumber(regsCfg[reg].demand)) or 1.0
+        if (usedByReg[reg] or 0) < (basePool * marketMult * rDem * 0.95) then return reg end
     end
-
-    local bestReg = "NA"
-    local bestScore = math.huge
+    local bestReg, bestScore = "NA", math.huge
     for _, reg in ipairs(LogicHelper.StoreRegionPriority) do
-        local rDef = regsCfg[reg]
-        local rDem = (rDef and tonumber(rDef.demand)) or 1.0
-        local pool = math.max(1, basePool * marketMult * rDem)
-        local satRatio = (usedByReg[reg] or 0) / pool
-        local effScore = satRatio / math.max(0.5, rDem)
-        if effScore < bestScore then
-            bestScore = effScore
-            bestReg = reg
-        end
+        local rDem = (regsCfg[reg] and tonumber(regsCfg[reg].demand)) or 1.0
+        local effScore = ((usedByReg[reg] or 0) / math.max(1, basePool * marketMult * rDem)) / math.max(0.5, rDem)
+        if effScore < bestScore then bestScore, bestReg = effScore, reg end
     end
     return bestReg
 end
 
 function LogicHelper.pickBestMediaRegion(state, snap)
-    local mktLvl = 0
-    if type(state.research) == "table" and type(state.research.marketing) == "table" then
-        mktLvl = tonumber(state.research.marketing.level) or 0
-    end
+    local mktLvl = (type(state.research) == "table" and type(state.research.marketing) == "table")
+        and (tonumber(state.research.marketing.level) or 0) or 0
     local brandCap = (GameConfig.BRAND_CAP or 0.3) + (mktLvl * (GameConfig.MARKETING_BRAND or 0.01))
     local brandTbl = type(state.brand) == "table" and state.brand or {}
 
-    local bestReg = nil
-    local bestStoreCap = 0
+    local bestReg, bestStoreCap = nil, 0
     for _, reg in ipairs(LogicHelper.StoreRegionPriority) do
-        local stCnt = snap.storeCountByReg[reg] or 0
-        local stCap = snap.storeCapByReg[reg] or 0
+        local stCnt, stCap = snap.storeCountByReg[reg] or 0, snap.storeCapByReg[reg] or 0
         if stCnt >= 2 and stCap > bestStoreCap then
             local curBrand = tonumber(brandTbl[reg]) or 0
-            local medCnt = snap.mediaCountByReg[reg] or 0
-            local maxMed = math.max(1, math.floor(stCnt / 2))
-            if curBrand < (brandCap - 0.015) and medCnt < maxMed then
-                bestStoreCap = stCap
-                bestReg = reg
+            if curBrand < (brandCap - 0.015) and (snap.mediaCountByReg[reg] or 0) < math.max(1, math.floor(stCnt / 2)) then
+                bestStoreCap, bestReg = stCap, reg
             end
         end
     end
@@ -1380,115 +1190,79 @@ function LogicHelper.pickBestMediaRegion(state, snap)
 end
 
 function LogicHelper.getProductMatCost(snap, p)
-    if snap.facMatWeight[p] and snap.facMatWeight[p] > 0 then
-        return snap.facMatSum[p] / snap.facMatWeight[p]
-    end
+    if snap.facMatWeight[p] and snap.facMatWeight[p] > 0 then return snap.facMatSum[p] / snap.facMatWeight[p] end
     local prodsCfg = GameConfig.Products or FallbackConfig.Products
-    local prodDef = prodsCfg[p]
-    return ((prodDef and tonumber(prodDef.material)) or 0.35) * (snap.leanMult or 1)
+    return ((prodsCfg[p] and tonumber(prodsCfg[p].material)) or 0.35) * (snap.leanMult or 1)
 end
 
 function LogicHelper.recordSubTelemetry(state, snap)
     if type(state) ~= "table" or state.isSub ~= true then return end
-    local cid = getCid(state)
+    local cid = U.getCid(state)
     snap = snap or LogicHelper.buildCompanySnapshot(state)
     local saving = Runtime.SavingForTier[cid]
-
     local npcStockVal = 0
     if type(state.holdings) == "table" then
         for _, h in ipairs(state.holdings) do
-            if type(h) == "table" and h.kind == "npc" then
-                npcStockVal = npcStockVal + (tonumber(h.value) or 0)
-            end
+            if type(h) == "table" and h.kind == "npc" then npcStockVal = npcStockVal + (tonumber(h.value) or 0) end
         end
     end
-
     Runtime.SubTelemetry[cid] = {
-        id = cid,
-        name = tostring(state.name or cid),
-        cash = tonumber(state.cash) or 0,
-        netWorth = tonumber(state.netWorth) or 0,
+        id = cid, name = tostring(state.name or cid),
+        cash = tonumber(state.cash) or 0, netWorth = tonumber(state.netWorth) or 0,
         profit = (type(state.pnl) == "table" and tonumber(state.pnl.net)) or 0,
-        penalty = snap.pnlPenalty or 0,
-        debt = snap.debt or 0,
-        npcStockVal = npcStockVal,
-        totalUnits = snap.totalUnits or 0,
-        maxUnits = tonumber(state.maxUnits) or (GameConfig.MAX_UNITS or 80),
-        maxOwnedTier = snap.maxOwnedTier or 0,
-        minOwnedTier = snap.minOwnedTier or 0,
-        upgradableCount = snap.upgradableCount or 0,
-        estMaxOutCost = snap.estMaxOutCost or 0,
-        isFullyMaxed = snap.isFullyMaxed == true,
-        activeContracts = snap.activeContractCount or 0,
-        savingTier = saving and saving.tier or nil,
-        savingCost = saving and saving.cost or nil,
+        penalty = snap.pnlPenalty or 0, debt = snap.debt or 0, npcStockVal = npcStockVal,
+        totalUnits = snap.totalUnits or 0, maxUnits = tonumber(state.maxUnits) or (GameConfig.MAX_UNITS or 80),
+        maxOwnedTier = snap.maxOwnedTier or 0, minOwnedTier = snap.minOwnedTier or 0,
+        upgradableCount = snap.upgradableCount or 0, estMaxOutCost = snap.estMaxOutCost or 0,
+        isFullyMaxed = snap.isFullyMaxed == true, activeContracts = snap.activeContractCount or 0,
+        savingTier = saving and saving.tier or nil, savingCost = saving and saving.cost or nil,
         updatedAt = os.clock(),
     }
 end
 
--- ==========================================
--- EXACT BOARDROOM & 3-4 DIRECTOR ENGINE (VH, MC, AO + SL SHAREHOLDER REP)
--- ==========================================
+-- Exact Boardroom & 3-4 Director Parsers
 do
     local function getDirectorMeta(dirId)
         if type(BoardroomConfig.director) == "function" then
             local ok, def = pcall(BoardroomConfig.director, dirId)
             if ok and type(def) == "table" then return def end
         end
-        local src = BoardroomConfig.DIRECTORS or FallbackBoardroom.DIRECTORS
-        for _, d in ipairs(src) do
+        for _, d in ipairs(BoardroomConfig.DIRECTORS or FallbackBoardroom.DIRECTORS) do
             if d.id == dirId then return d end
         end
         return { id = tostring(dirId), name = tostring(dirId), role = "Director", initials = string.upper(tostring(dirId)):sub(1, 2) }
     end
 
+    local function applyMoneySuffix(val, suf)
+        suf = string.lower(suf or "")
+        if suf == "k" then return val * 1e3
+        elseif suf == "m" then return val * 1e6
+        elseif suf == "b" then return val * 1e9
+        elseif suf == "t" then return val * 1e12
+        elseif suf == "qa" then return val * 1e15
+        elseif suf == "qi" then return val * 1e18 end
+        return val
+    end
+
     function LogicHelper.parseMoneyFromText(raw)
         if type(raw) ~= "string" or raw == "" then return nil end
-        local cleaned = (raw:gsub(",", ""))
-        local numStr, suffix = cleaned:match("%$%s*(%d+%.?%d*)%s*([KkMmBbTtQq]?[AaIi]?)")
-        if not numStr then return nil end
-        local val = tonumber(numStr)
-        if not val then return nil end
-        local suf = string.lower(suffix or "")
-        if suf == "k" then val = val * 1e3
-        elseif suf == "m" then val = val * 1e6
-        elseif suf == "b" then val = val * 1e9
-        elseif suf == "t" then val = val * 1e12
-        elseif suf == "qa" then val = val * 1e15
-        elseif suf == "qi" then val = val * 1e18
-        end
-        return val
+        local numStr, suffix = (raw:gsub(",", "")):match("%$%s*(%d+%.?%d*)%s*([KkMmBbTtQq]?[AaIi]?)")
+        local val = numStr and tonumber(numStr) or nil
+        return val and applyMoneySuffix(val, suffix) or nil
     end
 
     function LogicHelper.parseSpendCostFromBody(bodyText)
         if type(bodyText) ~= "string" or bodyText == "" then return nil end
         local low = string.lower((bodyText:gsub(",", "")))
-        local patterns = {
-            "pay%s+%$%s*(%d+%.?%d*)%s*([kmbtq]?[ai]?)",
-            "costs?%s+%$%s*(%d+%.?%d*)%s*([kmbtq]?[ai]?)",
-            "spend%s+%$%s*(%d+%.?%d*)%s*([kmbtq]?[ai]?)",
-            "fund%s+%$%s*(%d+%.?%d*)%s*([kmbtq]?[ai]?)",
-            "invest%s+%$%s*(%d+%.?%d*)%s*([kmbtq]?[ai]?)",
-            "for%s+%$%s*(%d+%.?%d*)%s*([kmbtq]?[ai]?)",
-            "budget%s+of%s+%$%s*(%d+%.?%d*)%s*([kmbtq]?[ai]?)",
-            "%-%s*%$%s*(%d+%.?%d*)%s*([kmbtq]?[ai]?)",
-        }
-        for _, pat in ipairs(patterns) do
+        for _, pat in ipairs({
+            "pay%s+%$%s*(%d+%.?%d*)%s*([kmbtq]?[ai]?)", "costs?%s+%$%s*(%d+%.?%d*)%s*([kmbtq]?[ai]?)",
+            "spend%s+%$%s*(%d+%.?%d*)%s*([kmbtq]?[ai]?)", "fund%s+%$%s*(%d+%.?%d*)%s*([kmbtq]?[ai]?)",
+            "invest%s+%$%s*(%d+%.?%d*)%s*([kmbtq]?[ai]?)", "for%s+%$%s*(%d+%.?%d*)%s*([kmbtq]?[ai]?)",
+            "budget%s+of%s+%$%s*(%d+%.?%d*)%s*([kmbtq]?[ai]?)", "%-%s*%$%s*(%d+%.?%d*)%s*([kmbtq]?[ai]?)",
+        }) do
             local numStr, suffix = low:match(pat)
-            if numStr then
-                local val = tonumber(numStr)
-                if val then
-                    local suf = suffix or ""
-                    if suf == "k" then val = val * 1e3
-                    elseif suf == "m" then val = val * 1e6
-                    elseif suf == "b" then val = val * 1e9
-                    elseif suf == "t" then val = val * 1e12
-                    elseif suf == "qa" then val = val * 1e15
-                    elseif suf == "qi" then val = val * 1e18
-                    end
-                    return val
-                end
-            end
+            local val = numStr and tonumber(numStr) or nil
+            if val then return applyMoneySuffix(val, suffix) end
         end
         return nil
     end
@@ -1497,112 +1271,61 @@ do
         if type(low) ~= "string" or low == "" then return false end
         return (low:find("debt") ~= nil or low:find("loan") ~= nil)
             and (low:find("no ") ~= nil or low:find("zero") ~= nil or low:find("free") ~= nil
-                or low:find("pay") ~= nil or low:find("clear") ~= nil or low:find("repay") ~= nil
-                or low:find("without") ~= nil)
+                or low:find("pay") ~= nil or low:find("clear") ~= nil or low:find("repay") ~= nil or low:find("without") ~= nil)
     end
 
     function LogicHelper.extractDirectors(state)
         local empty = {
-            formed = false,
-            perk = false,
-            perkAt = BoardroomConfig.PERK_AT or 70,
-            nextIn = 0,
-            seatedCount = 0,
-            list = {},
-            byId = {},
-            lowest = nil,
-            lowestMood = 100,
-            avgMood = 100,
-            openReqs = 0,
-            summary = "--",
+            formed = false, perk = false, perkAt = BoardroomConfig.PERK_AT or 70,
+            nextIn = 0, seatedCount = 0, list = {}, byId = {},
+            lowest = nil, lowestMood = 100, avgMood = 100, openReqs = 0, summary = "--",
         }
-        if type(state) ~= "table" or type(state.board) ~= "table" then
-            return empty
-        end
-
+        if type(state) ~= "table" or type(state.board) ~= "table" then return empty end
         local board = state.board
-        local formed = (board.formed == true)
         local chairmanOwned = type(state.chairman) == "table" and state.chairman.owned == true
         local perkAt = tonumber(board.perkAt) or (chairmanOwned and (BoardroomConfig.PERK_AT_CHAIRMAN or 50) or (BoardroomConfig.PERK_AT or 70))
-        local perkOn = (board.perk == true)
         local nextIn = math.max(0, math.floor(tonumber(board.nextIn) or 0))
-        local rawDirs = type(board.directors) == "table" and board.directors or {}
 
         local list, byId, parts = {}, {}, {}
         local lowest, lowestMood, sumMood, openReqs = nil, math.huge, 0, 0
-
-        for _, v in ipairs(rawDirs) do
+        for _, v in ipairs(type(board.directors) == "table" and board.directors or {}) do
             if type(v) == "table" and v.id and v.seated == true then
                 local meta = getDirectorMeta(v.id)
                 local mood = math.clamp(math.floor(tonumber(v.mood) or 0), 0, 100)
                 local req = type(v.req) == "table" and v.req or nil
                 local reqOpen = (req ~= nil and req.st == "o")
-                if reqOpen then
-                    openReqs = openReqs + 1
-                end
-
+                if reqOpen then openReqs = openReqs + 1 end
                 local item = {
-                    id = tostring(v.id),
-                    name = tostring(meta.name or v.id),
-                    role = tostring(meta.role or "Director"),
-                    initials = tostring(meta.initials or string.upper(tostring(v.id))),
-                    mood = mood,
-                    req = req,
-                    reqOpen = reqOpen,
+                    id = tostring(v.id), name = tostring(meta.name or v.id),
+                    role = tostring(meta.role or "Director"), initials = tostring(meta.initials or string.upper(tostring(v.id))),
+                    mood = mood, req = req, reqOpen = reqOpen,
                 }
                 table.insert(list, item)
                 byId[item.id] = item
-
                 sumMood = sumMood + mood
-                if mood < lowestMood then
-                    lowestMood = mood
-                    lowest = item
-                end
-
-                local reqMark = ""
-                if req then
-                    if req.st == "d" then reqMark = "✓"
-                    elseif req.st == "m" then reqMark = "✗"
-                    elseif req.st == "o" then reqMark = "…"
-                    end
-                end
-                table.insert(parts, string.format("%s:%d%%%s", item.initials, mood, reqMark))
+                if mood < lowestMood then lowestMood, lowest = mood, item end
+                local mark = req and (req.st == "d" and "✓" or (req.st == "m" and "✗" or (req.st == "o" and "…" or ""))) or ""
+                table.insert(parts, string.format("%s:%d%%%s", item.initials, mood, mark))
             end
         end
-
         if #list == 0 then
-            empty.formed = formed
-            empty.perkAt = perkAt
-            empty.nextIn = nextIn
+            empty.formed, empty.perkAt, empty.nextIn = (board.formed == true), perkAt, nextIn
             return empty
         end
-
-        local avgMood = sumMood / #list
-        local perkStr = perkOn and " · Perk ON" or string.format(" · T-%d", nextIn)
-        local summary = table.concat(parts, " | ") .. perkStr
+        local summary = table.concat(parts, " | ") .. ((board.perk == true) and " · Perk ON" or string.format(" · T-%d", nextIn))
         Runtime.DirectorSummary = summary
-
         return {
-            formed = formed,
-            perk = perkOn,
-            perkAt = perkAt,
-            nextIn = nextIn,
-            seatedCount = #list,
-            list = list,
-            byId = byId,
-            lowest = lowest,
-            lowestMood = lowestMood,
-            avgMood = avgMood,
-            openReqs = openReqs,
-            summary = summary,
+            formed = (board.formed == true), perk = (board.perk == true), perkAt = perkAt, nextIn = nextIn,
+            seatedCount = #list, list = list, byId = byId, lowest = lowest, lowestMood = lowestMood,
+            avgMood = sumMood / #list, openReqs = openReqs, summary = summary,
         }
     end
 end
-
+-- === AKHIR PART 1 / 4 (TEMPEL PART 2 / 4 TEPAT DI BAWAH BARIS INI) ===
 -- ==========================================
--- AUTOMATION ENGINE (1:1 EXACT REMOTES - TURBO SUBS + $1.2T EMPIRE GATE + SELL EMPIRE)
+-- PART 2 / 4: OPTIMIZED AUTOMATION ENGINE
+-- (Tempel tepat di bawah Part 1 / 4)
 -- ==========================================
-local Auto = {}
 
 function Auto.getAllRemoteNames()
     local names = {}
@@ -1615,29 +1338,17 @@ end
 
 function Auto.claimDailyAndGoals(state)
     if type(state) ~= "table" then return end
-
-    if type(state.daily) == "table" and state.daily.canClaim == true then
-        if not onCooldown("ClaimDaily", 10) then
-            local ok = safeInvoke("ClaimDaily")
-            if ok == true then
-                pushLog("Claimed Daily Bonus!")
-            else
-                setCooldown("ClaimDaily", 30)
-            end
-        end
+    if type(state.daily) == "table" and state.daily.canClaim == true and not U.onCooldown("ClaimDaily", 10) then
+        if U.safeInvoke("ClaimDaily") == true then U.pushLog("Claimed Daily Bonus!")
+        else U.setCooldown("ClaimDaily", 30) end
     end
-
     if type(state.goals) == "table" then
         for k, goal in pairs(state.goals) do
             if type(goal) == "table" and goal.done == true and not goal.claimed then
-                local goalId = goal.id or k
-                local cdKey = "Goal_" .. tostring(goalId)
-                if not onCooldown(cdKey, 15) then
-                    local ok = safeInvoke("ClaimGoal", goalId)
-                    if ok == true then
-                        pushLog("Claimed Goal: " .. tostring(goalId))
-                    end
-                    task.wait(0.12)
+                local gid = goal.id or k
+                if not U.onCooldown("Goal_" .. tostring(gid), 15) then
+                    if U.safeInvoke("ClaimGoal", gid) == true then U.pushLog("Claimed Goal: " .. tostring(gid)) end
+                    task.wait(0.10)
                 end
             end
         end
@@ -1647,898 +1358,530 @@ end
 function Auto.claimFreeRewards(state)
     if type(state) ~= "table" then return end
     local social = type(state.social) == "table" and state.social or nil
-
-    if (not social or not social.group) and isCooldownReady("FreeReward_Group") then
-        local ok = safeInvoke("CheckGroup")
-        if ok == true then
-            pushLog("Group bonus checked/claimed!")
-            setCooldown("FreeReward_Group", 60)
-        else
-            setCooldown("FreeReward_Group", 300)
-        end
-        task.wait(0.12)
+    if (not social or not social.group) and U.isCooldownReady("FreeReward_Group") then
+        local ok = U.safeInvoke("CheckGroup") == true
+        if ok then U.pushLog("Group bonus claimed!") end
+        U.setCooldown("FreeReward_Group", ok and 60 or 300)
+        task.wait(0.10)
     end
-
-    if (not social or not social.favorite) and isCooldownReady("FreeReward_Fav") then
-        local ok = safeInvoke("ClaimFavorite")
-        if ok == true then
-            pushLog("Favorite reward claimed!")
-            setCooldown("FreeReward_Fav", 60)
-        else
-            setCooldown("FreeReward_Fav", 300)
-        end
-        task.wait(0.12)
+    if (not social or not social.favorite) and U.isCooldownReady("FreeReward_Fav") then
+        local ok = U.safeInvoke("ClaimFavorite") == true
+        if ok then U.pushLog("Favorite reward claimed!") end
+        U.setCooldown("FreeReward_Fav", ok and 60 or 300)
+        task.wait(0.10)
     end
-
     local club = type(state.club) == "table" and state.club or nil
-    if (not club or not club.checked) and isCooldownReady("FreeReward_ClubCheck") then
-        local ok = safeInvoke("CheckClub")
-        setCooldown("FreeReward_ClubCheck", ok == true and 60 or 300)
-        task.wait(0.12)
+    if (not club or not club.checked) and U.isCooldownReady("FreeReward_ClubCheck") then
+        U.setCooldown("FreeReward_ClubCheck", U.safeInvoke("CheckClub") == true and 60 or 300)
+        task.wait(0.10)
     end
-    if club and (club.canWarp or (tonumber(club.warps) or 0) > 0) and isCooldownReady("FreeReward_ClubWarp") then
-        local ok = safeInvoke("UseClubWarp")
-        if ok == true then
-            pushLog("Used Club Warp!")
-            setCooldown("FreeReward_ClubWarp", 30)
-        else
-            setCooldown("FreeReward_ClubWarp", 120)
-        end
+    if club and (club.canWarp or (tonumber(club.warps) or 0) > 0) and U.isCooldownReady("FreeReward_ClubWarp") then
+        local ok = U.safeInvoke("UseClubWarp") == true
+        if ok then U.pushLog("Used Club Warp!") end
+        U.setCooldown("FreeReward_ClubWarp", ok and 30 or 120)
     end
-end
-
-local function isTimerFieldReady(val, nowSec)
-    val = tonumber(val)
-    if not val or val <= 0 then return true end
-    if val > 1e9 then
-        return val <= nowSec
-    end
-    return false
 end
 
 function Auto.watchAds(state)
     if Runtime.AdCurrentlyOpen then return end
     local nowSec = tonumber(state.now) or os.time()
-
-    if not onCooldown("WatchAd", 45) then
-        local ok = safeInvoke("WatchAd")
-        if ok == true then
-            pushLog("WatchAd reward triggered!")
-        end
+    local function timerReady(v) v = tonumber(v); return (not v or v <= 0) or (v > 1e9 and v <= nowSec) end
+    if not U.onCooldown("WatchAd", 45) then
+        if U.safeInvoke("WatchAd") == true then U.pushLog("WatchAd reward triggered!") end
     end
-
     local bAd = state.boardAd
     if type(bAd) == "table" then
         local exactReady = (bAd.offer == "ad") and ((tonumber(bAd.left) or 0) > 0) and (bAd.showing ~= true)
-        local legacyReady = (bAd.offer == nil)
-            and (bAd.ready ~= false)
-            and (bAd.available ~= false)
-            and isTimerFieldReady(bAd.cooldown, nowSec)
-            and isTimerFieldReady(bAd.nextAt, nowSec)
-        if (exactReady or legacyReady) and not onCooldown("WatchBoardAd", 45) then
-            local ok = safeInvoke("WatchBoardAd")
-            if ok == true then
-                pushLog("WatchBoardAd reward triggered!")
-            end
+        local legacyReady = (bAd.offer == nil) and (bAd.ready ~= false) and (bAd.available ~= false)
+            and timerReady(bAd.cooldown) and timerReady(bAd.nextAt)
+        if (exactReady or legacyReady) and not U.onCooldown("WatchBoardAd", 45) then
+            if U.safeInvoke("WatchBoardAd") == true then U.pushLog("WatchBoardAd reward triggered!") end
         end
     end
 end
 
--- ==========================================
--- EXACT PageMarket AUTO IPO (Safe bool/table state.ipo + group.companies.public check)
--- ==========================================
 function Auto.goPublic(state)
-    if type(state) ~= "table" or state.isSub == true then return end
-    if state.ipo then return end
+    if type(state) ~= "table" or state.isSub == true or state.ipo then return end
     if type(state.group) == "table" and type(state.group.companies) == "table" then
         for _, comp in ipairs(state.group.companies) do
-            if type(comp) == "table" and comp.isMain == true and comp.public == true then
-                return
-            end
+            if type(comp) == "table" and comp.isMain == true and comp.public == true then return end
         end
     end
-
-    local minWorth = tonumber(GameConfig.IPO_MIN_WORTH) or 1000000
-    local netWorth = tonumber(state.netWorth) or 0
-    local valuation = tonumber(state.valuation) or 0
-    if netWorth < minWorth or valuation <= 0 then return end
-    if onCooldown("AutoIPO", 15) then return end
+    if (tonumber(state.netWorth) or 0) < (tonumber(GameConfig.IPO_MIN_WORTH) or 1000000)
+        or (tonumber(state.valuation) or 0) <= 0 then return end
+    if U.onCooldown("AutoIPO", 15) then return end
 
     local opts = (type(GameConfig.FLOAT_OPTIONS) == "table" and #GameConfig.FLOAT_OPTIONS > 0)
-        and GameConfig.FLOAT_OPTIONS
-        or FallbackConfig.FLOAT_OPTIONS
-    local desired = tonumber(Settings.IPOFloatPct) or 0.50
-    local bestFloat = opts[#opts] or 0.50
-    local bestDiff = math.huge
+        and GameConfig.FLOAT_OPTIONS or FallbackConfig.FLOAT_OPTIONS
+    local desired, bestFloat, bestDiff = tonumber(Settings.IPOFloatPct) or 0.50, opts[#opts] or 0.50, math.huge
     for _, opt in ipairs(opts) do
         local d = math.abs((tonumber(opt) or 0) - desired)
-        if d < bestDiff then
-            bestDiff = d
-            bestFloat = tonumber(opt) or 0.50
-        end
+        if d < bestDiff then bestDiff, bestFloat = d, tonumber(opt) or 0.50 end
     end
 
     local prevTime = Runtime.LastStateTime
-    local ok, r2, r3 = safeInvoke("GoPublic", bestFloat)
+    local ok, r2, r3 = U.safeInvoke("GoPublic", bestFloat)
     if ok == true then
         local raised = (r2 == nil) and tonumber(r3) or tonumber(r2)
-        pushLog(string.format("IPO GoPublic (%.0f%%)! Modal +%s", bestFloat * 100, formatMoney(raised or 0)))
-        waitForStateUpdate(prevTime, 0.55, getCid(state))
+        U.setBotActivity(string.format("IPO GoPublic (%.0f%%) sukses! (+%s)", bestFloat * 100, U.formatMoney(raised or 0)))
+        U.pushLog(string.format("IPO GoPublic (%.0f%%)! Modal +%s", bestFloat * 100, U.formatMoney(raised or 0)))
+        U.waitForStateUpdate(prevTime, 0.55, U.getCid(state))
     else
-        setCooldown("AutoIPO", 45)
-        if r2 then
-            pushLog("AutoIPO wait: " .. tostring(r2))
-        end
+        U.setCooldown("AutoIPO", 45)
+        if r2 then U.pushLog("AutoIPO wait: " .. tostring(r2)) end
     end
 end
 
--- ==========================================
--- SMART AD CLOSER (SCOPED, NO FALSE CLOSE)
--- ==========================================
+-- Scoped Ad Closer (Zero False Close)
 do
-    local function isGuiActuallyVisible(inst)
-        local curr = inst
-        while curr and curr ~= game do
-            if curr:IsA("GuiObject") then
-                if not curr.Visible then return false end
-            elseif curr:IsA("LayerCollector") then
-                if not curr.Enabled then return false end
-                return true
-            end
-            curr = curr.Parent
+    local function isVis(inst)
+        local c = inst
+        while c and c ~= game do
+            if c:IsA("GuiObject") and not c.Visible then return false
+            elseif c:IsA("LayerCollector") then return c.Enabled end
+            c = c.Parent
         end
         return true
     end
 
-    local function hasActiveAdCountdown(rawText)
-        if type(rawText) ~= "string" or rawText == "" then return false end
-        local s = string.lower((rawText:gsub("<[^>]+>", "")))
-        local trimmed = (s:gsub("^%s+", ""):gsub("%s+$", ""))
-        if trimmed == "" then return false end
-
-        for m, sec in trimmed:gmatch("(%d+):(%d%d)") do
-            if (tonumber(m) or 0) > 0 or (tonumber(sec) or 0) > 0 then
-                return true
-            end
+    local function hasCountdown(raw)
+        if type(raw) ~= "string" or raw == "" then return false end
+        local s = (string.lower(raw:gsub("<[^>]+>", "")):gsub("^%s+", ""):gsub("%s+$", ""))
+        if s == "" then return false end
+        for m, sec in s:gmatch("(%d+):(%d%d)") do
+            if (tonumber(m) or 0) > 0 or (tonumber(sec) or 0) > 0 then return true end
         end
-
-        local numOnlySec = trimmed:match("^(%d+)%s*s$")
-        if numOnlySec and (tonumber(numOnlySec) or 0) > 0 then return true end
-        for n in trimmed:gmatch("(%d+)%s*sec") do
-            if (tonumber(n) or 0) > 0 then return true end
-        end
-        for n in trimmed:gmatch("[(%s](%d+)%s*s[%)%s%.%!]") do
-            if (tonumber(n) or 0) > 0 then return true end
-        end
-        local endSec = trimmed:match("(%d+)%s*s[%)%.%!]*$")
-        if endSec and (tonumber(endSec) or 0) > 0 and not trimmed:match("per%s+%d+s") then
-            return true
-        end
-
-        local kwNum = trimmed:match("wait%s*:?%s*(%d+)")
-            or trimmed:match("remaining%s*:?%s*(%d+)")
-            or trimmed:match("closes?%s+in%s*:?%s*(%d+)")
-            or trimmed:match("ends?%s+in%s*:?%s*(%d+)")
-            or trimmed:match("reward%s+in%s*:?%s*(%d+)")
-            or trimmed:match("skip%s+in%s*:?%s*(%d+)")
-            or trimmed:match("(%d+)%s+left")
-        if kwNum and (tonumber(kwNum) or 0) > 0 then return true end
-
-        local bareNum = trimmed:match("^(%d%d?)$")
-        if bareNum and (tonumber(bareNum) or 0) > 0 then return true end
-
-        return false
+        local n1 = s:match("^(%d+)%s*s$") or s:match("(%d+)%s*sec") or s:match("[(%s](%d+)%s*s[%)%s%.%!]") or s:match("^(%d%d?)$")
+        if n1 and (tonumber(n1) or 0) > 0 then return true end
+        local endSec = s:match("(%d+)%s*s[%)%.%!]*$")
+        if endSec and (tonumber(endSec) or 0) > 0 and not s:match("per%s+%d+s") then return true end
+        local kw = s:match("wait%s*:?%s*(%d+)") or s:match("remaining%s*:?%s*(%d+)") or s:match("closes?%s+in%s*:?%s*(%d+)")
+            or s:match("ends?%s+in%s*:?%s*(%d+)") or s:match("reward%s+in%s*:?%s*(%d+)") or s:match("skip%s+in%s*:?%s*(%d+)") or s:match("(%d+)%s+left")
+        return kw ~= nil and (tonumber(kw) or 0) > 0
     end
 
-    local function getButtonDisplayText(btn)
-        local parts = {}
-        if btn:IsA("TextButton") and type(btn.Text) == "string" and btn.Text ~= "" then
-            table.insert(parts, btn.Text)
+    local function btnText(btn)
+        local p = {}
+        if btn:IsA("TextButton") and btn.Text ~= "" then table.insert(p, btn.Text) end
+        for _, ch in ipairs(btn:GetChildren()) do
+            if ch:IsA("TextLabel") and ch.Visible and ch.Text ~= "" then table.insert(p, ch.Text) end
         end
-        for _, child in ipairs(btn:GetChildren()) do
-            if child:IsA("TextLabel") and child.Visible and type(child.Text) == "string" and child.Text ~= "" then
-                table.insert(parts, child.Text)
-            end
-        end
-        return table.concat(parts, " ")
+        return table.concat(p, " ")
     end
 
-    local function isActionDialogButton(btn)
-        if not btn:IsA("GuiButton") or not isGuiActuallyVisible(btn) then return false end
-        local txt = string.lower((getButtonDisplayText(btn):gsub("<[^>]+>", "")))
-        if txt == "" then return false end
-        return txt:find("watch") ~= nil
-            or txt:find("play ad") ~= nil
-            or txt:find("start ad") ~= nil
-            or txt:find("confirm") ~= nil
-            or txt:find("buy") ~= nil
-            or txt:find("sell") ~= nil
-            or txt:find("upgrade") ~= nil
-            or txt:find("open") ~= nil
-            or txt:find("robux") ~= nil
-    end
-
-    local function isCloseOrClaimButton(btn)
-        if not btn:IsA("GuiButton") then return false end
-        if not isGuiActuallyVisible(btn) then return false end
-        if btn.Active == false then return false end
-        if btn.AbsoluteSize.X < 8 or btn.AbsoluteSize.Y < 8 then return false end
-
-        local rawText = getButtonDisplayText(btn)
-        if hasActiveAdCountdown(rawText) then return false end
-
-        local txt = string.lower((rawText:gsub("<[^>]+>", ""):gsub("^%s+", ""):gsub("%s+$", "")))
-        local name = string.lower(btn.Name or "")
-
-        if txt:find("watch") or txt:find("buy") or txt:find("sell") or txt:find("delete")
-            or txt:find("reset") or txt:find("start over") or txt:find("wait") or txt:find("robux") then
-            return false
-        end
-
-        if txt == "x" or txt == "✕" or txt == "✖" or txt == "×"
-            or txt == "close" or txt == "done" or txt == "ok" or txt == "skip"
-            or txt == "claim" or txt == "collect" or txt == "continue"
-            or txt == "finish" or txt == "got it" or txt == "thanks" or txt == "dismiss" then
-            if btn:IsA("TextButton") and btn.TextTransparency >= 0.7 then return false end
-            return true
-        end
-
-        if txt:find("close") or txt:find("claim") or txt:find("collect")
-            or txt:find("skip ad") or txt:find("continue") or txt:find("dismiss")
-            or txt:find("got it") or txt:find("finish") then
-            if btn:IsA("TextButton") and btn.TextTransparency >= 0.7 then return false end
-            return true
-        end
-
-        if txt == "" then
-            if name:find("close") or name:find("exit") or name:find("dismiss")
-                or name:find("skip") or name:find("claim") or name:find("done") or name:find("cross") then
-                if btn:IsA("ImageButton") and btn.ImageTransparency >= 0.7 then return false end
-                return true
-            end
-        end
-
-        return false
-    end
-
-    local function clickGuiButton(btn)
-        local clicked = false
-
+    local function clickBtn(btn)
         if type(firesignal) == "function" then
-            if pcall(firesignal, btn.Activated) then clicked = true end
-            pcall(firesignal, btn.MouseButton1Click)
+            if pcall(firesignal, btn.Activated) then pcall(firesignal, btn.MouseButton1Click); return true end
         end
-
-        if not clicked and type(getconnections) == "function" then
-            local okC, conns = pcall(getconnections, btn.Activated)
-            if okC and type(conns) == "table" and #conns > 0 then
-                for _, c in ipairs(conns) do
-                    if pcall(function() c:Fire() end) then
-                        clicked = true
-                    elseif type(c.Function) == "function" and pcall(c.Function) then
-                        clicked = true
-                    end
-                end
-            end
-            if not clicked then
-                local okM, mConns = pcall(getconnections, btn.MouseButton1Click)
-                if okM and type(mConns) == "table" and #mConns > 0 then
-                    for _, c in ipairs(mConns) do
-                        if pcall(function() c:Fire() end) then
-                            clicked = true
-                        elseif type(c.Function) == "function" and pcall(c.Function) then
-                            clicked = true
-                        end
+        if type(getconnections) == "function" then
+            for _, sig in ipairs({ btn.Activated, btn.MouseButton1Click }) do
+                local ok, conns = pcall(getconnections, sig)
+                if ok and type(conns) == "table" and #conns > 0 then
+                    for _, c in ipairs(conns) do
+                        if pcall(function() c:Fire() end) or (type(c.Function) == "function" and pcall(c.Function)) then return true end
                     end
                 end
             end
         end
-
-        if not clicked and S.VirtualInputManager then
+        if S.VirtualInputManager then
             local sg = btn:FindFirstAncestorOfClass("ScreenGui")
-            local insetX, insetY = 0, 0
+            local ix, iy = 0, 0
             if sg and not sg.IgnoreGuiInset then
-                local okI, topLeft = pcall(function() return S.GuiService:GetGuiInset() end)
-                if okI and typeof(topLeft) == "Vector2" then
-                    insetX, insetY = topLeft.X, topLeft.Y
-                end
+                local ok, tl = pcall(function() return S.GuiService:GetGuiInset() end)
+                if ok and typeof(tl) == "Vector2" then ix, iy = tl.X, tl.Y end
             end
-            local cx = math.floor(btn.AbsolutePosition.X + btn.AbsoluteSize.X * 0.5 + insetX)
-            local cy = math.floor(btn.AbsolutePosition.Y + btn.AbsoluteSize.Y * 0.5 + insetY)
+            local cx, cy = math.floor(btn.AbsolutePosition.X + btn.AbsoluteSize.X * 0.5 + ix), math.floor(btn.AbsolutePosition.Y + btn.AbsoluteSize.Y * 0.5 + iy)
             if cx > 0 and cy > 0 then
-                pcall(function()
+                return pcall(function()
                     S.VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, true, game, 1)
                     task.wait(0.04)
                     S.VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, false, game, 1)
-                    clicked = true
                 end)
             end
         end
-
-        return clicked
+        return false
     end
 
-    local function isAdGuiName(name)
+    local function isAdName(name)
         local n = string.lower(name or "")
-        if n == "" or n == "corporatehub_ui" then return false end
-        return n:find("adgui") ~= nil
-            or n:find("videoad") ~= nil
-            or n:find("rewardedad") ~= nil
-            or n:find("rewardad") ~= nil
-            or n:find("boardad") ~= nil
-            or n:find("sponsor") ~= nil
-            or n:find("advert") ~= nil
-            or n:find("commercial") ~= nil
-            or n:match("^ad[%s_%-]") ~= nil
-            or n:match("[%s_%-]ad$") ~= nil
-            or n == "ad"
-            or n == "ads"
+        if n == "" or n == "corporatehub_ui" or n == "corporatehub_vis" then return false end
+        return n:find("adgui") or n:find("videoad") or n:find("rewardedad") or n:find("rewardad")
+            or n:find("boardad") or n:find("sponsor") or n:find("advert") or n:find("commercial")
+            or n:match("^ad[%s_%-]") or n:match("[%s_%-]ad$") or n == "ad" or n == "ads"
     end
 
-    local function inspectAdContainer(container, trustAsAd)
+    local function inspectAd(container, trust)
         if not container or not container.Parent then return false, false end
         if container:IsA("GuiObject") and not container.Visible then return false, false end
         if container:IsA("LayerCollector") and not container.Enabled then return false, false end
 
-        local isAd = trustAsAd == true or isAdGuiName(container.Name)
-        local hasTimer = false
-        local hasCompletionText = false
-        local hasActionPrompt = false
-        local closeButtons = {}
-
-        for _, desc in ipairs(container:GetDescendants()) do
-            if desc:IsA("TextLabel") and isGuiActuallyVisible(desc) and type(desc.Text) == "string" and desc.Text ~= "" then
-                local low = string.lower((desc.Text:gsub("<[^>]+>", "")))
-                if low:find("sell empire") or low:find("start over") or low:find("cancel contract") or low:find("sell subsidiary") then
-                    return false, false
+        local isAd, hasTimer, hasDone, hasPrompt, closes = (trust == true or isAdName(container.Name)), false, false, false, {}
+        for _, d in ipairs(container:GetDescendants()) do
+            if d:IsA("TextLabel") and isVis(d) and d.Text ~= "" then
+                local low = string.lower(d.Text:gsub("<[^>]+>", ""))
+                if low:find("sell empire") or low:find("start over") or low:find("cancel contract") or low:find("sell subsidiary") then return false, false end
+                if not isAd and not low:find("ad revenue") and not low:find("advertising market") then
+                    if low:find("video ad") or low:find("rewarded ad") or low:find("ad reward") or low:find("watching ad")
+                        or low:find("ad finished") or low:find("ad complete") or low:find("thanks for watching") or low:find("sponsored") then isAd = true end
                 end
-                local isGameBlurb = low:find("ad revenue") ~= nil or low:find("advertising market") ~= nil
-                if not isAd and not isGameBlurb then
-                    if low:find("video ad") or low:find("rewarded ad") or low:find("rewarded video")
-                        or low:find("ad reward") or low:find("watching ad") or low:find("ad boost")
-                        or low:find("ad finished") or low:find("ad complete")
-                        or low:find("thanks for watching") or low:find("sponsored")
-                        or low:find("commercial") then
-                        isAd = true
-                    end
-                end
-                if low:find("complete") or low:find("finished") or low:find("reward granted")
-                    or low:find("thanks for watching") or low:find("you can close")
-                    or low:find("ready to claim") or low:find("reward unlocked") then
-                    hasCompletionText = true
-                end
-                if hasActiveAdCountdown(desc.Text) then
+                if low:find("complete") or low:find("finished") or low:find("reward granted") or low:find("thanks for watching") or low:find("you can close") then hasDone = true end
+                if hasCountdown(d.Text) then hasTimer = true end
+            elseif d:IsA("GuiButton") and isVis(d) and d.Active ~= false and d.AbsoluteSize.X >= 8 then
+                local raw = btnText(d)
+                local txt = (string.lower(raw:gsub("<[^>]+>", "")):gsub("^%s+", ""):gsub("%s+$", ""))
+                local nm = string.lower(d.Name or "")
+                if txt:find("watch") or txt:find("play ad") or txt:find("confirm") or txt:find("buy") or txt:find("sell") or txt:find("robux") then
+                    hasPrompt = true
+                elseif hasCountdown(raw) then
                     hasTimer = true
-                end
-            elseif desc:IsA("GuiButton") then
-                if isActionDialogButton(desc) then
-                    hasActionPrompt = true
-                elseif isCloseOrClaimButton(desc) then
-                    table.insert(closeButtons, desc)
-                elseif isGuiActuallyVisible(desc) and hasActiveAdCountdown(getButtonDisplayText(desc)) then
-                    hasTimer = true
+                elseif txt == "x" or txt == "✕" or txt == "✖" or txt == "×" or txt == "close" or txt == "done" or txt == "ok" or txt == "skip"
+                    or txt == "claim" or txt == "collect" or txt == "continue" or txt == "dismiss" or txt:find("close") or txt:find("claim")
+                    or (txt == "" and (nm:find("close") or nm:find("exit") or nm:find("dismiss") or nm:find("skip") or nm:find("claim"))) then
+                    table.insert(closes, d)
                 end
             end
         end
-
-        if not isAd then return false, false end
-        if hasActionPrompt and not hasTimer then return false, false end
+        if not isAd or (hasPrompt and not hasTimer) then return false, false end
 
         local now = os.clock()
-        local track = Runtime.AdTracker[container]
-        if not track then
-            track = { firstSeen = now, sawTimer = false, timerEndedAt = nil }
-            Runtime.AdTracker[container] = track
-        end
+        local tr = Runtime.AdTracker[container]
+        if not tr then tr = { firstSeen = now, sawTimer = false, endedAt = nil }; Runtime.AdTracker[container] = tr end
+        if hasTimer then tr.sawTimer, tr.endedAt = true, nil; return false, true end
+        if #closes == 0 then return false, true end
 
-        if hasTimer then
-            track.sawTimer = true
-            track.timerEndedAt = nil
-            return false, true
-        end
+        local ready = false
+        if tr.sawTimer then
+            if not tr.endedAt then tr.endedAt = now; return false, true end
+            ready = (now - tr.endedAt) >= 0.6
+        elseif hasDone and (now - tr.firstSeen) >= 0.5 then ready = true
+        elseif trust and (now - tr.firstSeen) >= 2.0 then ready = true end
+        if not ready then return false, true end
 
-        if #closeButtons == 0 then return false, true end
-
-        local readyToClose = false
-        if track.sawTimer then
-            if not track.timerEndedAt then
-                track.timerEndedAt = now
-                return false, true
-            end
-            if (now - track.timerEndedAt) >= 0.6 then
-                readyToClose = true
-            else
-                return false, true
-            end
-        elseif hasCompletionText and (now - track.firstSeen) >= 0.5 then
-            readyToClose = true
-        elseif trustAsAd and (now - track.firstSeen) >= 2.0 then
-            readyToClose = true
-        end
-
-        if not readyToClose then return false, true end
-
-        for _, btn in ipairs(closeButtons) do
-            if btn and btn.Parent and isGuiActuallyVisible(btn) then
-                if clickGuiButton(btn) then
-                    Runtime.AdTracker[container] = nil
-                    pushLog("Auto-closed finished ad!")
-                    return true, false
-                end
+        for _, b in ipairs(closes) do
+            if b and b.Parent and isVis(b) and clickBtn(b) then
+                Runtime.AdTracker[container] = nil
+                U.pushLog("Auto-closed finished ad!")
+                return true, false
             end
         end
         return false, true
     end
 
     function Auto.closeFinishedAds()
-        if onCooldown("AutoCloseAd", 0.8) then return end
-
-        local anyAdActive = false
-        local playerGui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
-        if playerGui then
-            local corpUI = playerGui:FindFirstChild("CorpUI")
-            local root = corpUI and corpUI:FindFirstChild("Root")
+        if U.onCooldown("AutoCloseAd", 0.8) then return end
+        local anyActive = false
+        local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+        if pg then
+            local root = pg:FindFirstChild("CorpUI") and pg.CorpUI:FindFirstChild("Root")
             if root then
-                local modals = root:FindFirstChild("Modals")
-                if modals then
-                    for _, child in ipairs(modals:GetChildren()) do
-                        local closed, active = inspectAdContainer(child, false)
-                        if active then anyAdActive = true end
-                        if closed then Runtime.AdCurrentlyOpen = false return end
-                    end
-                end
-                local overlay = root:FindFirstChild("Overlay")
-                if overlay then
-                    for _, child in ipairs(overlay:GetChildren()) do
-                        local closed, active = inspectAdContainer(child, false)
-                        if active then anyAdActive = true end
-                        if closed then Runtime.AdCurrentlyOpen = false return end
+                for _, folderName in ipairs({ "Modals", "Overlay" }) do
+                    local f = root:FindFirstChild(folderName)
+                    if f then
+                        for _, ch in ipairs(f:GetChildren()) do
+                            local cl, ac = inspectAd(ch, false)
+                            if ac then anyActive = true end
+                            if cl then Runtime.AdCurrentlyOpen = false return end
+                        end
                     end
                 end
             end
-
-            for _, sg in ipairs(playerGui:GetChildren()) do
-                if sg:IsA("ScreenGui") and sg.Enabled and sg.Name ~= "CorpUI" and sg.Name ~= "CorporateHub_UI" then
-                    if isAdGuiName(sg.Name) then
-                        local closed, active = inspectAdContainer(sg, true)
-                        if active then anyAdActive = true end
-                        if closed then Runtime.AdCurrentlyOpen = false return end
-                    end
+            for _, sg in ipairs(pg:GetChildren()) do
+                if sg:IsA("ScreenGui") and sg.Enabled and sg.Name ~= "CorpUI" and sg.Name ~= "CorporateHub_UI" and sg.Name ~= "CorporateHub_Vis" and isAdName(sg.Name) then
+                    local cl, ac = inspectAd(sg, true)
+                    if ac then anyActive = true end
+                    if cl then Runtime.AdCurrentlyOpen = false return end
                 end
             end
         end
-
         pcall(function()
-            for _, child in ipairs(S.CoreGui:GetChildren()) do
-                if child:IsA("ScreenGui") and child.Enabled and isAdGuiName(child.Name) then
-                    local closed, active = inspectAdContainer(child, true)
-                    if active then anyAdActive = true end
-                    if closed then Runtime.AdCurrentlyOpen = false return end
+            for _, ch in ipairs(S.CoreGui:GetChildren()) do
+                if ch:IsA("ScreenGui") and ch.Enabled and isAdName(ch.Name) then
+                    local cl, ac = inspectAd(ch, true)
+                    if ac then anyActive = true end
+                    if cl then Runtime.AdCurrentlyOpen = false return end
                 end
             end
         end)
-
-        Runtime.AdCurrentlyOpen = anyAdActive
+        Runtime.AdCurrentlyOpen = anyActive
     end
 end
 
--- ==========================================
--- OPEN UNIT (AUTO-SIGNATURE + BUSINESS ERROR GUARD)
--- ==========================================
+-- OpenUnit (Auto-Signature + Business Error Guard)
 do
-    local function isOpenUnitBusinessErr(msg)
+    local function isBizErr(msg)
         if type(msg) ~= "string" then return false end
-        local low = string.lower(msg)
-        return low:find("cash") ~= nil
-            or low:find("money") ~= nil
-            or low:find("afford") ~= nil
-            or low:find("enough") ~= nil
-            or low:find("unlock") ~= nil
-            or low:find("worth") ~= nil
-            or low:find("limit") ~= nil
-            or low:find("max") ~= nil
-            or low:find("slot") ~= nil
-            or low:find("listed") ~= nil
-            or low:find("for sale") ~= nil
-            or low:find("cooldown") ~= nil
+        local l = string.lower(msg)
+        return l:find("cash") or l:find("money") or l:find("afford") or l:find("enough") or l:find("unlock")
+            or l:find("worth") or l:find("limit") or l:find("max") or l:find("slot") or l:find("listed") or l:find("cooldown")
     end
 
     function Auto.openUnit(kind, tier, region, product)
-        local kindDef = getUnitKindDef(kind)
-        local usesProd = kindDef and kindDef.usesProduct == true
-        local prodArg = usesProd and product or nil
-
+        local kDef = U.getUnitKindDef(kind)
+        local prodArg = (kDef and kDef.usesProduct == true) and product or nil
         local ok, msg = false, nil
         if Runtime.OpenUnitSig == 0 or Runtime.OpenUnitSig == 1 then
-            ok, msg = safeInvoke("OpenUnit", kind, tier, region, prodArg)
+            ok, msg = U.safeInvoke("OpenUnit", kind, tier, region, prodArg)
             if ok == true then Runtime.OpenUnitSig = 1 return true, msg end
-            if isOpenUnitBusinessErr(msg) then return false, msg end
+            if isBizErr(msg) then return false, msg end
         end
         if Runtime.OpenUnitSig == 0 or Runtime.OpenUnitSig == 2 then
-            ok, msg = safeInvoke("OpenUnit", kind, tier, prodArg, region)
+            ok, msg = U.safeInvoke("OpenUnit", kind, tier, prodArg, region)
             if ok == true then Runtime.OpenUnitSig = 2 return true, msg end
-            if isOpenUnitBusinessErr(msg) then return false, msg end
+            if isBizErr(msg) then return false, msg end
         end
         if Runtime.OpenUnitSig == 0 or Runtime.OpenUnitSig == 3 then
-            ok, msg = safeInvoke("OpenUnit", { kind = kind, tier = tier, region = region, product = prodArg })
+            ok, msg = U.safeInvoke("OpenUnit", { kind = kind, tier = tier, region = region, product = prodArg })
             if ok == true then Runtime.OpenUnitSig = 3 return true, msg end
         end
-
         return false, msg
     end
 end
 
--- ==========================================
--- TURBO SMART AUTO BUILD (FIX #1 SMART CITY GATE + FIX #2 TIER-AWARE POOL + FIX #3 STALE-SAFE BURST + FIX #4 EMPIRE GUARD)
--- ==========================================
-local function runSingleAutoBuildPass(state)
-    if type(state) ~= "table" then return false end
-    if LogicHelper.isCompanyListed(state) then return false end
-    local cid = getCid(state)
+-- Turbo AutoBuild (Smart City Gate + Tier-Aware Pool + Stale-Safe 10x Burst + Activity)
+do
+    local function runBuildPass(state, bIdx, bMax)
+        if type(state) ~= "table" or LogicHelper.isCompanyListed(state) then return false end
+        local cid = U.getCid(state)
+        local compLabel = (state.isSub == true) and tostring(state.name or "Sub") or "Main"
+        Runtime.SavingForTier[cid] = nil
 
-    Runtime.SavingForTier[cid] = nil
+        local spendable = U.getSpendableCash(state, false)
+        local worth = LogicHelper.getUnlockWorth(state)
+        local profit = (type(state.pnl) == "table" and tonumber(state.pnl.net)) or 0
+        local maxUnits = tonumber(state.maxUnits) or (GameConfig.MAX_UNITS or 80)
+        local snap = LogicHelper.buildCompanySnapshot(state)
+        local bestProd = LogicHelper.getBestUnlockedProduct(worth, snap)
 
-    local spendable = getSpendableCash(state, false)
-    local worth = LogicHelper.getUnlockWorth(state)
-    local profitPerTick = (type(state.pnl) == "table" and tonumber(state.pnl.net)) or 0
-    local maxUnits = tonumber(state.maxUnits) or (GameConfig.MAX_UNITS or 80)
-    local units = type(state.units) == "table" and state.units or {}
-
-    local snap = LogicHelper.buildCompanySnapshot(state)
-    local bestProd = LogicHelper.getBestUnlockedProduct(worth, snap)
-    local totalUnits = snap.totalUnits
-    local buildingCount = snap.buildingCount
-    local maxOwnedTier = snap.maxOwnedTier
-
-    if spendable <= 0 then
-        if state.isSub == true and not snap.isFullyMaxed then
-            local nextGoalTier = math.min(6, math.max(1, maxOwnedTier + 1))
-            local facDef = getUnitKindDef("factory")
-            local tDef = facDef and facDef.tiers and facDef.tiers[nextGoalTier]
-            if tDef and (tonumber(tDef.unlock) or 0) <= worth then
-                Runtime.SavingForTier[cid] = { tier = nextGoalTier, cost = tonumber(tDef.cost) or 0 }
-            end
-        end
-        LogicHelper.recordSubTelemetry(state, snap)
-        return false
-    end
-
-    local bestSellCandidate = nil
-    for k, u in pairs(units) do
-        if type(u) == "table" and not LogicHelper.isUnitBuilding(u) then
-            local uTier = tonumber(u.tier) or 1
-            local uKind = u.kind
-            local uProd = u.product
-            local protectedFac = false
-            if uKind == "factory" and uProd then
-                local reqContract = snap.contractReqByProd[uProd] or 0
-                if reqContract > 0 then
-                    local uCap = LogicHelper.getUnitCapacityValue(u, false)
-                    local remFacCap = (snap.facCapActive[uProd] or 0) - uCap
-                    if remFacCap < (reqContract * 1.05) then
-                        protectedFac = true
-                    end
+        if spendable <= 0 then
+            if state.isSub == true and not snap.isFullyMaxed then
+                local nt = math.min(6, math.max(1, snap.maxOwnedTier + 1))
+                local td = U.getUnitKindDef("factory") and U.getUnitKindDef("factory").tiers[nt]
+                if td and (tonumber(td.unlock) or 0) <= worth then
+                    Runtime.SavingForTier[cid] = { tier = nt, cost = tonumber(td.cost) or 0 }
                 end
             end
-            if not protectedFac then
-                local prodKeep = (uProd == bestProd or uProd == "pharma" or uProd == "energy") and 1 or 0
-                local kindKeep = (uKind == "property") and 3 or ((uKind == "factory") and 2 or ((uKind == "media") and 1 or 0))
-                if not bestSellCandidate
-                    or uTier < bestSellCandidate.tier
-                    or (uTier == bestSellCandidate.tier and prodKeep < bestSellCandidate.prodKeep)
-                    or (uTier == bestSellCandidate.tier and prodKeep == bestSellCandidate.prodKeep and kindKeep < bestSellCandidate.kindKeep) then
-                    bestSellCandidate = { id = u.id or k, tier = uTier, kind = uKind, prodKeep = prodKeep, kindKeep = kindKeep }
-                end
-            end
-        end
-    end
-
-    local isSlotFull = (totalUnits >= maxUnits)
-    local targetKind, targetTier, targetRegion, targetProd
-    local isUrgentPairing = false
-    local requiredCapForMatch = nil
-
-    if Settings.AutoBuildMode == "Custom" then
-        targetKind = Settings.SelKind
-        targetTier = Settings.SelTier
-        targetRegion = Settings.SelRegion
-        targetProd = Settings.SelProd
-    else
-        -- 1. Penuhi pabrik jika store/kontrak kekurangan suplai
-        local starvedProd, starvedDeficit = nil, 0
-        for _, pId in ipairs(LogicHelper.BestProductPriority) do
-            local fCap = snap.facCapTotal[pId] or 0
-            local needCap = (snap.storeCapTotal[pId] or 0) + (snap.contractReqByProd[pId] or 0)
-            local deficit = needCap - fCap
-            if deficit > 500 and deficit > starvedDeficit then
-                starvedProd = pId
-                starvedDeficit = deficit
-            end
-        end
-
-        -- 2. Buka Store HANYA jika produk layak untuk Tier ini, punya surplus pabrik, DAN pool dunia belum penuh
-        local unpairedProd, unpairedSurplus = nil, 0
-        if not starvedProd then
-            for _, pId in ipairs(LogicHelper.BestProductPriority) do
-                if LogicHelper.isProductViableForTier(pId, worth) then
-                    local freeFac = (snap.facCapTotal[pId] or 0) - (snap.contractReqByProd[pId] or 0)
-                    local sCap = snap.storeCapTotal[pId] or 0
-                    local worldPoolCap = LogicHelper.getWorldProductPoolCap(pId)
-                    local poolRoom = worldPoolCap - sCap
-                    local gap = math.min(freeFac - sCap, poolRoom)
-                    if gap > 500 and gap > unpairedSurplus then
-                        unpairedProd = pId
-                        unpairedSurplus = gap
-                    end
-                end
-            end
-        end
-
-        if starvedProd then
-            targetKind = "factory"
-            targetRegion = "AS"
-            targetProd = starvedProd
-            isUrgentPairing = true
-            requiredCapForMatch = starvedDeficit
-        elseif unpairedProd then
-            targetKind = "store"
-            targetRegion = LogicHelper.pickBestStoreRegion(snap, unpairedProd)
-            targetProd = unpairedProd
-            isUrgentPairing = true
-            requiredCapForMatch = unpairedSurplus
-        else
-            local mediaReg = (Settings.AutoBuildMode == "Smart") and LogicHelper.pickBestMediaRegion(state, snap) or nil
-            if mediaReg then
-                targetKind = "media"
-                targetRegion = mediaReg
-                targetProd = nil
-            else
-                -- Fix #1: Smart City (Property T6) HANYA boleh dibangun setelah retail inti (Pharma & Energy) >= 90% penuh!
-                local coreRetailFull = LogicHelper.areCoreRetailPoolsFull(worth, snap)
-                local propHighTier, propHighDef = LogicHelper.getHighestUnlockedTier("property", worth)
-                local propCost = (propHighDef and tonumber(propHighDef.cost)) or 950000000
-                local maxPropsAllowed = math.floor(maxUnits * 0.45)
-
-                if Settings.AutoBuildMode == "Smart"
-                    and coreRetailFull
-                    and propHighTier >= 6
-                    and spendable >= propCost
-                    and (snap.totalProps or 0) < maxPropsAllowed then
-                    targetKind = "property"
-                    targetRegion = "NA"
-                    targetProd = nil
-                else
-                    targetKind = "factory"
-                    targetRegion = "AS"
-                    targetProd = bestProd
-                end
-            end
-        end
-
-        if isSlotFull then
-            if not Settings.AutoReplaceOld or not bestSellCandidate then
-                LogicHelper.recordSubTelemetry(state, snap)
-                return false
-            end
-            local checkHigh = LogicHelper.getHighestUnlockedTier(targetKind, worth)
-            if bestSellCandidate.tier >= checkHigh then
-                LogicHelper.recordSubTelemetry(state, snap)
-                return false
-            end
-            if isUrgentPairing then
-                local kDefCheck = getUnitKindDef(targetKind)
-                local tiersCheck = (kDefCheck and kDefCheck.tiers) or {}
-                local nextTDef = tiersCheck[bestSellCandidate.tier + 1]
-                local nextTCap = nextTDef and tonumber(nextTDef.capacity) or 0
-                if targetKind == "store" and nextTCap > ((requiredCapForMatch or 0) * 1.25) then
-                    isUrgentPairing = false
-                    local bpFree = (snap.facCapTotal[bestProd] or 0) - (snap.contractReqByProd[bestProd] or 0)
-                    local bpUsed = snap.storeCapTotal[bestProd] or 0
-                    local bpPool = LogicHelper.getWorldProductPoolCap(bestProd)
-                    if (bpFree - bpUsed) > 500 and bpUsed < (bpPool * 0.92) and LogicHelper.isProductViableForTier(bestProd, worth) then
-                        targetKind = "store"
-                        targetRegion = LogicHelper.pickBestStoreRegion(snap, bestProd)
-                        targetProd = bestProd
-                    else
-                        targetKind = "factory"
-                        targetRegion = "AS"
-                        targetProd = bestProd
-                    end
-                end
-            end
-        end
-
-        local highestTier, highestDef = LogicHelper.getHighestUnlockedTier(targetKind, worth)
-        local kindDefTmp = getUnitKindDef(targetKind)
-        local tiers = (kindDefTmp and kindDefTmp.tiers) or {}
-        local minTierAllowed = (isSlotFull and bestSellCandidate) and (bestSellCandidate.tier + 1) or 1
-
-        if minTierAllowed > highestTier then
             LogicHelper.recordSubTelemetry(state, snap)
             return false
         end
 
-        if isUrgentPairing and requiredCapForMatch then
-            local bestMatchTier = nil
-            for t = highestTier, minTierAllowed, -1 do
-                local def = tiers[t]
-                if def and (tonumber(def.unlock) or 0) <= worth and (tonumber(def.cost) or 0) <= spendable then
-                    local tCap = tonumber(def.capacity) or 0
-                    if targetKind == "store" then
-                        if tCap <= (requiredCapForMatch * 1.25) then
-                            bestMatchTier = t
-                            break
-                        end
-                    else
-                        if tCap <= (requiredCapForMatch * 2.5) or t == minTierAllowed then
-                            bestMatchTier = t
-                            break
-                        end
+        local bestSell = nil
+        for k, u in pairs(type(state.units) == "table" and state.units or {}) do
+            if type(u) == "table" and not LogicHelper.isUnitBuilding(u) then
+                local ut, uk, up = tonumber(u.tier) or 1, u.kind, u.product
+                local protected = false
+                if uk == "factory" and up and (snap.contractReqByProd[up] or 0) > 0 then
+                    if ((snap.facCapActive[up] or 0) - LogicHelper.getUnitCapacityValue(u, false)) < ((snap.contractReqByProd[up] or 0) * 1.05) then
+                        protected = true
+                    end
+                end
+                if not protected then
+                    local pk = (up == bestProd or up == "pharma" or up == "energy") and 1 or 0
+                    local kk = (uk == "property") and 3 or ((uk == "factory") and 2 or ((uk == "media") and 1 or 0))
+                    if not bestSell or ut < bestSell.tier or (ut == bestSell.tier and pk < bestSell.pk)
+                        or (ut == bestSell.tier and pk == bestSell.pk and kk < bestSell.kk) then
+                        bestSell = { id = u.id or k, tier = ut, kind = uk, pk = pk, kk = kk }
                     end
                 end
             end
-            if not bestMatchTier then
-                local fallbackDef = tiers[minTierAllowed]
-                if fallbackDef and (tonumber(fallbackDef.unlock) or 0) <= worth and (tonumber(fallbackDef.cost) or 0) <= spendable then
-                    bestMatchTier = minTierAllowed
-                else
-                    if isSlotFull and fallbackDef then
-                        Runtime.SavingForTier[cid] = { tier = minTierAllowed, cost = tonumber(fallbackDef.cost) or 0 }
-                    end
-                    LogicHelper.recordSubTelemetry(state, snap)
-                    return false
-                end
-            end
-            targetTier = bestMatchTier
+        end
+
+        local isFull = (snap.totalUnits >= maxUnits)
+        local tKind, tTier, tReg, tProd, isUrgent, reqCap = nil, nil, nil, nil, false, nil
+
+        if Settings.AutoBuildMode == "Custom" then
+            tKind, tTier, tReg, tProd = Settings.SelKind, Settings.SelTier, Settings.SelRegion, Settings.SelProd
         else
-            targetTier = highestTier
-            if highestDef and (tonumber(highestDef.cost) or 0) > spendable then
-                if maxOwnedTier >= highestTier then
-                    Runtime.SavingForTier[cid] = { tier = highestTier, cost = tonumber(highestDef.cost) or 0 }
-                    LogicHelper.recordSubTelemetry(state, snap)
-                    return false
-                end
+            local starvedProd, starvedDef = nil, 0
+            for _, pId in ipairs(LogicHelper.BestProductPriority) do
+                local def = ((snap.storeCapTotal[pId] or 0) + (snap.contractReqByProd[pId] or 0)) - (snap.facCapTotal[pId] or 0)
+                if def > 500 and def > starvedDef then starvedProd, starvedDef = pId, def end
+            end
 
-                local goalTier = math.clamp(
-                    math.max(minTierAllowed, (maxOwnedTier > 0) and (maxOwnedTier + 1) or highestTier),
-                    minTierAllowed,
-                    highestTier
-                )
-                local goalDef = tiers[goalTier]
-                local goalCost = (goalDef and tonumber(goalDef.cost)) or (tonumber(highestDef.cost) or 0)
-                local canGenerateCash = (profitPerTick > 0) or (buildingCount > 0)
-                local ticksToGoal = (profitPerTick > 0) and ((goalCost - spendable) / profitPerTick) or math.huge
-
-                -- Non-blocking saving: hanya tunggu kalau tinggal <= 8 tick atau kas sudah >= 65% harga Tier naik
-                local shouldSaveForGoal = canGenerateCash and maxOwnedTier > 0 and (
-                    isSlotFull
-                    or totalUnits >= (maxUnits - 2)
-                    or spendable >= (goalCost * 0.65)
-                    or ticksToGoal <= 8
-                )
-
-                if shouldSaveForGoal then
-                    Runtime.SavingForTier[cid] = { tier = goalTier, cost = goalCost }
-                    LogicHelper.recordSubTelemetry(state, snap)
-                    return false
-                end
-
-                local picked = nil
-                for t = goalTier, minTierAllowed, -1 do
-                    local def = tiers[t]
-                    if def and (tonumber(def.unlock) or 0) <= worth and (tonumber(def.cost) or 0) <= spendable then
-                        picked = t
-                        break
+            local unpProd, unpSurp = nil, 0
+            if not starvedProd then
+                for _, pId in ipairs(LogicHelper.BestProductPriority) do
+                    if LogicHelper.isProductViableForTier(pId, worth) then
+                        local freeF = (snap.facCapTotal[pId] or 0) - (snap.contractReqByProd[pId] or 0)
+                        local sCap = snap.storeCapTotal[pId] or 0
+                        local gap = math.min(freeF - sCap, LogicHelper.getWorldProductPoolCap(pId) - sCap)
+                        if gap > 500 and gap > unpSurp then unpProd, unpSurp = pId, gap end
                     end
                 end
-                if not picked then
-                    LogicHelper.recordSubTelemetry(state, snap)
-                    return false
+            end
+
+            if starvedProd then
+                tKind, tReg, tProd, isUrgent, reqCap = "factory", "AS", starvedProd, true, starvedDef
+            elseif unpProd then
+                tKind, tReg, tProd, isUrgent, reqCap = "store", LogicHelper.pickBestStoreRegion(snap, unpProd), unpProd, true, unpSurp
+            else
+                local medReg = (Settings.AutoBuildMode == "Smart") and LogicHelper.pickBestMediaRegion(state, snap) or nil
+                if medReg then
+                    tKind, tReg, tProd = "media", medReg, nil
+                else
+                    local propHighT, propHighDef = LogicHelper.getHighestUnlockedTier("property", worth)
+                    local propCost = (propHighDef and tonumber(propHighDef.cost)) or 950000000
+                    if Settings.AutoBuildMode == "Smart" and LogicHelper.areCoreRetailPoolsFull(worth, snap)
+                        and propHighT >= 6 and spendable >= propCost and (snap.totalProps or 0) < math.floor(maxUnits * 0.45) then
+                        tKind, tReg, tProd = "property", "NA", nil
+                    else
+                        tKind, tReg, tProd = "factory", "AS", bestProd
+                    end
                 end
-                targetTier = picked
+            end
+
+            if isFull then
+                if not Settings.AutoReplaceOld or not bestSell then LogicHelper.recordSubTelemetry(state, snap); return false end
+                if bestSell.tier >= LogicHelper.getHighestUnlockedTier(tKind, worth) then LogicHelper.recordSubTelemetry(state, snap); return false end
+                if isUrgent and tKind == "store" then
+                    local nextTD = U.getUnitKindDef("store") and U.getUnitKindDef("store").tiers[bestSell.tier + 1]
+                    if nextTD and (tonumber(nextTD.capacity) or 0) > ((reqCap or 0) * 1.25) then
+                        isUrgent = false
+                        local bpFree = (snap.facCapTotal[bestProd] or 0) - (snap.contractReqByProd[bestProd] or 0)
+                        local bpUsed = snap.storeCapTotal[bestProd] or 0
+                        if (bpFree - bpUsed) > 500 and bpUsed < (LogicHelper.getWorldProductPoolCap(bestProd) * 0.92) and LogicHelper.isProductViableForTier(bestProd, worth) then
+                            tKind, tReg, tProd = "store", LogicHelper.pickBestStoreRegion(snap, bestProd), bestProd
+                        else
+                            tKind, tReg, tProd = "factory", "AS", bestProd
+                        end
+                    end
+                end
+            end
+
+            local highT, highDef = LogicHelper.getHighestUnlockedTier(tKind, worth)
+            local tiers = (U.getUnitKindDef(tKind) and U.getUnitKindDef(tKind).tiers) or {}
+            local minT = (isFull and bestSell) and (bestSell.tier + 1) or 1
+            if minT > highT then LogicHelper.recordSubTelemetry(state, snap); return false end
+
+            if isUrgent and reqCap then
+                local bestMatch = nil
+                for t = highT, minT, -1 do
+                    local d = tiers[t]
+                    if d and (tonumber(d.unlock) or 0) <= worth and (tonumber(d.cost) or 0) <= spendable then
+                        local cap = tonumber(d.capacity) or 0
+                        if (tKind == "store" and cap <= reqCap * 1.25) or (tKind ~= "store" and (cap <= reqCap * 2.5 or t == minT)) then
+                            bestMatch = t; break
+                        end
+                    end
+                end
+                if not bestMatch then
+                    local fd = tiers[minT]
+                    if fd and (tonumber(fd.unlock) or 0) <= worth and (tonumber(fd.cost) or 0) <= spendable then bestMatch = minT
+                    else
+                        if isFull and fd then Runtime.SavingForTier[cid] = { tier = minT, cost = tonumber(fd.cost) or 0 } end
+                        LogicHelper.recordSubTelemetry(state, snap); return false
+                    end
+                end
+                tTier = bestMatch
+            else
+                tTier = highT
+                if highDef and (tonumber(highDef.cost) or 0) > spendable then
+                    if snap.maxOwnedTier >= highT then
+                        Runtime.SavingForTier[cid] = { tier = highT, cost = tonumber(highDef.cost) or 0 }
+                        if state.isSub ~= true then
+                            U.setBotActivity(string.format("Menabung T%d %s (%s / %s)", highT, tKind, U.formatMoney(spendable), U.formatMoney(tonumber(highDef.cost) or 0)))
+                        end
+                        LogicHelper.recordSubTelemetry(state, snap); return false
+                    end
+                    local goalT = math.clamp(math.max(minT, (snap.maxOwnedTier > 0) and (snap.maxOwnedTier + 1) or highT), minT, highT)
+                    local goalCost = (tiers[goalT] and tonumber(tiers[goalT].cost)) or (tonumber(highDef.cost) or 0)
+                    local ticksToGoal = (profit > 0) and ((goalCost - spendable) / profit) or math.huge
+                    if ((profit > 0) or (snap.buildingCount > 0)) and snap.maxOwnedTier > 0
+                        and (isFull or snap.totalUnits >= (maxUnits - 2) or spendable >= (goalCost * 0.65) or ticksToGoal <= 8) then
+                        Runtime.SavingForTier[cid] = { tier = goalT, cost = goalCost }
+                        if state.isSub ~= true then
+                            U.setBotActivity(string.format("Menabung naik T%d %s (%s / %s)", goalT, tKind, U.formatMoney(spendable), U.formatMoney(goalCost)))
+                        end
+                        LogicHelper.recordSubTelemetry(state, snap); return false
+                    end
+                    local picked = nil
+                    for t = goalT, minT, -1 do
+                        local d = tiers[t]
+                        if d and (tonumber(d.unlock) or 0) <= worth and (tonumber(d.cost) or 0) <= spendable then picked = t; break end
+                    end
+                    if not picked then LogicHelper.recordSubTelemetry(state, snap); return false end
+                    tTier = picked
+                end
             end
         end
-    end
 
-    local kindDef = getUnitKindDef(targetKind)
-    local tierDef = kindDef and kindDef.tiers and kindDef.tiers[targetTier]
-    if not tierDef then return false end
-    local unitCost = tonumber(tierDef.cost) or 0
-    if (tonumber(tierDef.unlock) or 0) > worth then return false end
-    if unitCost > spendable then
-        if isSlotFull and Settings.AutoReplaceOld and bestSellCandidate and bestSellCandidate.tier < targetTier then
-            Runtime.SavingForTier[cid] = { tier = targetTier, cost = unitCost }
+        local tDef = U.getUnitKindDef(tKind) and U.getUnitKindDef(tKind).tiers[tTier]
+        if not tDef then return false end
+        local unitCost = tonumber(tDef.cost) or 0
+        if (tonumber(tDef.unlock) or 0) > worth or unitCost > spendable then
+            if isFull and Settings.AutoReplaceOld and bestSell and bestSell.tier < tTier then
+                Runtime.SavingForTier[cid] = { tier = tTier, cost = unitCost }
+            end
+            return false
         end
-        return false
-    end
 
-    if isSlotFull then
-        if Settings.AutoReplaceOld and bestSellCandidate and bestSellCandidate.tier < targetTier then
-            if not onCooldown("AutoReplaceSell_" .. cid, 0.4) then
+        if isFull then
+            if Settings.AutoReplaceOld and bestSell and bestSell.tier < tTier and not U.onCooldown("AutoReplaceSell_" .. cid, 0.4) then
                 local prevTime = Runtime.LastStateTime
-                local sold = safeInvoke("SellUnit", bestSellCandidate.id)
-                if sold == true then
-                    pushLog(string.format("[%s] Replaced T%d %s -> T%d", tostring(state.name or cid), bestSellCandidate.tier, tostring(bestSellCandidate.kind), targetTier))
-                    waitForStateUpdate(prevTime, 0.55, cid)
+                U.setBotActivity(string.format("[%s] Replace T%d %s -> T%d...", compLabel, bestSell.tier, tostring(bestSell.kind), tTier))
+                if U.safeInvoke("SellUnit", bestSell.id) == true then
+                    U.pushLog(string.format("[%s] Replaced T%d %s -> T%d", tostring(state.name or cid), bestSell.tier, tostring(bestSell.kind), tTier))
+                    U.waitForStateUpdate(prevTime, 0.55, cid)
                     return true
                 end
             end
+            LogicHelper.recordSubTelemetry(state, snap); return false
         end
-        LogicHelper.recordSubTelemetry(state, snap)
-        return false
-    end
 
-    local prevTime = Runtime.LastStateTime
-    local ok, msg = Auto.openUnit(targetKind, targetTier, targetRegion, targetProd)
-    if ok then
-        trackSpend(state, unitCost, false)
-        local detail = targetProd and (" " .. tostring(targetProd)) or ""
-        local prefix = (state.isSub == true) and ("[" .. tostring(state.name or "Sub") .. "] ") or ""
-        pushLog(string.format("%sAutoBuilt %s T%d (%s%s)", prefix, targetKind, targetTier, targetRegion, detail))
-        local updated = waitForStateUpdate(prevTime, 0.55, cid)
-        LogicHelper.recordSubTelemetry(updated or state)
-        return true
-    else
-        setCooldown("AutoBuild_" .. cid, 6)
-        if msg then
-            pushLog("AutoBuild wait: " .. tostring(msg))
-        end
-        LogicHelper.recordSubTelemetry(state, snap)
-        return false
-    end
-end
-
-function Auto.autoBuild(state)
-    if type(state) ~= "table" or LogicHelper.isCompanyListed(state) then return end
-    -- Fix #4: Seragamkan dengan Upgrade/Research/Stock/FundSubs -> tahan belanja Main saat kumpul dana Megaproject (>= $1.2T)
-    if state.isSub ~= true and Runtime.MainNeedsEmpireCash and Settings.AutoMegaproject then return end
-
-    local cid = getCid(state)
-    local cd = (Settings.ReservePct <= 0.001) and 0.8 or 2.0
-    if onCooldown("AutoBuild_" .. cid, cd) then return end
-
-    local maxBurst = (Settings.ReservePct <= 0.001) and 10 or 3
-    local curState = state
-    for _ = 1, maxBurst do
-        if not Runtime.Alive or not Settings.AutoBuild then break end
-        if type(curState) ~= "table" or getCid(curState) ~= cid then break end
-        local beforeTime = Runtime.LastStateTime
-        local built = runSingleAutoBuildPass(curState)
-        if not built then break end
-        -- Fix #3: Stop burst bila server belum mengirim state terbaru (anti double-build saat ping >300ms)
-        if Runtime.LastStateTime <= beforeTime then break end
-        local latest = Runtime.LatestState
-        if type(latest) == "table" and getCid(latest) == cid then
-            curState = latest
+        local prevTime = Runtime.LastStateTime
+        local prodTag = tProd and (" " .. tostring(tProd)) or ""
+        U.setBotActivity(string.format("[%s] Bangun %s T%d%s (%s) [Burst %d/%d]", compLabel, tKind, tTier, prodTag, tReg, bIdx or 1, bMax or 1))
+        local ok, msg = Auto.openUnit(tKind, tTier, tReg, tProd)
+        if ok then
+            U.trackSpend(state, unitCost, false)
+            U.pushLog(string.format("%sAutoBuilt %s T%d (%s%s)", (state.isSub == true) and ("[" .. tostring(state.name or "Sub") .. "] ") or "", tKind, tTier, tReg, prodTag))
+            LogicHelper.recordSubTelemetry(U.waitForStateUpdate(prevTime, 0.55, cid) or state)
+            return true
         else
-            break
+            U.setCooldown("AutoBuild_" .. cid, 6)
+            if msg then U.pushLog("AutoBuild wait: " .. tostring(msg)) end
+            LogicHelper.recordSubTelemetry(state, snap)
+            return false
+        end
+    end
+
+    function Auto.autoBuild(state)
+        if type(state) ~= "table" or LogicHelper.isCompanyListed(state) then return end
+        if state.isSub ~= true and Runtime.MainNeedsEmpireCash and Settings.AutoMegaproject then return end
+        local cid = U.getCid(state)
+        if U.onCooldown("AutoBuild_" .. cid, (Settings.ReservePct <= 0.001) and 0.8 or 2.0) then return end
+
+        local maxBurst = (Settings.ReservePct <= 0.001) and 10 or 3
+        local curState = state
+        for i = 1, maxBurst do
+            if not Runtime.Alive or Runtime.BotPaused or not Settings.AutoBuild then break end
+            if type(curState) ~= "table" or U.getCid(curState) ~= cid then break end
+            local beforeTime = Runtime.LastStateTime
+            if not runBuildPass(curState, i, maxBurst) then break end
+            if Runtime.LastStateTime <= beforeTime then break end
+            local latest = Runtime.LatestState
+            if type(latest) == "table" and U.getCid(latest) == cid then curState = latest else break end
         end
     end
 end
 
--- ==========================================
--- SYNCHRONIZED ANTI-PENALTY CONTRACTS (LEVERAGE-COMPATIBLE)
--- ==========================================
+-- Anti-Penalty Contracts + Short-Duration +10% Completion Bonus Priority
 do
-    local function invokeCancelContract(contractId)
+    local function cancelContract(id)
         local ok, msg = false, nil
         if Runtime.CancelContractSig == 0 or Runtime.CancelContractSig == 1 then
-            ok, msg = safeInvoke("CancelContract", contractId)
+            ok, msg = U.safeInvoke("CancelContract", id)
             if ok == true then Runtime.CancelContractSig = 1 return true, msg end
         end
         if Runtime.CancelContractSig == 0 or Runtime.CancelContractSig == 2 then
-            ok, msg = safeInvoke("CancelContract", { id = contractId })
+            ok, msg = U.safeInvoke("CancelContract", { id = id })
             if ok == true then Runtime.CancelContractSig = 2 return true, msg end
         end
         return false, msg
     end
 
     function Auto.hasFactory(state)
-        if type(state.units) ~= "table" then return false end
-        for _, u in pairs(state.units) do
-            if type(u) == "table" and u.kind == "factory" and not LogicHelper.isUnitBuilding(u) then
-                return true
-            end
+        for _, u in pairs(type(state.units) == "table" and state.units or {}) do
+            if type(u) == "table" and u.kind == "factory" and not LogicHelper.isUnitBuilding(u) then return true end
         end
         return false
     end
@@ -2548,72 +1891,45 @@ do
         if type(contracts) ~= "table" then return end
         local active = type(contracts.active) == "table" and contracts.active or {}
         local offers = type(contracts.offers) == "table" and contracts.offers or {}
-        local activeCount = countEntries(active)
-        local offerCount = countEntries(offers)
+        local actCnt, offCnt = U.countEntries(active), U.countEntries(offers)
         local maxC = tonumber(state.maxContracts) or 3
-        if activeCount == 0 and offerCount == 0 then return end
+        if actCnt == 0 and offCnt == 0 then return end
 
-        local cid = getCid(state)
-        local isSub = (state.isSub == true)
+        local cid, isSub = U.getCid(state), (state.isSub == true)
         local tag = isSub and ("[" .. tostring(state.name or "Sub") .. "] ") or ""
-        if onCooldown("AcceptContract_" .. cid, 3.0) then return end
+        if U.onCooldown("AcceptContract_" .. cid, 3.0) then return end
 
         local prodsCfg = GameConfig.Products or FallbackConfig.Products
         local snap = LogicHelper.buildCompanySnapshot(state)
+        local cancelFeeRate, penRate, bonusRate = GameConfig.CONTRACT_CANCEL_FEE or 0.15, GameConfig.CONTRACT_PENALTY or 0.50, GameConfig.CONTRACT_BONUS or 0.10
+        local cCdKey = "CancelBadContract_" .. cid
 
-        local cancelFeeRate = GameConfig.CONTRACT_CANCEL_FEE or 0.15
-        local penaltyRate = GameConfig.CONTRACT_PENALTY or 0.50
-        local cancelCdKey = "CancelBadContract_" .. cid
-
-        if activeCount > 0 and isCooldownReady(cancelCdKey) then
+        if actCnt > 0 and U.isCooldownReady(cCdKey) then
             for p, list in pairs(snap.activeListByProd) do
                 if p ~= "_any" then
-                    local facCap = snap.facCapActive[p] or 0
-                    local matCost = LogicHelper.getProductMatCost(snap, p)
-                    local totalReq = snap.contractReqByProd[p] or 0
-                    local anyShortfall = false
-                    for _, item in ipairs(list) do
-                        if item.hasShortfall then
-                            anyShortfall = true
-                            break
-                        end
-                    end
-
-                    local tightWithPenalty = (snap.pnlPenalty > 0) and (totalReq > (facCap * 0.85) or facCap <= 0)
-                    local overCommitted = (facCap <= 0) or anyShortfall or tightWithPenalty or (totalReq > (facCap * 0.98))
-
-                    if overCommitted then
+                    local facCap, matCost, totalReq = snap.facCapActive[p] or 0, LogicHelper.getProductMatCost(snap, p), snap.contractReqByProd[p] or 0
+                    local anyShort = false
+                    for _, it in ipairs(list) do if it.hasShortfall then anyShort = true; break end end
+                    if (facCap <= 0) or anyShort or (snap.pnlPenalty > 0 and totalReq > facCap * 0.85) or totalReq > facCap * 0.98 then
                         table.sort(list, function(a, b)
                             if a.hasShortfall ~= b.hasShortfall then return a.hasShortfall end
                             if a.priceMult ~= b.priceMult then return a.priceMult < b.priceMult end
                             return a.reqVal > b.reqVal
                         end)
-                        local worst = list[1]
-                        if worst and worst.ticks >= 1 then
-                            local shortfallRatio = (facCap <= 0) and 1.0 or math.clamp((totalReq - facCap) / math.max(1, worst.reqVal), 0.25, 1.0)
-                            local estPenTotal = penaltyRate * shortfallRatio * worst.reqVal * worst.ticks
-                            local cancelFee = cancelFeeRate * worst.priceMult * worst.reqVal * worst.ticks
-                            if worst.hasShortfall or (facCap <= 0) or (estPenTotal > cancelFee) or (worst.ticks >= 3) then
-                                setCooldown(cancelCdKey, 6)
-                                local ok = invokeCancelContract(worst.id)
-                                if ok then
-                                    pushLog(string.format("%sCanceled penalty contract %s (anti-penalty)", tag, tostring(p)))
-                                    return
-                                end
+                        local w = list[1]
+                        if w and w.ticks >= 1 then
+                            local sr = (facCap <= 0) and 1.0 or math.clamp((totalReq - facCap) / math.max(1, w.reqVal), 0.25, 1.0)
+                            if w.hasShortfall or (facCap <= 0) or (penRate * sr * w.reqVal * w.ticks) > (cancelFeeRate * w.priceMult * w.reqVal * w.ticks) or w.ticks >= 3 then
+                                U.setCooldown(cCdKey, 6)
+                                if cancelContract(w.id) then U.pushLog(string.format("%sCanceled penalty contract %s", tag, tostring(p))); return end
                             end
                         end
                     else
-                        for _, item in ipairs(list) do
-                            local lossPerTick = matCost - item.priceMult
-                            local remainingLoss = lossPerTick * item.ticks
-                            local cancelFee = item.priceMult * item.ticks * cancelFeeRate
-                            if lossPerTick > 0.02 and remainingLoss > cancelFee and item.ticks >= 4 then
-                                setCooldown(cancelCdKey, 6)
-                                local ok = invokeCancelContract(item.id)
-                                if ok then
-                                    pushLog(string.format("%sCanceled losing contract %s (loss > fee)", tag, tostring(p)))
-                                    return
-                                end
+                        for _, it in ipairs(list) do
+                            local loss = matCost - it.priceMult
+                            if loss > 0.02 and (loss * it.ticks) > (it.priceMult * it.ticks * cancelFeeRate) and it.ticks >= 4 then
+                                U.setCooldown(cCdKey, 6)
+                                if cancelContract(it.id) then U.pushLog(string.format("%sCanceled losing contract %s", tag, tostring(p))); return end
                             end
                         end
                     end
@@ -2621,234 +1937,185 @@ do
             end
         end
 
-        if isSub and Settings.SubContractMode == "CancelOnly" then
-            return
-        end
-
-        if not Auto.hasFactory(state) or activeCount >= maxC or offerCount == 0 then return end
-
+        if (isSub and Settings.SubContractMode == "CancelOnly") or not Auto.hasFactory(state) or actCnt >= maxC or offCnt == 0 then return end
         if isSub and Settings.SubContractMode == "SafeSurplus" then
-            local netProfit = (type(state.pnl) == "table" and tonumber(state.pnl.net)) or 0
-            local unsafeDebt = (snap.debt > 0) and (not Settings.AutoTakeLoan or netProfit <= 0)
-            if snap.pnlPenalty > 0 or unsafeDebt or (tonumber(state.cash) or 0) <= 0 then
-                return
-            end
+            local net = (type(state.pnl) == "table" and tonumber(state.pnl.net)) or 0
+            if snap.pnlPenalty > 0 or ((snap.debt > 0) and (not Settings.AutoTakeLoan or net <= 0)) or (tonumber(state.cash) or 0) <= 0 then return end
         end
 
-        local surplusByProd = {}
-        for p, facCap in pairs(snap.facCapActive) do
-            local storeNeed = snap.storeCapTotal[p] or 0
-            local contractNeed = snap.contractReqByProd[p] or 0
-            if isSub and Settings.SubContractMode == "SafeSurplus" and Settings.AutoBuild and storeNeed <= 0 then
-                surplusByProd[p] = 0
-            else
-                surplusByProd[p] = facCap - storeNeed - contractNeed
-            end
+        local surplus = {}
+        for p, fCap in pairs(snap.facCapActive) do
+            local stNeed = snap.storeCapTotal[p] or 0
+            surplus[p] = (isSub and Settings.SubContractMode == "SafeSurplus" and Settings.AutoBuild and stNeed <= 0)
+                and 0 or (fCap - stNeed - (snap.contractReqByProd[p] or 0))
         end
 
         local spotFloor = (GameConfig.SPOT_PRICE or 0.5) + 0.08
-        local safetyFactor = (isSub and Settings.SubContractMode == "SafeSurplus") and 0.72 or 0.82
-        local minMargin = isSub and 0.16 or 0.12
-        local validOffers = {}
-
+        local sf = (isSub and Settings.SubContractMode == "SafeSurplus") and 0.72 or 0.82
+        local minM, valid = isSub and 0.16 or 0.12, {}
         for k, off in pairs(offers) do
             if type(off) == "table" then
                 local p = off.product or off.prod or off.item
-                local facCap = p and snap.facCapActive[p] or 0
-                local surplus = p and surplusByProd[p] or 0
-
-                if p and facCap > 0 and surplus > 0 then
-                    local reqVal, priceMult, _, _, isAmbig = LogicHelper.getContractMetrics(off, prodsCfg[p], facCap)
-                    if not isAmbig and reqVal > 0 then
-                        local matCost = LogicHelper.getProductMatCost(snap, p)
-                        local netMargin = priceMult - matCost
-                        local fitsSurplus = reqVal <= (surplus * safetyFactor)
-                        local isProfitable = priceMult >= spotFloor and netMargin >= minMargin
-
-                        if fitsSurplus and isProfitable then
-                            table.insert(validOffers, {
-                                key = off.id or k,
-                                product = p,
-                                reqVal = reqVal,
-                                priceMult = priceMult,
-                                margin = netMargin,
-                                score = netMargin * reqVal,
-                            })
+                local fCap, surp = p and snap.facCapActive[p] or 0, p and surplus[p] or 0
+                if p and fCap > 0 and surp > 0 then
+                    local reqVal, pm, ticks, _, amb = LogicHelper.getContractMetrics(off, prodsCfg[p], fCap)
+                    if not amb and reqVal > 0 then
+                        local netM = pm - LogicHelper.getProductMatCost(snap, p)
+                        if reqVal <= (surp * sf) and pm >= spotFloor and netM >= minM then
+                            local effM = netM + ((bonusRate * pm) / math.max(5, ticks))
+                            table.insert(valid, { key = off.id or k, product = p, reqVal = reqVal, priceMult = pm, margin = netM, score = effM * reqVal })
                         end
                     end
                 end
             end
         end
+        table.sort(valid, function(a, b) return a.score > b.score end)
 
-        if #validOffers == 0 then return end
-        table.sort(validOffers, function(a, b) return a.score > b.score end)
-
-        local slotsLeft = maxC - activeCount
-        local accepted = 0
-        for _, offer in ipairs(validOffers) do
-            if accepted >= slotsLeft then break end
-            local curSurplus = surplusByProd[offer.product] or 0
-            if offer.reqVal <= (curSurplus * safetyFactor) then
-                local ok = safeInvoke("AcceptContract", offer.key)
-                if ok == true then
-                    surplusByProd[offer.product] = curSurplus - offer.reqVal
-                    accepted = accepted + 1
-                    pushLog(string.format("%sSync Contract: %s (%.0f%% pay | +%.0f%% margin)", tag, tostring(offer.product), offer.priceMult * 100, offer.margin * 100))
+        local left, acc = maxC - actCnt, 0
+        for _, o in ipairs(valid) do
+            if acc >= left then break end
+            if o.reqVal <= ((surplus[o.product] or 0) * sf) then
+                if U.safeInvoke("AcceptContract", o.key) == true then
+                    surplus[o.product] = (surplus[o.product] or 0) - o.reqVal
+                    acc = acc + 1
+                    U.pushLog(string.format("%sSync Contract: %s (%.0f%% | +%.0f%%)", tag, tostring(o.product), o.priceMult * 100, o.margin * 100))
                 else
-                    setCooldown("AcceptContract_" .. cid, 10)
-                    break
+                    U.setCooldown("AcceptContract_" .. cid, 10); break
                 end
-                task.wait(0.12)
+                task.wait(0.10)
             end
         end
     end
 end
 
--- ==========================================
--- SMART UPGRADE (NON-BLOCKING SAVING + FACTORY-FIRST + 30x PER VISIT)
--- ==========================================
+-- FIXED TIER-TRANSITION + 80-SLOT T6 LVL 1 FIRST + WAVE UPGRADE (LVL 2 -> 3 -> 4 -> 5)
 function Auto.upgradeUnits(state)
     if type(state.units) ~= "table" or LogicHelper.isCompanyListed(state) then return end
     if state.isSub ~= true and Runtime.MainNeedsEmpireCash and Settings.AutoMegaproject then return end
-
-    local cid = getCid(state)
-    local spendable = getSpendableCash(state, false)
-    if spendable <= 0 then return end
-    if onCooldown("UpgradeUnits_" .. cid, 2.0) then return end
+    local cid, spendable = U.getCid(state), U.getSpendableCash(state, false)
+    if spendable <= 0 or U.onCooldown("UpgradeUnits_" .. cid, 2.0) then return end
 
     local snap = LogicHelper.buildCompanySnapshot(state)
-    local skipObsolete = Settings.AutoBuild and Settings.AutoReplaceOld and (snap.maxOwnedTier >= 2) and (snap.totalUnits >= (snap.maxUnits - 5))
+    local highFacT = snap.highestFacTier or LogicHelper.getHighestUnlockedTier("factory", LogicHelper.getUnlockWorth(state))
     local maxLvl = GameConfig.MAX_LEVEL or 5
-    local needUpgrade = {}
 
+    -- Fix Bug Transisi Tier: bandingkan ke highestUnlockedTier, bukan cuma maxOwnedTier!
+    local isReplacingOld = Settings.AutoBuild and Settings.AutoReplaceOld and (snap.minOwnedTier < highFacT)
+    local isFillingSlots = Settings.AutoBuild and (Settings.AutoBuildMode ~= "Custom") and (snap.totalUnits < snap.maxUnits)
+    local isSavingHigher = Settings.AutoBuild and (Runtime.SavingForTier[cid] ~= nil)
+    local expanding = isFillingSlots or isReplacingOld
+
+    -- Selama fase ekspansi/transisi Tier: hanya upgrade pabrik yang benar-benar defisit suplai (starved) di Tier tertinggi
+    -- Setelah 80/80 penuh di Tier tertinggi: Wave Upgrade mulus Lvl 1->2->3->4->5
+    local waveCap = expanding and 1 or math.min(maxLvl, (snap.minWaveLevel or 1) + 1)
+    local minTierForUpg = (Settings.AutoBuild and Settings.AutoReplaceOld) and highFacT or 1
+
+    local list, anyOverCap = {}, false
     for k, u in pairs(state.units) do
         if type(u) == "table" and not LogicHelper.isUnitBuilding(u) then
-            local uTier = tonumber(u.tier) or 1
-            local lvl = tonumber(u.level) or 1
+            local ut, lvl = tonumber(u.tier) or 1, tonumber(u.level) or 1
+            local starved = (u.kind == "factory" and u.product)
+                and (((snap.storeCapTotal[u.product] or 0) + (snap.contractReqByProd[u.product] or 0)) > (snap.facCapActive[u.product] or 0))
+            local tierEligible = (ut >= minTierForUpg) or (starved and not isSavingHigher and ut >= snap.maxOwnedTier)
+            local cap = (starved and tierEligible) and maxLvl or waveCap
+            if lvl < maxLvl and lvl >= cap then anyOverCap = true end
 
-            if lvl < maxLvl and (not skipObsolete or uTier >= snap.maxOwnedTier) then
-                local estCost = tonumber(u.upgradeCost) or 0
-                if estCost == 0 then
-                    local kindDef = getUnitKindDef(u.kind)
-                    local tierDef = kindDef and kindDef.tiers and kindDef.tiers[uTier]
-                    if tierDef and tierDef.cost then
-                        estCost = tierDef.cost * (GameConfig.UPGRADE_COST or 0.5) * lvl
-                    end
+            if tierEligible and lvl < cap and (not isSavingHigher or starved) then
+                local cost = tonumber(u.upgradeCost) or 0
+                if cost == 0 then
+                    local td = U.getUnitKindDef(u.kind) and U.getUnitKindDef(u.kind).tiers[ut]
+                    if td and td.cost then cost = td.cost * (GameConfig.UPGRADE_COST or 0.5) * lvl end
                 end
-                if estCost > 0 and estCost <= spendable then
-                    local priority = 0
-                    if u.kind == "factory" then
-                        priority = 1
-                        if u.product then
-                            local fCap = snap.facCapActive[u.product] or 0
-                            local demandCap = (snap.storeCapTotal[u.product] or 0) + (snap.contractReqByProd[u.product] or 0)
-                            if demandCap > fCap then
-                                priority = 3
-                            elseif snap.contractedProducts[u.product] then
-                                priority = 2
-                            end
-                        end
-                    end
-                    table.insert(needUpgrade, { id = u.id or k, cost = estCost, lvl = lvl, tier = uTier, prio = priority })
+                if cost > 0 and cost <= spendable then
+                    table.insert(list, { id = u.id or k, cost = cost, lvl = lvl, tier = ut, prio = starved and 3 or (u.kind == "factory" and 1 or 0) })
                 end
             end
         end
     end
+    if #list == 0 then return end
 
-    if #needUpgrade == 0 then return end
-
-    local netProfit = (type(state.pnl) == "table" and tonumber(state.pnl.net)) or 0
-    local noMainFloor = (state.isSub == true) or ((tonumber(Runtime.DirectorCashFloor.main) or 0) <= 0)
-    if Settings.ReservePct <= 0.01 and netProfit >= 0 and noMainFloor and (not skipObsolete or snap.minOwnedTier >= snap.maxOwnedTier) then
-        local ok = safeInvoke("UpgradeAll")
-        if ok == true then
-            local sumCost = 0
-            for _, item in ipairs(needUpgrade) do sumCost = sumCost + item.cost end
-            trackSpend(state, math.min(sumCost, spendable), false)
-            local prefix = (state.isSub == true) and ("[" .. tostring(state.name or "Sub") .. "] ") or ""
-            pushLog(prefix .. "Upgraded All affordable units!")
+    local compLabel = (state.isSub == true) and tostring(state.name or "Sub") or "Main"
+    local net = (type(state.pnl) == "table" and tonumber(state.pnl.net)) or 0
+    local noFloor = (state.isSub == true) or ((tonumber(Runtime.DirectorCashFloor.main) or 0) <= 0)
+    if not expanding and not isSavingHigher and not anyOverCap and Settings.ReservePct <= 0.01 and net >= 0 and noFloor and snap.minOwnedTier >= minTierForUpg then
+        U.setBotActivity(string.format("[%s] Wave Upgrade All -> Lvl %d...", compLabel, waveCap))
+        if U.safeInvoke("UpgradeAll") == true then
+            local sCost = 0; for _, it in ipairs(list) do sCost = sCost + it.cost end
+            U.trackSpend(state, math.min(sCost, spendable), false)
+            U.pushLog(string.format("%sWave Upgraded All -> Lvl %d!", (state.isSub == true) and ("[" .. compLabel .. "] ") or "", waveCap))
             return
         end
     end
 
-    table.sort(needUpgrade, function(a, b)
+    table.sort(list, function(a, b)
         if a.prio ~= b.prio then return a.prio > b.prio end
+        if a.lvl ~= b.lvl then return a.lvl < b.lvl end
         if a.tier ~= b.tier then return a.tier > b.tier end
         return a.cost < b.cost
     end)
 
-    local upgraded = 0
-    for i = 1, math.min(30, #needUpgrade) do
-        local target = needUpgrade[i]
-        if target.cost <= spendable then
-            local ok = safeInvoke("UpgradeUnit", target.id)
-            if ok == true then
-                spendable = spendable - target.cost
-                trackSpend(state, target.cost, false)
-                upgraded = upgraded + 1
-            else
-                break
-            end
+    U.setBotActivity(string.format("[%s] Upgrade unit (Wave Lvl <= %d)...", compLabel, waveCap))
+    local upg = 0
+    for i = 1, math.min(30, #list) do
+        local t = list[i]
+        if t.cost <= spendable then
+            if U.safeInvoke("UpgradeUnit", t.id) == true then
+                spendable = spendable - t.cost
+                U.trackSpend(state, t.cost, false)
+                upg = upg + 1
+            else break end
             task.wait(0.03)
         end
     end
-    if upgraded > 0 then
-        local prefix = (state.isSub == true) and ("[" .. tostring(state.name or "Sub") .. "] ") or ""
-        pushLog(prefix .. "Upgraded " .. tostring(upgraded) .. " unit(s)")
+    if upg > 0 then
+        U.pushLog(string.format("%sUpgraded %d unit(s) (Lvl <= %d)", (state.isSub == true) and ("[" .. compLabel .. "] ") or "", upg, waveCap))
     end
 end
 
+-- ROI-Weighted R&D (Lean / Innovation / Finance 2.5x -> Construction / Automation 1.6x)
 function Auto.buyResearch(state)
     if type(state.research) ~= "table" then return end
     if state.isSub ~= true and Runtime.MainNeedsEmpireCash and Settings.AutoMegaproject then return end
-    local spendable = getSpendableCash(state, true)
-    if spendable <= 0 then return end
-    if onCooldown("BuyResearch", 4) then return end
+    local spendable = U.getSpendableCash(state, true)
+    if spendable <= 0 or U.onCooldown("BuyResearch", 4) then return end
 
-    local candidates = {}
+    local cands = {}
     for k, info in pairs(state.research) do
         if type(info) == "table" and type(info.cost) == "number" and info.cost > 0 and not info.maxed then
-            local lvl = tonumber(info.level) or 0
-            if lvl < (GameConfig.RESEARCH_MAX or 10) and info.cost <= spendable then
-                table.insert(candidates, { id = info.id or k, cost = info.cost })
+            if (tonumber(info.level) or 0) < (GameConfig.RESEARCH_MAX or 10) and info.cost <= spendable then
+                local id = info.id or k
+                local low = string.lower(tostring(id))
+                local w = (low:find("lean") or low:find("innov") or low:find("financ")) and 2.5
+                    or ((low:find("const") or low:find("autom")) and 1.6 or 1.0)
+                table.insert(cands, { id = id, cost = info.cost, score = info.cost / w })
             end
         end
     end
+    if #cands == 0 then return end
+    table.sort(cands, function(a, b) return (a.score ~= b.score) and (a.score < b.score) or (a.cost < b.cost) end)
 
-    if #candidates == 0 then return end
-    table.sort(candidates, function(a, b) return a.cost < b.cost end)
-
-    local pick = candidates[1]
-    local ok = safeInvoke("BuyResearch", pick.id)
-    if ok == true then
-        trackSpend(state, pick.cost, true)
-        pushLog("R&D Upgraded: " .. tostring(pick.id))
+    local pick = cands[1]
+    if U.safeInvoke("BuyResearch", pick.id) == true then
+        U.trackSpend(state, pick.cost, true)
+        U.setBotActivity("R&D ROI Upgrade: " .. tostring(pick.id))
+        U.pushLog("R&D Upgraded (ROI): " .. tostring(pick.id))
     else
-        setCooldown("BuyResearch", 12)
+        U.setCooldown("BuyResearch", 12)
     end
 end
 
--- ==========================================
--- EXACT PageEmpire ENGINE ($1.2T GROUP WORTH GATE + 24/24 MEGAPROJECTS + SELL EMPIRE)
--- ==========================================
+-- Exact PageEmpire Engine ($1.2T Gate + 24/24 Megaprojects + Auto Sell Empire)
 do
     local function getMegaprojectProgress(eg)
-        local totalLv, maxLv = 0, 0
-        local unmaxed = {}
+        local totalLv, maxLv, unmaxed = 0, 0, {}
         if type(eg) == "table" and type(eg.projects) == "table" then
             for _, proj in ipairs(eg.projects) do
                 if type(proj) == "table" and type(proj.id) == "string" then
                     local lvl = math.clamp(math.floor(tonumber(proj.level) or 0), 0, 3)
-                    totalLv = totalLv + lvl
-                    maxLv = maxLv + 3
+                    totalLv, maxLv = totalLv + lvl, maxLv + 3
                     local cost = tonumber(proj.cost)
-                    if cost ~= nil and cost > 0 and lvl < 3 then
-                        table.insert(unmaxed, {
-                            id = proj.id,
-                            name = tostring(proj.name or proj.id),
-                            level = lvl,
-                            cost = cost,
-                        })
+                    if cost and cost > 0 and lvl < 3 then
+                        table.insert(unmaxed, { id = proj.id, name = tostring(proj.name or proj.id), level = lvl, cost = cost })
                     end
                 end
             end
@@ -2858,84 +2125,65 @@ do
 
     function Auto.buildMegaprojects(state)
         if type(state) ~= "table" or state.isSub == true then return end
-
         local grpWorth = math.max(tonumber(state.groupWorth) or 0, tonumber(state.netWorth) or 0)
-        if grpWorth < EMPIRE_START_WORTH then
-            Runtime.MainNeedsEmpireCash = false
-            return
-        end
+        if grpWorth < EMPIRE_START_WORTH then Runtime.MainNeedsEmpireCash = false; return end
 
         local eg = state.endgame
         if type(eg) ~= "table" or eg.unlocked ~= true or type(eg.projects) ~= "table" then
-            Runtime.MainNeedsEmpireCash = false
-            return
+            Runtime.MainNeedsEmpireCash = false; return
         end
 
         local _, _, unmaxed = getMegaprojectProgress(eg)
-        if #unmaxed == 0 then
-            Runtime.MainNeedsEmpireCash = false
-            return
-        end
+        if #unmaxed == 0 then Runtime.MainNeedsEmpireCash = false; return end
 
         if type(eg.building) == "table" then
             Runtime.MainNeedsEmpireCash = false
+            local bName = tostring(eg.building.name or eg.building.id or "Megaproject")
+            local bLeft = tonumber(eg.building.ticksLeft) or tonumber(eg.building.remaining) or 0
+            U.setBotActivity(string.format("Membangun Megaproject: %s (sisa %d tick)", bName, bLeft))
             return
         end
 
-        table.sort(unmaxed, function(a, b)
-            if a.cost ~= b.cost then return a.cost < b.cost end
-            return a.level < b.level
-        end)
-
+        table.sort(unmaxed, function(a, b) return (a.cost ~= b.cost) and (a.cost < b.cost) or (a.level < b.level) end)
         local nextProj = unmaxed[1]
-        local spendable = getSpendableCash(state, true)
+        local spendable = U.getSpendableCash(state, true)
 
         if nextProj.cost > spendable then
             local isEndgameFocus = (not Settings.AutoSellEmpire) or (Settings.AutoSellEmpireMode == "Max24")
-            Runtime.MainNeedsEmpireCash = isEndgameFocus
-                and ((Runtime.MainIsMaxed == true) or (spendable >= (nextProj.cost * 0.70)))
+            Runtime.MainNeedsEmpireCash = isEndgameFocus and ((Runtime.MainIsMaxed == true) or (spendable >= nextProj.cost * 0.70))
+            U.setBotActivity(string.format("Kumpul Kas Megaproject %s (%s / %s)", nextProj.name, U.formatMoney(spendable), U.formatMoney(nextProj.cost)))
             return
         end
 
         Runtime.MainNeedsEmpireCash = false
-        if onCooldown("Megaproject", 6) then return end
+        if U.onCooldown("Megaproject", 6) then return end
 
-        local ok, errMsg, newLv, _, buildTicks = safeInvoke("BuildMegaproject", nextProj.id)
+        local ok, errMsg, newLv, _, buildTicks = U.safeInvoke("BuildMegaproject", nextProj.id)
         if ok == true then
-            trackSpend(state, nextProj.cost, true)
+            U.trackSpend(state, nextProj.cost, true)
             local lvShow = tonumber(newLv) or (nextProj.level + 1)
-            local durTxt = (tonumber(buildTicks) and tonumber(buildTicks) > 0)
-                and (" · " .. formatDurationFromTicks(tonumber(buildTicks)))
-                or ""
-            pushLog(string.format("Megaproject %s Lv %d (%s%s)", nextProj.name, lvShow, formatMoney(nextProj.cost), durTxt))
+            local durTxt = (tonumber(buildTicks) and tonumber(buildTicks) > 0) and (" · " .. U.formatDurationFromTicks(tonumber(buildTicks))) or ""
+            U.setBotActivity(string.format("Megaproject %s Lv %d dibangun (%s)", nextProj.name, lvShow, U.formatMoney(nextProj.cost)))
+            U.pushLog(string.format("Megaproject %s Lv %d (%s%s)", nextProj.name, lvShow, U.formatMoney(nextProj.cost), durTxt))
         else
-            setCooldown("Megaproject", 18)
-            if errMsg then
-                pushLog("Megaproject wait: " .. tostring(errMsg))
-            end
+            U.setCooldown("Megaproject", 18)
+            if errMsg then U.pushLog("Megaproject wait: " .. tostring(errMsg)) end
         end
     end
 
     function Auto.checkAndSellEmpire(state)
-        if not Settings.AutoSellEmpire then return false end
-        if type(state) ~= "table" or state.isSub == true then return false end
+        if not Settings.AutoSellEmpire or type(state) ~= "table" or state.isSub == true then return false end
         local eg = state.endgame
-        if type(eg) ~= "table" or type(eg.legacy) ~= "table" then return false end
-
-        local leg = eg.legacy
-        if leg.maxed == true or leg.canSell ~= true then return false end
+        local leg = (type(eg) == "table" and type(eg.legacy) == "table") and eg.legacy or nil
+        if not leg or leg.maxed == true or leg.canSell ~= true then return false end
 
         local earn = math.floor(tonumber(leg.earn) or 0)
         if earn < 1 then return false end
 
-        local mode = tostring(Settings.AutoSellEmpireMode or "Fast1")
-        local ready = false
-        if mode == "Fast1" then
-            ready = (earn >= 1)
-        elseif mode == "Fast2" then
-            ready = (earn >= 2)
-        elseif mode == "Fast3" then
-            ready = (earn >= 3)
+        local mode, ready = tostring(Settings.AutoSellEmpireMode or "Fast1"), false
+        if mode == "Fast1" then ready = (earn >= 1)
+        elseif mode == "Fast2" then ready = (earn >= 2)
+        elseif mode == "Fast3" then ready = (earn >= 3)
         elseif mode == "Max24" then
             local totalLv, maxLv = getMegaprojectProgress(eg)
             ready = (maxLv > 0 and totalLv >= maxLv and type(eg.building) ~= "table")
@@ -2943,164 +2191,65 @@ do
             ready = (earn >= 1)
         end
 
-        if not ready then return false end
-        if onCooldown("AutoSellEmpire", 15) then return false end
+        if not ready or U.onCooldown("AutoSellEmpire", 15) then return false end
 
         local prevTime = Runtime.LastStateTime
-        local ok, errMsg, ptsEarned, ptsTotal = safeInvoke("SellEmpire")
+        U.setBotActivity(string.format("Menjalankan SellEmpire (+%d Legacy Points)...", earn))
+        local ok, errMsg, ptsEarned, ptsTotal = U.safeInvoke("SellEmpire")
         if ok == true then
-            resetRunTrackersForPrestige()
+            U.resetRunTrackersForPrestige()
             local ePts = math.floor(tonumber(ptsEarned) or earn)
             local tPts = math.floor(tonumber(ptsTotal) or ((tonumber(leg.points) or 0) + ePts))
-            pushLog(string.format("⭐ AUTO SELL EMPIRE (+%d Legacy | Total %d)! Mulai siklus baru...", ePts, tPts))
-            waitForStateUpdate(prevTime, 1.2)
+            U.pushLog(string.format("⭐ AUTO SELL EMPIRE (+%d Legacy | Total %d)! Mulai siklus baru...", ePts, tPts))
+            U.waitForStateUpdate(prevTime, 1.2)
             return true
-        else
-            setCooldown("AutoSellEmpire", 30)
-            if errMsg then
-                pushLog("SellEmpire wait: " .. tostring(errMsg))
-            end
         end
+        U.setCooldown("AutoSellEmpire", 30)
+        if errMsg then U.pushLog("SellEmpire wait: " .. tostring(errMsg)) end
         return false
     end
 end
 
--- ==========================================
--- EXACT BOARDROOM ENGINE (3-4 DIRECTORS: VH, MC, AO + SL SHAREHOLDER REP)
--- ==========================================
+-- Exact Boardroom Engine (3-4 Directors: VH, MC, AO + SL + Instant 60% Rival Buyout + Harmonious Product)
 do
     local function getMainCashActual(state)
-        local raw = 0
-        if type(state.group) == "table" and type(state.group.mainCash) == "number" then
-            raw = state.group.mainCash
-        elseif state.isSub ~= true then
-            raw = tonumber(state.cash) or 0
-        end
+        local raw = (type(state.group) == "table" and type(state.group.mainCash) == "number")
+            and state.group.mainCash or ((state.isSub ~= true and tonumber(state.cash)) or 0)
         return math.max(0, raw - (Runtime.LocalSpentMain or 0))
     end
 
-    local function detectRegionInText(low, defaultRegion)
+    local function detectRegion(low, def)
         if low:find("north america") or low:find("%f[%a]na%f[%A]") then return "NA" end
         if low:find("europe") or low:find("%f[%a]eu%f[%A]") then return "EU" end
         if low:find("asia") or low:find("pacific") or low:find("%f[%a]as%f[%A]") then return "AS" end
         if low:find("south america") or low:find("%f[%a]sa%f[%A]") then return "SA" end
         if low:find("middle east") or low:find("%f[%a]me%f[%A]") then return "ME" end
-        return defaultRegion
+        return def
     end
 
-    local function detectProductInText(low, fallbackProd)
-        local prods = GameConfig.Products or FallbackConfig.Products
-        for pId, def in pairs(prods) do
-            if low:find("%f[%a]" .. string.lower(pId) .. "%f[%A]") then
-                return pId
-            end
-            if type(def) == "table" and type(def.name) == "string" then
-                local pname = string.lower(def.name)
-                if low:find(pname, 1, true) then
-                    return pId
-                end
-            end
+    local function detectProduct(low, def)
+        for pId, info in pairs(GameConfig.Products or FallbackConfig.Products) do
+            if low:find("%f[%a]" .. string.lower(pId) .. "%f[%A]") then return pId end
+            if type(info) == "table" and type(info.name) == "string" and low:find(string.lower(info.name), 1, true) then return pId end
         end
         if low:find("clothing") or low:find("fashion") then return "apparel" end
         if low:find("car") or low:find("vehicle") or low:find("auto") then return "auto" end
         if low:find("medicine") or low:find("drug") or low:find("pharma") then return "pharma" end
         if low:find("solar") or low:find("power") or low:find("energy") then return "energy" end
-        return fallbackProd
+        return def
     end
 
-    local function detectTierInText(low, kind)
-        local tNum = low:match("tier%s*(%d)") or low:match("%f[%a]t(%d)%f[%A]")
-        if tNum then
-            local n = tonumber(tNum)
-            if n and n >= 1 and n <= 6 then return n end
-        end
-        local kindDef = getUnitKindDef(kind)
-        if kindDef and type(kindDef.tiers) == "table" then
-            for idx = #kindDef.tiers, 1, -1 do
-                local tDef = kindDef.tiers[idx]
-                if tDef and type(tDef.name) == "string" and low:find(string.lower(tDef.name), 1, true) then
-                    return idx
-                end
+    local function detectTier(low, kind)
+        local n = tonumber(low:match("tier%s*(%d)") or low:match("%f[%a]t(%d)%f[%A]"))
+        if n and n >= 1 and n <= 6 then return n end
+        local kd = U.getUnitKindDef(kind)
+        if kd and type(kd.tiers) == "table" then
+            for idx = #kd.tiers, 1, -1 do
+                local td = kd.tiers[idx]
+                if td and type(td.name) == "string" and low:find(string.lower(td.name), 1, true) then return idx end
             end
         end
         return nil
-    end
-
-    local function buySpecificOrCheapestResearch(state, spendable, keyword)
-        if type(state.research) ~= "table" or spendable <= 0 then return false end
-        local exactPick, cheapest = nil, nil
-        for k, info in pairs(state.research) do
-            if type(info) == "table" and type(info.cost) == "number" and info.cost > 0 and not info.maxed then
-                local lvl = tonumber(info.level) or 0
-                if lvl < (GameConfig.RESEARCH_MAX or 10) and info.cost <= spendable then
-                    local id = info.id or k
-                    local idLow = string.lower(tostring(id))
-                    local nameLow = string.lower(tostring(info.name or ""))
-                    if keyword and (idLow:find(keyword, 1, true) or nameLow:find(keyword, 1, true)) then
-                        if not exactPick or info.cost < exactPick.cost then
-                            exactPick = { id = id, cost = info.cost }
-                        end
-                    end
-                    if not cheapest or info.cost < cheapest.cost then
-                        cheapest = { id = id, cost = info.cost }
-                    end
-                end
-            end
-        end
-        local pick = exactPick or cheapest
-        if not pick then return false end
-        local ok = safeInvoke("BuyResearch", pick.id)
-        if ok == true then
-            trackSpend(state, pick.cost, true)
-            pushLog("Director Req -> R&D: " .. tostring(pick.id))
-            return true
-        end
-        return false
-    end
-
-    local function upgradeUnitForRequest(state, spendable, preferredKind, preferredRegion, highestFirst)
-        if type(state.units) ~= "table" or spendable <= 0 or LogicHelper.isCompanyListed(state) then return false end
-        local maxLvl = GameConfig.MAX_LEVEL or 5
-        local best = nil
-        for k, u in pairs(state.units) do
-            if type(u) == "table" and not LogicHelper.isUnitBuilding(u) then
-                local lvl = tonumber(u.level) or 1
-                local kindMatch = (not preferredKind) or (u.kind == preferredKind)
-                local regMatch = (not preferredRegion) or (u.region == preferredRegion)
-                if lvl < maxLvl and kindMatch and regMatch then
-                    local uTier = tonumber(u.tier) or 1
-                    local estCost = tonumber(u.upgradeCost) or 0
-                    if estCost == 0 then
-                        local kDef = getUnitKindDef(u.kind)
-                        local tDef = kDef and kDef.tiers and kDef.tiers[uTier]
-                        if tDef and tDef.cost then
-                            estCost = tDef.cost * (GameConfig.UPGRADE_COST or 0.5) * lvl
-                        end
-                    end
-                    if estCost > 0 and estCost <= spendable then
-                        local isBetter = false
-                        if not best then
-                            isBetter = true
-                        elseif highestFirst then
-                            isBetter = (uTier > best.tier) or (uTier == best.tier and estCost < best.cost)
-                        else
-                            isBetter = estCost < best.cost
-                        end
-                        if isBetter then
-                            best = { id = u.id or k, cost = estCost, kind = u.kind, tier = uTier }
-                        end
-                    end
-                end
-            end
-        end
-        if not best then return false end
-        local ok = safeInvoke("UpgradeUnit", best.id)
-        if ok == true then
-            trackSpend(state, best.cost, false)
-            pushLog("Director Req -> Upgraded " .. tostring(best.kind))
-            return true
-        end
-        return false
     end
 
     local function pickHarmoniousProduct(snap, kind, fallbackProd, worth)
@@ -3109,15 +2258,12 @@ do
                 if LogicHelper.isProductViableForTier(pId, worth or 0) then
                     local freeFac = (snap.facCapTotal[pId] or 0) - (snap.contractReqByProd[pId] or 0)
                     local sCap = snap.storeCapTotal[pId] or 0
-                    if (freeFac - sCap) > 500 and sCap < (LogicHelper.getWorldProductPoolCap(pId) * 0.92) then
-                        return pId
-                    end
+                    if (freeFac - sCap) > 500 and sCap < (LogicHelper.getWorldProductPoolCap(pId) * 0.92) then return pId end
                 end
             end
         elseif kind == "factory" then
             for _, pId in ipairs(LogicHelper.BestProductPriority) do
-                local need = (snap.storeCapTotal[pId] or 0) + (snap.contractReqByProd[pId] or 0)
-                if (need - (snap.facCapTotal[pId] or 0)) > 500 then
+                if (((snap.storeCapTotal[pId] or 0) + (snap.contractReqByProd[pId] or 0)) - (snap.facCapTotal[pId] or 0)) > 500 then
                     return pId
                 end
             end
@@ -3125,74 +2271,92 @@ do
         return fallbackProd
     end
 
-    local function buildUnitForRequest(state, spendable, kind, region, product, forcedTier, snap)
-        if LogicHelper.isCompanyListed(state) then return false end
-        local units = type(state.units) == "table" and state.units or {}
-        local maxUnits = tonumber(state.maxUnits) or (GameConfig.MAX_UNITS or 80)
-        if countEntries(units) >= maxUnits then return false end
+    local function buyResearchForReq(state, spendable, kw)
+        if type(state.research) ~= "table" or spendable <= 0 then return false end
+        local exact, cheap = nil, nil
+        for k, info in pairs(state.research) do
+            if type(info) == "table" and type(info.cost) == "number" and info.cost > 0 and not info.maxed
+                and (tonumber(info.level) or 0) < (GameConfig.RESEARCH_MAX or 10) and info.cost <= spendable then
+                local id = info.id or k
+                local idL, nmL = string.lower(tostring(id)), string.lower(tostring(info.name or ""))
+                if kw and (idL:find(kw, 1, true) or nmL:find(kw, 1, true)) and (not exact or info.cost < exact.cost) then
+                    exact = { id = id, cost = info.cost }
+                end
+                if not cheap or info.cost < cheap.cost then cheap = { id = id, cost = info.cost } end
+            end
+        end
+        local pick = exact or cheap
+        if pick and U.safeInvoke("BuyResearch", pick.id) == true then
+            U.trackSpend(state, pick.cost, true)
+            U.pushLog("Director Req -> R&D: " .. tostring(pick.id))
+            return true
+        end
+        return false
+    end
 
-        local cid = getCid(state)
-        local mainIsSaving = Settings.AutoBuild and (Runtime.SavingForTier[cid] ~= nil)
-        local worth = LogicHelper.getUnlockWorth(state)
-        local highestTier = LogicHelper.getHighestUnlockedTier(kind, worth)
-        local kDef = getUnitKindDef(kind)
-        if not kDef or type(kDef.tiers) ~= "table" then return false end
-
-        local chosenTier = nil
-        if forcedTier then
-            local tDef = kDef.tiers[forcedTier]
-            if tDef and (tonumber(tDef.unlock) or 0) <= worth and (tonumber(tDef.cost) or 0) <= spendable then
-                chosenTier = forcedTier
-            end
-        elseif mainIsSaving then
-            local t1 = kDef.tiers[1]
-            if t1 and (tonumber(t1.unlock) or 0) <= worth and (tonumber(t1.cost) or 0) <= spendable then
-                chosenTier = 1
-            end
-        elseif kind == "store" and product and snap then
-            local freeFac = (snap.facCapTotal[product] or 0) - (snap.contractReqByProd[product] or 0)
-            local surplus = freeFac - (snap.storeCapTotal[product] or 0)
-            local budgetCap = spendable * 0.25
-            if surplus > 500 then
-                for t = highestTier, 1, -1 do
-                    local tDef = kDef.tiers[t]
-                    if tDef and (tonumber(tDef.unlock) or 0) <= worth and (tonumber(tDef.cost) or 0) <= budgetCap then
-                        if (tonumber(tDef.capacity) or 0) <= (surplus * 1.25) then
-                            chosenTier = t
-                            break
-                        end
-                    end
+    local function upgradeForReq(state, spendable, pKind, pReg, highFirst)
+        if type(state.units) ~= "table" or spendable <= 0 or LogicHelper.isCompanyListed(state) then return false end
+        local maxLvl, best = GameConfig.MAX_LEVEL or 5, nil
+        for k, u in pairs(state.units) do
+            if type(u) == "table" and not LogicHelper.isUnitBuilding(u) and (tonumber(u.level) or 1) < maxLvl
+                and (not pKind or u.kind == pKind) and (not pReg or u.region == pReg) then
+                local ut, lvl = tonumber(u.tier) or 1, tonumber(u.level) or 1
+                local cost = tonumber(u.upgradeCost) or 0
+                if cost == 0 then
+                    local td = U.getUnitKindDef(u.kind) and U.getUnitKindDef(u.kind).tiers[ut]
+                    if td and td.cost then cost = td.cost * (GameConfig.UPGRADE_COST or 0.5) * lvl end
                 end
-            end
-            if not chosenTier then
-                local t1 = kDef.tiers[1]
-                if t1 and (tonumber(t1.unlock) or 0) <= worth and (tonumber(t1.cost) or 0) <= spendable then
-                    chosenTier = 1
-                end
-            end
-        else
-            local budgetCap = spendable * 0.25
-            for t = highestTier, 1, -1 do
-                local tDef = kDef.tiers[t]
-                if tDef and (tonumber(tDef.unlock) or 0) <= worth and (tonumber(tDef.cost) or 0) <= budgetCap then
-                    chosenTier = t
-                    break
-                end
-            end
-            if not chosenTier then
-                local t1 = kDef.tiers[1]
-                if t1 and (tonumber(t1.unlock) or 0) <= worth and (tonumber(t1.cost) or 0) <= spendable then
-                    chosenTier = 1
+                if cost > 0 and cost <= spendable then
+                    local better = (not best) or (highFirst and (ut > best.tier or (ut == best.tier and cost < best.cost)) or (cost < best.cost))
+                    if better then best = { id = u.id or k, cost = cost, kind = u.kind, tier = ut } end
                 end
             end
         end
+        if best and U.safeInvoke("UpgradeUnit", best.id) == true then
+            U.trackSpend(state, best.cost, false)
+            U.pushLog("Director Req -> Upgraded " .. tostring(best.kind))
+            return true
+        end
+        return false
+    end
 
-        if not chosenTier then return false end
-        local cost = tonumber(kDef.tiers[chosenTier].cost) or 0
-        local ok = Auto.openUnit(kind, chosenTier, region, product)
-        if ok then
-            trackSpend(state, cost, false)
-            pushLog(string.format("Director Req -> Built %s T%d (%s)", tostring(kind), chosenTier, tostring(region)))
+    local function buildForReq(state, spendable, kind, reg, prod, forcedT, snap)
+        if LogicHelper.isCompanyListed(state) then return false end
+        if U.countEntries(state.units) >= (tonumber(state.maxUnits) or (GameConfig.MAX_UNITS or 80)) then return false end
+        local kd = U.getUnitKindDef(kind)
+        if not kd or type(kd.tiers) ~= "table" then return false end
+
+        local worth = LogicHelper.getUnlockWorth(state)
+        local highT = LogicHelper.getHighestUnlockedTier(kind, worth)
+        local saving = Settings.AutoBuild and (Runtime.SavingForTier[U.getCid(state)] ~= nil)
+        local chosen = nil
+
+        if forcedT then
+            local td = kd.tiers[forcedT]
+            if td and (tonumber(td.unlock) or 0) <= worth and (tonumber(td.cost) or 0) <= spendable then chosen = forcedT end
+        elseif saving then
+            local t1 = kd.tiers[1]
+            if t1 and (tonumber(t1.unlock) or 0) <= worth and (tonumber(t1.cost) or 0) <= spendable then chosen = 1 end
+        else
+            local cap = spendable * 0.25
+            local surp = (kind == "store" and prod and snap)
+                and ((snap.facCapTotal[prod] or 0) - (snap.contractReqByProd[prod] or 0) - (snap.storeCapTotal[prod] or 0)) or nil
+            for t = highT, 1, -1 do
+                local td = kd.tiers[t]
+                if td and (tonumber(td.unlock) or 0) <= worth and (tonumber(td.cost) or 0) <= cap then
+                    if not surp or (surp > 500 and (tonumber(td.capacity) or 0) <= surp * 1.25) then chosen = t; break end
+                end
+            end
+            if not chosen then
+                local t1 = kd.tiers[1]
+                if t1 and (tonumber(t1.unlock) or 0) <= worth and (tonumber(t1.cost) or 0) <= spendable then chosen = 1 end
+            end
+        end
+        if not chosen then return false end
+        local cost = tonumber(kd.tiers[chosen].cost) or 0
+        if Auto.openUnit(kind, chosen, reg, prod) then
+            U.trackSpend(state, cost, false)
+            U.pushLog(string.format("Director Req -> Built %s T%d (%s)", tostring(kind), chosen, tostring(reg)))
             return true
         end
         return false
@@ -3200,68 +2364,54 @@ do
 
     function Auto.syncDirectorCashFloor(state)
         if not Settings.KeepDirectorMood then
-            Runtime.DirectorCashFloor.main = 0
-            Runtime.DirectorNoDebtHold = false
-            return
+            Runtime.DirectorCashFloor.main, Runtime.DirectorNoDebtHold = 0, false; return
         end
         if type(state) ~= "table" or state.isSub == true then return end
 
-        local floor = 0
-        local noDebtHold = false
+        local floor, noDebt = 0, false
         local dirInfo = LogicHelper.extractDirectors(state)
         if dirInfo.formed and #dirInfo.list > 0 then
-            local rawCash = math.max(0, (tonumber(state.cash) or 0) - ((Runtime.LocalSpentCid == getCid(state)) and Runtime.LocalSpentCash or 0))
+            local rawCash = math.max(0, (tonumber(state.cash) or 0) - ((Runtime.LocalSpentCid == U.getCid(state)) and Runtime.LocalSpentCash or 0))
             for _, d in ipairs(dirInfo.list) do
                 if d.reqOpen and type(d.req) == "table" then
-                    local text = tostring(d.req.text or "")
-                    local low = string.lower(text)
-                    local isCashHold = (d.req.keep == true or low:find("keep") or low:find("hold") or low:find("reserve") or low:find("have"))
+                    local txt = tostring(d.req.text or "")
+                    local low = string.lower(txt)
+                    local isHold = (d.req.keep == true or low:find("keep") or low:find("hold") or low:find("reserve") or low:find("have"))
                         and (low:find("cash") or low:find("reserve") or low:find("balance") or low:find("hand"))
-                    if isCashHold and dirInfo.nextIn <= 4 then
-                        local reqAmt = LogicHelper.parseMoneyFromText(text)
-                        if reqAmt and reqAmt > 0 and rawCash >= (reqAmt * 0.55) then
-                            local safeCap = rawCash * 0.90
-                            floor = math.max(floor, math.min(reqAmt * 1.02, safeCap))
+                    if isHold and dirInfo.nextIn <= 4 then
+                        local reqAmt = LogicHelper.parseMoneyFromText(txt)
+                        if reqAmt and reqAmt > 0 and rawCash >= reqAmt * 0.55 then
+                            floor = math.max(floor, math.min(reqAmt * 1.02, rawCash * 0.90))
                         end
                     end
-
-                    if LogicHelper.isNoDebtRequestText(low) and (d.req.keep ~= true or dirInfo.nextIn <= 4) then
-                        noDebtHold = true
-                    end
+                    if LogicHelper.isNoDebtRequestText(low) and (d.req.keep ~= true or dirInfo.nextIn <= 4) then noDebt = true end
                 end
             end
         end
-        Runtime.DirectorCashFloor.main = floor
-        Runtime.DirectorNoDebtHold = noDebtHold
+        Runtime.DirectorCashFloor.main, Runtime.DirectorNoDebtHold = floor, noDebt
     end
 
-    function Auto.handleRival(state, urgentForDirector)
+    function Auto.handleRival(state, urgent)
         if type(state) ~= "table" or state.isSub == true then return false end
-        local board = state.board
-        if type(board) ~= "table" or type(board.rival) ~= "table" then return false end
-        if not urgentForDirector and onCooldown("HandleRival", 12) then return false end
+        local riv = (type(state.board) == "table" and type(state.board.rival) == "table") and state.board.rival or nil
+        if not riv or (not urgent and U.onCooldown("HandleRival", 10)) then return false end
 
-        local riv = board.rival
-        local spendableMain = getSpendableCash(state, true)
-        local buyCost = tonumber(riv.buyCost) or math.huge
-        local adCost = tonumber(riv.adCost) or math.huge
-        local strength = tonumber(riv.strength) or 0
+        local spendableMain = U.getSpendableCash(state, true)
+        local buyCost, adCost, strength = tonumber(riv.buyCost) or math.huge, tonumber(riv.adCost) or math.huge, tonumber(riv.strength) or 0
 
-        local buyRatio = urgentForDirector and 0.50 or 0.35
-        local adRatio = urgentForDirector and 0.30 or 0.18
-
-        if buyCost > 0 and buyCost <= (spendableMain * buyRatio) then
-            local ok, _, resMsg = safeInvoke("RivalAction", "buy")
+        if buyCost > 0 and buyCost <= (spendableMain * 0.60) then
+            local ok, _, resMsg = U.safeInvoke("RivalAction", "buy")
             if ok == true then
-                trackSpend(state, buyCost, true)
-                pushLog("Rival Buyout (+6% demand): " .. tostring(resMsg or riv.name or "OK"))
+                U.trackSpend(state, buyCost, true)
+                U.setBotActivity("Buyout Rival (+6% Demand): " .. tostring(riv.name or "OK"))
+                U.pushLog("Rival Buyout (+6% demand): " .. tostring(resMsg or riv.name or "OK"))
                 return true
             end
-        elseif strength > 35 and adCost > 0 and adCost <= (spendableMain * adRatio) then
-            local ok, _, resMsg = safeInvoke("RivalAction", "ads")
+        elseif strength > 35 and adCost > 0 and adCost <= (spendableMain * (urgent and 0.30 or 0.18)) then
+            local ok, _, resMsg = U.safeInvoke("RivalAction", "ads")
             if ok == true then
-                trackSpend(state, adCost, true)
-                pushLog("Rival Ad Campaign (-50 str): " .. tostring(resMsg or riv.name or "OK"))
+                U.trackSpend(state, adCost, true)
+                U.pushLog("Rival Ad Campaign (-50 str): " .. tostring(resMsg or riv.name or "OK"))
                 return true
             end
         end
@@ -3279,338 +2429,187 @@ do
         for _, d in ipairs(dirInfo.list) do
             if d.reqOpen and type(d.req) == "table" then
                 local low = string.lower(tostring(d.req.text or ""))
-                local isCashHold = (d.req.keep == true or low:find("keep") or low:find("hold") or low:find("reserve") or low:find("have"))
+                local isHold = (d.req.keep == true or low:find("keep") or low:find("hold") or low:find("reserve") or low:find("have"))
                     and (low:find("cash") or low:find("reserve") or low:find("balance") or low:find("hand"))
-                if not isCashHold then
-                    table.insert(openDirs, d)
-                end
+                if not isHold then table.insert(openDirs, d) end
             end
         end
+        if #openDirs == 0 or U.onCooldown("DirectorReqFulfill", 6) then return end
 
-        if #openDirs == 0 then return end
-        if onCooldown("DirectorReqFulfill", 6) then return end
-
-        table.sort(openDirs, function(a, b)
-            if a.mood ~= b.mood then return a.mood < b.mood end
-            return a.id < b.id
-        end)
-
-        local spendable = getSpendableCash(state, false)
-        local worth = LogicHelper.getUnlockWorth(state)
+        table.sort(openDirs, function(a, b) return (a.mood ~= b.mood) and (a.mood < b.mood) or (a.id < b.id) end)
+        local spendable, worth = U.getSpendableCash(state, false), LogicHelper.getUnlockWorth(state)
         local snap = LogicHelper.buildCompanySnapshot(state)
         local bestProd = LogicHelper.getBestUnlockedProduct(worth, snap)
 
         for _, d in ipairs(openDirs) do
             local req = d.req
-            local prog = tonumber(req.prog) or 0
-            if req.st == "o" and prog < 1 then
-                local text = tostring(req.text or "")
-                local low = string.lower(text)
-                local acted = false
+            if req.st == "o" and (tonumber(req.prog) or 0) < 1 then
+                local low, acted = string.lower(tostring(req.text or "")), false
 
                 if LogicHelper.isNoDebtRequestText(low) and LogicHelper.getDebtAmount(state) > 0 then
                     if req.keep ~= true or dirInfo.nextIn <= 4 then
-                        Runtime.Cooldowns["RepayLoan_" .. getCid(state)] = 0
-                        pcall(Auto.repayLoan, state)
-                        acted = true
+                        Runtime.Cooldowns["RepayLoan_" .. U.getCid(state)] = 0
+                        pcall(Auto.repayLoan, state); acted = true
                     end
-
                 elseif low:find("research") or low:find("r&d") or low:find("tech") then
-                    local kw = nil
-                    if low:find("market") then kw = "market"
-                    elseif low:find("lean") then kw = "lean"
-                    elseif low:find("innov") then kw = "innov"
-                    elseif low:find("logist") then kw = "logist"
-                    elseif low:find("autom") then kw = "autom"
-                    elseif low:find("financ") then kw = "financ"
-                    elseif low:find("const") then kw = "const"
-                    end
-                    acted = buySpecificOrCheapestResearch(state, getSpendableCash(state, true), kw)
-
+                    local kw = low:find("market") and "market" or (low:find("lean") and "lean" or (low:find("innov") and "innov"
+                        or (low:find("logist") and "logist" or (low:find("autom") and "autom" or (low:find("financ") and "financ" or (low:find("const") and "const" or nil))))))
+                    acted = buyResearchForReq(state, U.getSpendableCash(state, true), kw)
                 elseif (low:find("rival") or low:find("competitor")) and type(state.board.rival) == "table" then
                     acted = Auto.handleRival(state, true)
-
                 elseif low:find("brand") or low:find("media") or low:find("awareness") or low:find("marketing") then
-                    local defaultMedReg = LogicHelper.pickBestMediaRegion(state, snap) or "NA"
-                    local reg = detectRegionInText(low, defaultMedReg)
-                    local forcedTier = detectTierInText(low, "media")
-                    if low:find("marketing") and buySpecificOrCheapestResearch(state, getSpendableCash(state, true), "market") then
-                        acted = true
-                    elseif low:find("upgrade") and upgradeUnitForRequest(state, spendable, "media", reg, false) then
-                        acted = true
-                    elseif buildUnitForRequest(state, spendable, "media", reg, nil, forcedTier, snap) then
-                        acted = true
-                    else
-                        acted = upgradeUnitForRequest(state, spendable, "media", nil, false)
-                            or buySpecificOrCheapestResearch(state, getSpendableCash(state, true), "market")
-                    end
-
+                    local reg = detectRegion(low, LogicHelper.pickBestMediaRegion(state, snap) or "NA")
+                    if low:find("marketing") and buyResearchForReq(state, U.getSpendableCash(state, true), "market") then acted = true
+                    elseif low:find("upgrade") and upgradeForReq(state, spendable, "media", reg, false) then acted = true
+                    elseif buildForReq(state, spendable, "media", reg, nil, detectTier(low, "media"), snap) then acted = true
+                    else acted = upgradeForReq(state, spendable, "media", nil, false) or buyResearchForReq(state, U.getSpendableCash(state, true), "market") end
                 elseif low:find("upgrade") then
-                    local kind = nil
-                    if low:find("factory") or low:find("plant") then kind = "factory"
-                    elseif low:find("store") or low:find("shop") or low:find("retail") then kind = "store"
-                    elseif low:find("media") then kind = "media"
-                    elseif low:find("property") or low:find("real estate") then kind = "property"
-                    end
-                    local reg = detectRegionInText(low, nil)
-                    acted = upgradeUnitForRequest(state, spendable, kind, reg, false)
-                        or upgradeUnitForRequest(state, spendable, kind, nil, false)
-
+                    local kind = (low:find("factory") or low:find("plant")) and "factory"
+                        or ((low:find("store") or low:find("shop") or low:find("retail")) and "store"
+                        or (low:find("media") and "media" or ((low:find("property") or low:find("real estate")) and "property" or nil)))
+                    acted = upgradeForReq(state, spendable, kind, detectRegion(low, nil), false) or upgradeForReq(state, spendable, kind, nil, false)
                 elseif low:find("open") or low:find("build") or low:find("expand") or low:find("factory")
                     or low:find("store") or low:find("shop") or low:find("property") or low:find("real estate") then
-                    local kind = "factory"
-                    if low:find("store") or low:find("shop") or low:find("retail") then
-                        kind = "store"
-                    elseif low:find("property") or low:find("real estate") or low:find("apartment") or low:find("office") or low:find("mall") then
-                        kind = "property"
-                    elseif low:find("media") then
-                        kind = "media"
-                    end
-                    local prod = nil
-                    if kind == "factory" or kind == "store" then
-                        local defaultHarmonious = pickHarmoniousProduct(snap, kind, bestProd, worth)
-                        prod = detectProductInText(low, defaultHarmonious)
-                    end
-                    local defReg = (kind == "factory") and "AS" or ((kind == "store") and LogicHelper.pickBestStoreRegion(snap, prod) or "NA")
-                    local reg = detectRegionInText(low, defReg)
-                    local forcedTier = detectTierInText(low, kind)
-                    acted = buildUnitForRequest(state, spendable, kind, reg, prod, forcedTier, snap)
-
+                    local kind = (low:find("store") or low:find("shop") or low:find("retail")) and "store"
+                        or ((low:find("property") or low:find("real estate") or low:find("apartment") or low:find("office") or low:find("mall")) and "property"
+                        or (low:find("media") and "media" or "factory"))
+                    local prod = (kind == "factory" or kind == "store") and detectProduct(low, pickHarmoniousProduct(snap, kind, bestProd, worth)) or nil
+                    local defR = (kind == "factory") and "AS" or ((kind == "store") and LogicHelper.pickBestStoreRegion(snap, prod) or "NA")
+                    acted = buildForReq(state, spendable, kind, detectRegion(low, defR), prod, detectTier(low, kind), snap)
                 elseif low:find("contract") and Auto.hasFactory(state) then
-                    Runtime.Cooldowns["AcceptContract_" .. getCid(state)] = 0
-                    pcall(Auto.acceptContracts, state)
-                    acted = true
-
-                elseif d.id == "s" or low:find("profit") or low:find("valuation") or low:find("share")
-                    or low:find("dividend") or low:find("revenue") or low:find("margin") or low:find("worth") then
+                    Runtime.Cooldowns["AcceptContract_" .. U.getCid(state)] = 0
+                    pcall(Auto.acceptContracts, state); acted = true
+                elseif d.id == "s" or low:find("profit") or low:find("valuation") or low:find("share") or low:find("dividend") or low:find("revenue") or low:find("margin") or low:find("worth") then
                     if low:find("price") or low:find("margin") or low:find("revenue") then
-                        Runtime.Cooldowns["SetPrice_" .. getCid(state)] = 0
+                        Runtime.Cooldowns["SetPrice_" .. U.getCid(state)] = 0
                         pcall(Auto.optimizeStorePrices, state)
                     end
-                    acted = upgradeUnitForRequest(state, spendable, nil, nil, true)
-                        or buySpecificOrCheapestResearch(state, getSpendableCash(state, true), "innov")
-                        or buySpecificOrCheapestResearch(state, getSpendableCash(state, true), "lean")
+                    acted = upgradeForReq(state, spendable, nil, nil, true)
+                        or buyResearchForReq(state, U.getSpendableCash(state, true), "innov")
+                        or buyResearchForReq(state, U.getSpendableCash(state, true), "lean")
                 end
-
-                if acted then
-                    return
-                end
+                if acted then return end
             end
         end
     end
 
-    local function analyzeInboxOption(optText, optIdx, bodyText, senderMood, targetMood, perkAt, availMainCash)
-        local txt = tostring(optText or "")
-        local low = string.lower((txt:gsub("<[^>]+>", "")))
+    local function scoreOption(optText, idx, bodyText, sMood, tMood, perkAt, availCash)
+        local low = string.lower(tostring(optText or ""):gsub("<[^>]+>", ""))
+        local approve = (idx == 1) or low:find("approve") or low:find("fund") or low:find("agree") or low:find("accept")
+            or low:find("invest") or low:find("support") or low:find("launch") or low:find("yes") or low:find("bonus")
+            or low:find("boost") or low:find("expand") or low:find("upgrade") or low:find("dividend")
+        local reject = low:find("decline") or low:find("reject") or low:find("refuse") or low:find("deny")
+            or low:find("ignore") or low:find("pass") or low:find("cut") or low:find("skip") or low:find("cancel") or low == "no" or low:match("^no[%s%.,!]") ~= nil
+        local harmful = low:find("penalty") or low:find("fine") or low:find("lawsuit") or low:find("scandal") or low:find("fire") or low:find("layoff")
 
-        local looksApprove = (optIdx == 1)
-            or low:find("approve") or low:find("fund") or low:find("agree") or low:find("accept")
-            or low:find("invest") or low:find("support") or low:find("launch") or low:find("yes")
-            or low:find("bonus") or low:find("boost") or low:find("expand") or low:find("upgrade")
-            or low:find("dividend") or low:find("shareholder")
-        local looksReject = low:find("decline") or low:find("reject") or low:find("refuse")
-            or low:find("deny") or low:find("ignore") or low:find("pass") or low:find("cut")
-            or low:find("skip") or low:find("cancel") or low == "no" or low:match("^no[%s%.,!]") ~= nil
-        local looksHarmful = low:find("penalty") or low:find("fine") or low:find("lawsuit")
-            or low:find("scandal") or low:find("fire") or low:find("cut wages") or low:find("layoff")
-
-        local parsedMoney = LogicHelper.parseMoneyFromText(txt)
-        local isGain = low:find("%+%s*%$") ~= nil
-            or low:find("earn") ~= nil
-            or low:find("gain") ~= nil
-            or low:find("collect") ~= nil
-            or low:find("bonus") ~= nil
-            or low:find("receive") ~= nil
-            or low:find("profit") ~= nil
-        local isSpend = (parsedMoney ~= nil and not isGain)
-            and (low:find("%-%s*%$") ~= nil or low:find("pay") ~= nil or low:find("spend") ~= nil
-                or low:find("cost") ~= nil or low:find("fund") ~= nil or low:find("invest") ~= nil
-                or low:find("buy") ~= nil or low:find("hire") ~= nil or low:find("approve") ~= nil
-                or optIdx == 1)
-        local cost = isSpend and parsedMoney or 0
-
-        if cost == 0 and optIdx == 1 and looksApprove and not looksReject and not isGain then
-            local bodyCost = LogicHelper.parseSpendCostFromBody(bodyText)
-            if bodyCost and bodyCost > 0 then
-                cost = bodyCost
-            end
+        local money = LogicHelper.parseMoneyFromText(tostring(optText or ""))
+        local isGain = low:find("%+%s*%$") or low:find("earn") or low:find("gain") or low:find("collect") or low:find("bonus") or low:find("receive") or low:find("profit")
+        local cost = (money and not isGain and (low:find("%-%s*%$") or low:find("pay") or low:find("spend") or low:find("cost") or low:find("fund") or low:find("invest") or low:find("buy") or idx == 1)) and money or 0
+        if cost == 0 and idx == 1 and approve and not reject and not isGain then
+            cost = LogicHelper.parseSpendCostFromBody(bodyText) or 0
         end
-
-        local affordable = (cost <= availMainCash)
 
         local score = 0
-        local moodNum = low:match("([%+%-]%s*%d+)%s*%%?%s*mood") or low:match("mood[^%+%-]*([%+%-]%s*%d+)")
-        if moodNum then
-            local mv = tonumber((moodNum:gsub("%s+", ""))) or 0
-            local weight = (senderMood < perkAt) and 3.0 or ((senderMood < targetMood) and 2.0 or 1.0)
-            score = score + (mv * weight)
+        local mStr = low:match("([%+%-]%s*%d+)%s*%%?%s*mood") or low:match("mood[^%+%-]*([%+%-]%s*%d+)")
+        if mStr then
+            local mv = tonumber(mStr:gsub("%s+", "")) or 0
+            score = score + mv * ((sMood < perkAt) and 3.0 or ((sMood < tMood) and 2.0 or 1.0))
         end
-
-        if looksHarmful then score = score - 25 end
-        if isGain and parsedMoney then score = score + 14 end
+        if harmful then score = score - 25 end
+        if isGain and money then score = score + 14 end
 
         if Settings.KeepDirectorMood then
-            if looksApprove and not looksReject then
-                if senderMood < perkAt then
-                    score = score + 38
-                elseif senderMood < targetMood then
-                    score = score + 24
-                else
-                    score = score + 12
-                end
-            elseif looksReject then
-                if senderMood < perkAt then
-                    score = score - 28
-                elseif senderMood < targetMood then
-                    score = score - 14
-                else
-                    score = score - 4
-                end
-            end
-        else
-            if optIdx == 1 then score = score + 5 end
-        end
+            if approve and not reject then score = score + ((sMood < perkAt) and 38 or ((sMood < tMood) and 24 or 12))
+            elseif reject then score = score - ((sMood < perkAt) and 28 or ((sMood < tMood) and 14 or 4)) end
+        elseif idx == 1 then score = score + 5 end
 
-        if cost > 0 and availMainCash > 0 then
-            local ratio = cost / availMainCash
-            if ratio > 0.70 and senderMood >= perkAt then
-                score = score - 20
-            elseif ratio > 0.40 then
-                score = score - 6
-            end
+        if cost > 0 and availCash > 0 then
+            local r = cost / availCash
+            if r > 0.70 and sMood >= perkAt then score = score - 20 elseif r > 0.40 then score = score - 6 end
         end
-
-        return {
-            idx = optIdx,
-            cost = cost,
-            affordable = affordable,
-            score = score,
-            looksReject = looksReject == true,
-        }
+        return { idx = idx, cost = cost, affordable = (cost <= availCash), score = score, reject = (reject == true) }
     end
 
     function Auto.handleBoardroom(state)
-        if type(state) ~= "table" or state.isSub == true then return end
-        local board = state.board
-        if type(board) ~= "table" then return end
-
+        if type(state) ~= "table" or state.isSub == true or type(state.board) ~= "table" then return end
         Auto.syncDirectorCashFloor(state)
+        if type(state.board.rival) == "table" then pcall(Auto.handleRival, state, false) end
 
-        if type(board.rival) == "table" then
-            pcall(Auto.handleRival, state, false)
-        end
-
-        if type(board.cards) ~= "table" or #board.cards == 0 then return end
-
-        local cid = getCid(state)
-        if onCooldown("Boardroom_" .. cid, 4) then return end
+        local cards = state.board.cards
+        if type(cards) ~= "table" or #cards == 0 then return end
+        local cid = U.getCid(state)
+        if U.onCooldown("Boardroom_" .. cid, 4) then return end
 
         local dirInfo = LogicHelper.extractDirectors(state)
         local dirFloor = Settings.KeepDirectorMood and (tonumber(Runtime.DirectorCashFloor.main) or 0) or 0
-        local availMainCash = math.max(0, getMainCashActual(state) - dirFloor)
-        local targetMood = math.clamp(tonumber(Settings.DirectorMoodTarget) or 80, 50, 95)
+        local availCash = math.max(0, getMainCashActual(state) - dirFloor)
+        local tMood = math.clamp(tonumber(Settings.DirectorMoodTarget) or 80, 50, 95)
 
-        for _, card in ipairs(board.cards) do
+        for _, card in ipairs(cards) do
             if type(card) == "table" and card.id ~= nil then
-                local cardId = card.id
                 local sender = card.dir and dirInfo.byId[tostring(card.dir)] or nil
-                local senderMood = sender and sender.mood or dirInfo.lowestMood
-                local ticksLeft = math.max(0, math.floor(tonumber(card.left) or 10))
-                local bodyText = tostring(card.title or "") .. " " .. tostring(card.body or "")
+                local sMood = sender and sender.mood or dirInfo.lowestMood
+                local left = math.max(0, math.floor(tonumber(card.left) or 10))
+                local body = tostring(card.title or "") .. " " .. tostring(card.body or "")
                 local opts = type(card.opts) == "table" and card.opts or { "Yes", "No" }
 
-                local o1 = analyzeInboxOption(opts[1], 1, bodyText, senderMood, targetMood, dirInfo.perkAt, availMainCash)
-                local o2 = analyzeInboxOption(opts[2], 2, bodyText, senderMood, targetMood, dirInfo.perkAt, availMainCash)
-
+                local o1 = scoreOption(opts[1], 1, body, sMood, tMood, dirInfo.perkAt, availCash)
+                local o2 = scoreOption(opts[2], 2, body, sMood, tMood, dirInfo.perkAt, availCash)
                 local picked = nil
-                if o1.affordable and o2.affordable then
-                    picked = (o1.score >= o2.score) and o1 or o2
-                elseif o1.affordable then
-                    picked = o1
+                if o1.affordable and o2.affordable then picked = (o1.score >= o2.score) and o1 or o2
+                elseif o1.affordable then picked = o1
                 elseif o2.affordable then
-                    if Settings.KeepDirectorMood and o1.score > o2.score then
-                        if ticksLeft > 2 then
-                            picked = nil
-                        elseif o2.looksReject and senderMood < targetMood then
-                            picked = nil
-                        else
-                            picked = o2
-                        end
-                    else
-                        picked = o2
-                    end
+                    if not (Settings.KeepDirectorMood and o1.score > o2.score and (left > 2 or (o2.reject and sMood < tMood))) then picked = o2 end
                 end
 
                 if picked then
-                    local ok, errMsg, resMsg = safeInvoke("BoardChoose", cardId, picked.idx)
+                    local ok, errMsg, resMsg = U.safeInvoke("BoardChoose", card.id, picked.idx)
                     if ok == true then
-                        if picked.cost > 0 then
-                            trackSpend(state, picked.cost, true)
-                        end
-                        local who = sender and sender.initials or "CEO"
-                        pushLog(string.format("Inbox %s -> Opt %d (%s)", who, picked.idx, tostring(resMsg or opts[picked.idx] or "OK")))
-                        return
+                        if picked.cost > 0 then U.trackSpend(state, picked.cost, true) end
+                        U.pushLog(string.format("Inbox %s -> Opt %d (%s)", sender and sender.initials or "CEO", picked.idx, tostring(resMsg or opts[picked.idx] or "OK")))
                     else
-                        setCooldown("Boardroom_" .. cid, 12)
-                        if errMsg then
-                            pushLog("Inbox wait: " .. tostring(errMsg))
-                        end
-                        return
+                        U.setCooldown("Boardroom_" .. cid, 12)
+                        if errMsg then U.pushLog("Inbox wait: " .. tostring(errMsg)) end
                     end
+                    return
                 end
             end
         end
     end
 end
 
--- ==========================================
--- BANK LOAN ENGINE: FULL REPAY + AUTO TAKE LOAN 100% + ZERO PING-PONG GRADUAL REPAY
--- ==========================================
+-- Bank Loan Engine: Credit Line Surfing (+3% Re-Loan Trigger + Hold Repay Until Maxed / Director Req)
 do
-    local function isLoanLimitErr(msg)
+    local function isLimitErr(msg)
         if type(msg) ~= "string" then return false end
-        local low = string.lower(msg)
-        return low:find("limit") ~= nil
-            or low:find("max") ~= nil
-            or low:find("credit") ~= nil
-            or low:find("enough") ~= nil
-            or low:find("worth") ~= nil
-            or low:find("minimum") ~= nil
-            or low:find("cooldown") ~= nil
+        local l = string.lower(msg)
+        return l:find("limit") or l:find("max") or l:find("credit") or l:find("enough") or l:find("worth") or l:find("minimum") or l:find("cooldown")
     end
 
-    local function invokeTakeLoan(amount)
-        amount = math.floor(tonumber(amount) or 0)
-        if amount < 100 then return false, "Amount too small" end
-        local sigs = {
-            function() return safeInvoke("TakeLoan", amount) end,
-            function() return safeInvoke("TakeLoan", { amount = amount }) end,
-        }
-        local lastMsg = nil
-        for i, fn in ipairs(sigs) do
-            if Runtime.TakeLoanSig == 0 or Runtime.TakeLoanSig == i then
-                local ok, msg = fn()
-                if ok == true then
-                    Runtime.TakeLoanSig = i
-                    return true, msg
-                end
-                lastMsg = msg
-                if isLoanLimitErr(msg) then
-                    return false, msg
-                end
-            end
+    local function invokeLoan(amt)
+        amt = math.floor(tonumber(amt) or 0)
+        if amt < 100 then return false, "Amount too small" end
+        local ok, msg = false, nil
+        if Runtime.TakeLoanSig == 0 or Runtime.TakeLoanSig == 1 then
+            ok, msg = U.safeInvoke("TakeLoan", amt)
+            if ok == true then Runtime.TakeLoanSig = 1 return true, msg end
+            if isLimitErr(msg) then return false, msg end
         end
-        return false, lastMsg
+        if Runtime.TakeLoanSig == 0 or Runtime.TakeLoanSig == 2 then
+            ok, msg = U.safeInvoke("TakeLoan", { amount = amt })
+            if ok == true then Runtime.TakeLoanSig = 2 return true, msg end
+        end
+        return false, msg
     end
 
-    local function invokeRepayLoan(payAmt)
+    local function invokeRepay(amt)
         local ok, msg = false, nil
         if Runtime.RepaySig == 0 or Runtime.RepaySig == 1 then
-            ok, msg = safeInvoke("RepayLoan", payAmt)
+            ok, msg = U.safeInvoke("RepayLoan", amt)
             if ok == true then Runtime.RepaySig = 1 return true, msg end
         end
         if Runtime.RepaySig == 0 or Runtime.RepaySig == 2 then
-            ok, msg = safeInvoke("RepayLoan")
+            ok, msg = U.safeInvoke("RepayLoan")
             if ok == true then Runtime.RepaySig = 2 return true, msg end
         end
         return false, msg
@@ -3619,187 +2618,102 @@ do
     function Auto.repayLoan(state)
         local debt = LogicHelper.getDebtAmount(state)
         if debt <= 0 then return end
-
-        local cid = getCid(state)
-        local spendable = getSpendableCash(state, false)
-        local payAmt = math.floor(math.min(debt, spendable))
-        if payAmt < 100 then return end
-        if onCooldown("RepayLoan_" .. cid, 8) then return end
-
-        local ok = invokeRepayLoan(payAmt)
-        if ok then
-            trackSpend(state, payAmt, false)
-            local prefix = (state.isSub == true) and ("[" .. tostring(state.name or "Sub") .. "] ") or ""
-            pushLog(prefix .. "Repaid Loan: " .. formatMoney(payAmt))
+        local cid = U.getCid(state)
+        local payAmt = math.floor(math.min(debt, U.getSpendableCash(state, false)))
+        if payAmt < 100 or U.onCooldown("RepayLoan_" .. cid, 8) then return end
+        if invokeRepay(payAmt) then
+            U.trackSpend(state, payAmt, false)
+            U.pushLog(((state.isSub == true) and ("[" .. tostring(state.name or "Sub") .. "] ") or "") .. "Repaid Loan: " .. U.formatMoney(payAmt))
         else
-            setCooldown("RepayLoan_" .. cid, 20)
+            U.setCooldown("RepayLoan_" .. cid, 20)
         end
     end
 
     function Auto.autoTakeLoan(state)
-        if type(state) ~= "table" then return end
-        if Settings.AutoRepayLoan == true then return end
-        if state.isSub ~= true and Settings.KeepDirectorMood and Runtime.DirectorNoDebtHold == true then
-            return
-        end
+        if type(state) ~= "table" or Settings.AutoRepayLoan == true then return end
+        if state.isSub ~= true and Settings.KeepDirectorMood and Runtime.DirectorNoDebtHold == true then return end
+        local cid = U.getCid(state)
+        if U.onCooldown("TakeLoan_" .. cid, 4.5) then return end
 
-        local cid = getCid(state)
-        if onCooldown("TakeLoan_" .. cid, 6) then return end
-
-        local debt, creditLimit, available, _, isEstimated = LogicHelper.getLoanMetrics(state)
-        if creditLimit < 2000 or available < 1000 then return end
+        local debt, limit, avail, _, isEst = LogicHelper.getLoanMetrics(state)
+        if limit < 2000 or avail < 1000 then return end
 
         local targetPct = math.clamp(tonumber(Settings.LoanTargetPct) or 1.0, 0.25, 1.0)
-        local targetDebt = math.floor(creditLimit * targetPct * (isEstimated and 0.99 or 1.0))
-        local rawNeed = math.floor(math.min(available, targetDebt - debt))
+        local rawNeed = math.floor(math.min(avail, math.floor(limit * targetPct * (isEst and 0.99 or 1.0)) - debt))
         if rawNeed < 1000 then return end
 
-        local rawCash = tonumber(state.cash) or 0
-        local isOverdraftEmergency = (rawCash < 0)
-        local curTick = tonumber(state.tick) or 0
+        local isOverdraft = (tonumber(state.cash) or 0) < 0
         local snap = LogicHelper.buildCompanySnapshot(state)
+        if snap.isFullyMaxed and not isOverdraft then return end
 
-        if snap.isFullyMaxed and not isOverdraftEmergency then
-            return
+        if Settings.SmartGradualRepay == true and not isOverdraft and Runtime.LastGradualRepayTick[cid] then
+            local hw = Runtime.DebtHighWaterLimit[cid] or 0
+            if not ((hw <= 0) or (limit >= hw * 1.03) or (debt <= 0)) then return end
         end
 
-        if Settings.SmartGradualRepay == true and not isOverdraftEmergency then
-            local lastRepayTick = Runtime.LastGradualRepayTick[cid]
-            if lastRepayTick then
-                if curTick >= lastRepayTick and (curTick - lastRepayTick) < 2 then
-                    return
-                end
-                local hwLimit = Runtime.DebtHighWaterLimit[cid] or 0
-                local creditExpanded = (hwLimit <= 0) or (creditLimit >= hwLimit * 1.15)
-                local freshDebtFree = (debt <= 0)
-                if not creditExpanded and not freshDebtFree then
-                    return
-                end
-            end
-        end
+        if rawNeed < (isOverdraft and 1000 or math.max(1500, math.floor(limit * 0.03))) then return end
 
-        local minChunk = isOverdraftEmergency and 1000 or math.max(1500, math.floor(creditLimit * 0.05))
-        if rawNeed < minChunk then return end
-
-        local prevStateTime = Runtime.LastStateTime
-        local ok, msg = invokeTakeLoan(rawNeed)
+        local compLabel = (state.isSub == true) and tostring(state.name or "Sub") or "Main"
+        local prevTime = Runtime.LastStateTime
+        local ok, msg = invokeLoan(rawNeed)
         if ok then
-            Runtime.DebtHighWaterLimit[cid] = math.max(Runtime.DebtHighWaterLimit[cid] or 0, creditLimit)
-            Runtime.LastGradualRepayTick[cid] = curTick
-            local prefix = (state.isSub == true) and ("[" .. tostring(state.name or "Sub") .. "] ") or ""
-            local reason = isOverdraftEmergency and "anti-overdraft" or string.format("leverage %.0f%%", targetPct * 100)
-            pushLog(string.format("%sTakeLoan +%s (%s)", prefix, formatMoney(rawNeed), reason))
-            waitForStateUpdate(prevStateTime, 0.55, cid)
+            Runtime.DebtHighWaterLimit[cid] = math.max(Runtime.DebtHighWaterLimit[cid] or 0, limit)
+            Runtime.LastGradualRepayTick[cid] = tonumber(state.tick) or 0
+            local reason = isOverdraft and "anti-overdraft" or string.format("leverage %.0f%%", targetPct * 100)
+            U.setBotActivity(string.format("[%s] Tarik Kredit +%s (%s)", compLabel, U.formatMoney(rawNeed), reason))
+            U.pushLog(string.format("%sTakeLoan +%s (%s)", (state.isSub == true) and ("[" .. compLabel .. "] ") or "", U.formatMoney(rawNeed), reason))
+            U.waitForStateUpdate(prevTime, 0.55, cid)
         else
-            setCooldown("TakeLoan_" .. cid, 20)
-            if msg and not isLoanLimitErr(msg) then
-                pushLog("TakeLoan err: " .. tostring(msg))
-            end
+            U.setCooldown("TakeLoan_" .. cid, 20)
+            if msg and not isLimitErr(msg) then U.pushLog("TakeLoan err: " .. tostring(msg)) end
         end
     end
 
     function Auto.smartGradualRepay(state)
-        if type(state) ~= "table" then return end
-        if Settings.AutoRepayLoan == true then return end
-
-        local debt, creditLimit, _, effRate = LogicHelper.getLoanMetrics(state)
+        if type(state) ~= "table" or Settings.AutoRepayLoan == true then return end
+        local debt, limit = LogicHelper.getDebtAmount(state), select(2, LogicHelper.getLoanMetrics(state))
         if debt <= 0 then return end
-
-        local cid = getCid(state)
-        if onCooldown("GradualRepay_" .. cid, 10) then return end
-
-        local curTick = tonumber(state.tick) or 0
-        local lastTick = Runtime.LastGradualRepayTick[cid]
-        local interval = math.max(2, math.floor(tonumber(Settings.GradualRepayEveryTicks) or 8))
-
-        if lastTick and curTick < lastTick then
-            lastTick = nil
-            Runtime.LastGradualRepayTick[cid] = nil
-        end
+        local cid = U.getCid(state)
+        if U.onCooldown("GradualRepay_" .. cid, 10) then return end
 
         local snap = LogicHelper.buildCompanySnapshot(state)
-        local isNoDebtUrgent = (state.isSub ~= true and Settings.KeepDirectorMood and Runtime.DirectorNoDebtHold == true)
+        local noDebtUrgent = (state.isSub ~= true and Settings.KeepDirectorMood and Runtime.DirectorNoDebtHold == true)
+        if not snap.isFullyMaxed and not noDebtUrgent then return end
 
-        if not lastTick and not snap.isFullyMaxed and not isNoDebtUrgent then
-            Runtime.LastGradualRepayTick[cid] = curTick
-            Runtime.DebtHighWaterLimit[cid] = math.max(Runtime.DebtHighWaterLimit[cid] or 0, creditLimit)
-            return
-        end
+        local curTick, lastTick = tonumber(state.tick) or 0, Runtime.LastGradualRepayTick[cid]
+        if lastTick and curTick < lastTick then lastTick, Runtime.LastGradualRepayTick[cid] = nil, nil end
+        if lastTick and (curTick - lastTick) < math.max(2, math.floor(tonumber(Settings.GradualRepayEveryTicks) or 8)) and not snap.isFullyMaxed and not noDebtUrgent then return end
 
-        local isDue = (not lastTick) or ((curTick - lastTick) >= interval) or snap.isFullyMaxed or isNoDebtUrgent
-        if not isDue then return end
-
-        local spendable = getSpendableCash(state, false)
+        local spendable = U.getSpendableCash(state, false)
         if spendable < 500 then return end
-
-        local profit = (type(state.pnl) == "table" and tonumber(state.pnl.net)) or 0
-        local estInterest = debt * effRate
-
-        if profit <= 0 and not snap.isFullyMaxed and not isNoDebtUrgent then
-            return
-        end
-
-        local saving = Settings.AutoBuild and Runtime.SavingForTier[cid] or nil
-        if saving and not snap.isFullyMaxed and not isNoDebtUrgent and estInterest <= (profit * 0.20) then
-            return
-        end
-
         local repayPct = math.clamp(tonumber(Settings.GradualRepayPct) or 0.20, 0.05, 0.60)
-        local payAmt = 0
-        local tagMode = "berkala"
-
-        if isNoDebtUrgent then
-            payAmt = math.floor(math.min(debt, spendable))
-            tagMode = "director-req"
-        elseif snap.isFullyMaxed then
-            payAmt = math.floor(math.min(debt, spendable * math.max(0.40, repayPct)))
-            tagMode = "deleverage"
-        else
-            local effPct = (estInterest > profit * 0.25) and math.min(0.45, repayPct * 1.5) or repayPct
-            local cashSlice = spendable * effPct
-            local profitSlice = math.max(estInterest * 5, profit * 2.5)
-            payAmt = math.floor(math.min(debt, cashSlice, profitSlice))
-
-            if debt <= spendable and (debt <= 5000 or debt <= profit * 1.5) then
-                payAmt = math.floor(debt)
-                tagMode = "lunas"
-            end
-        end
-
+        local payAmt = noDebtUrgent and math.floor(math.min(debt, spendable)) or math.floor(math.min(debt, spendable * math.max(0.40, repayPct)))
         if payAmt < 250 then return end
 
-        local ok = invokeRepayLoan(payAmt)
-        if ok then
-            trackSpend(state, payAmt, false)
+        if invokeRepay(payAmt) then
+            U.trackSpend(state, payAmt, false)
             Runtime.LastGradualRepayTick[cid] = curTick
-            Runtime.DebtHighWaterLimit[cid] = math.max(Runtime.DebtHighWaterLimit[cid] or 0, creditLimit)
-            local prefix = (state.isSub == true) and ("[" .. tostring(state.name or "Sub") .. "] ") or ""
-            pushLog(string.format("%sCicil Utang -%s (%s)", prefix, formatMoney(payAmt), tagMode))
+            Runtime.DebtHighWaterLimit[cid] = math.max(Runtime.DebtHighWaterLimit[cid] or 0, limit)
+            U.pushLog(string.format("%sCicil Utang -%s (%s)", (state.isSub == true) and ("[" .. tostring(state.name or "Sub") .. "] ") or "", U.formatMoney(payAmt), noDebtUrgent and "director-req" or "deleverage"))
         else
-            setCooldown("GradualRepay_" .. cid, 25)
+            U.setCooldown("GradualRepay_" .. cid, 25)
         end
     end
 end
 
--- ==========================================
--- SMOOTH OPTIMAL STORE PRICING (LISTED-SAFE + EXACT NPC 0.95 + RIVAL WAR)
--- ==========================================
+-- Monopoly Store Pricing: P* = (e / (e - 1)) * SPOT_PRICE (Cap 2.25x, Rival War 0.95x)
 function Auto.optimizeStorePrices(state)
     if type(state.units) ~= "table" or LogicHelper.isCompanyListed(state) then return end
-    local cid = getCid(state)
-    if onCooldown("SetPrice_" .. cid, 8) then return end
+    local cid = U.getCid(state)
+    if U.onCooldown("SetPrice_" .. cid, 8) then return end
 
     local snap = LogicHelper.buildCompanySnapshot(state)
-    local brandTable = type(state.brand) == "table" and state.brand or {}
-    local innovLvl = 0
-    if type(state.research) == "table" and type(state.research.innovation) == "table" then
-        innovLvl = tonumber(state.research.innovation.level) or 0
-    end
+    local brandTbl = type(state.brand) == "table" and state.brand or {}
+    local innovLvl = (type(state.research) == "table" and type(state.research.innovation) == "table") and (tonumber(state.research.innovation.level) or 0) or 0
     local innovMult = 1 + (innovLvl * 0.04)
-
     local activeRival = (type(state.board) == "table" and type(state.board.rival) == "table") and state.board.rival or nil
-    local rivalWarPrice = (BoardroomConfig and tonumber(BoardroomConfig.RIVAL_WAR_PRICE)) or 0.95
-    local npcCost = GameConfig.NPC_STOCK_PRICE or 0.95
+    local warP = (BoardroomConfig and tonumber(BoardroomConfig.RIVAL_WAR_PRICE)) or 0.95
+    local npcCost, spotPrice = GameConfig.NPC_STOCK_PRICE or 0.95, GameConfig.SPOT_PRICE or 0.50
 
     local changed = 0
     for k, u in pairs(state.units) do
@@ -3811,124 +2725,101 @@ function Auto.optimizeStorePrices(state)
                 local prod = GameConfig.Products and GameConfig.Products[u.product]
                 local reg = GameConfig.Regions and GameConfig.Regions[u.region]
                 local e = (prod and prod.elasticity) or 2.0
-                local regDem = (reg and reg.demand) or 1.0
-                local brandBoost = tonumber(brandTable[u.region]) or 0
-                local effectiveDem = (GameConfig.DEMAND_AT_REF or 0.9) * regDem * (1 + brandBoost) * innovMult
+                local effDem = (GameConfig.DEMAND_AT_REF or 0.9) * ((reg and reg.demand) or 1.0) * (1 + (tonumber(brandTbl[u.region]) or 0)) * innovMult
 
                 local p = u.product
                 local availFac = math.max(0, (snap.facCapActive[p] or 0) - (snap.contractReqByProd[p] or 0))
                 local sCap = snap.storeCapActive[p] or 0
-                local supplyRatio = (sCap > 0) and (availFac / sCap) or 0
-                local monoP = (e / math.max(0.25, e - 1)) * npcCost
+                local supRatio = (sCap > 0) and (availFac / sCap) or 0
+                local monoSpotP = (e / math.max(0.25, e - 1)) * spotPrice
+                local monoNpcP = (e / math.max(0.25, e - 1)) * npcCost
 
-                if supplyRatio >= 0.95 then
+                if supRatio >= 0.95 then
                     if activeRival and activeRival.product == p and activeRival.region == u.region then
-                        targetMult = rivalWarPrice
+                        targetMult = warP
                     else
-                        local clearP = math.pow(math.max(0.5, effectiveDem), 1 / math.max(1.1, e))
-                        targetMult = math.clamp(math.max(clearP, 1.05), GameConfig.PRICE_MIN or 0.5, 1.85)
+                        local clearP = math.pow(math.max(0.5, effDem), 1 / math.max(1.1, e))
+                        targetMult = math.clamp(math.max(clearP, monoSpotP, 1.05), GameConfig.PRICE_MIN or 0.5, 2.25)
                     end
-                elseif supplyRatio > 0.05 then
-                    local ownClearP = math.pow(math.max(0.5, effectiveDem / supplyRatio), 1 / math.max(1.1, e))
-                    targetMult = math.clamp(math.min(ownClearP, monoP), 1.05, GameConfig.PRICE_MAX or 2.5)
+                elseif supRatio > 0.05 then
+                    local ownP = math.pow(math.max(0.5, effDem / supRatio), 1 / math.max(1.1, e))
+                    targetMult = math.clamp(math.min(math.max(ownP, monoSpotP), monoNpcP), 1.05, GameConfig.PRICE_MAX or 2.5)
                 else
-                    targetMult = math.clamp(monoP, 1.15, GameConfig.PRICE_MAX or 2.5)
+                    targetMult = math.clamp(monoNpcP, 1.15, GameConfig.PRICE_MAX or 2.5)
                 end
             end
 
-            targetMult = roundStep(targetMult, GameConfig.PRICE_STEP or 0.05)
-            local currentPrice = tonumber(u.price) or tonumber(u.priceMult) or 1.0
-
-            if math.abs(currentPrice - targetMult) >= 0.04 then
-                local ok = safeInvoke("SetPrice", u.id or k, targetMult)
-                if ok == true then
-                    changed = changed + 1
-                end
+            targetMult = U.roundStep(targetMult, GameConfig.PRICE_STEP or 0.05)
+            local curP = tonumber(u.price) or tonumber(u.priceMult) or 1.0
+            if math.abs(curP - targetMult) >= 0.04 then
+                if U.safeInvoke("SetPrice", u.id or k, targetMult) == true then changed = changed + 1 end
                 task.wait(0.05)
             end
         end
     end
-
     if changed > 0 then
-        local prefix = (state.isSub == true) and ("[" .. tostring(state.name or "Sub") .. "] ") or ""
-        pushLog(prefix .. "Optimized price on " .. tostring(changed) .. " store(s)")
+        U.pushLog(string.format("%sOptimized price on %d store(s)", (state.isSub == true) and ("[" .. tostring(state.name or "Sub") .. "] ") or "", changed))
     end
 end
+-- === AKHIR PART 2 / 4 (TEMPEL PART 3 / 4 TEPAT DI BAWAH BARIS INI) ===
+-- ==========================================
+-- PART 3 / 4: HIGH-VOL STOCK + 1.5s PROXY SNIPE, SUBSIDIARIES, UI LAWAS BAGIAN A & 6 PRESET UTUH
+-- (Tempel tepat di bawah Part 2 / 4)
+-- ==========================================
 
--- ==========================================
--- SIMPLIFIED ONE-SHOT NPC SWING + AUDITED PROXY AUTO-BUYER (FIX #5: 12x STEP-DOWN)
--- ==========================================
-local Stock = {}
+-- High-Vol One-Shot NPC Swing (vol >= 0.10 · 60% saat Maxed · Zero DCA) & 1.5s Proxy Snipe (12x Step-Down)
 do
-    local NpcStockMap = {}
-    local NpcStockCount = 0
+    local NpcStockMap, NpcStockCount = {}, 0
     local npcSrc = (type(GameConfig.NPC_STOCKS) == "table" and #GameConfig.NPC_STOCKS > 0)
-        and GameConfig.NPC_STOCKS
-        or FallbackConfig.NPC_STOCKS
-
+        and GameConfig.NPC_STOCKS or FallbackConfig.NPC_STOCKS
     for _, s in ipairs(npcSrc) do
         if type(s) == "table" and type(s.sym) == "string" and tonumber(s.base) then
             NpcStockMap[s.sym] = {
-                sym = s.sym,
-                key = "npc:" .. s.sym,
-                name = tostring(s.name or s.sym),
-                base = tonumber(s.base),
-                vol = tonumber(s.vol) or 0.10,
+                sym = s.sym, key = "npc:" .. s.sym, name = tostring(s.name or s.sym),
+                base = tonumber(s.base), vol = tonumber(s.vol) or 0.10,
             }
             NpcStockCount = NpcStockCount + 1
         end
     end
 
-    local function getCompanyStockBook(cid)
-        local book = Runtime.StockState[cid]
-        if not book then
-            book = {
-                lastSellTick = {},
-                lastTickSeen = nil,
-            }
-            Runtime.StockState[cid] = book
-        end
-        return book
+    local function getBook(cid)
+        local b = Runtime.StockState[cid]
+        if not b then b = { lastSellTick = {}, lastTickSeen = nil }; Runtime.StockState[cid] = b end
+        return b
     end
 
-    function Stock.parseProxyWhitelist(rawStr)
-        local tokens = {}
-        local count = 0
-        if type(rawStr) ~= "string" or rawStr == "" then
-            return tokens, 0
-        end
-        for part in rawStr:gmatch("[^,;\n]+") do
+    function Stock.parseProxyWhitelist(raw)
+        local tokens, cnt = {}, 0
+        if type(raw) ~= "string" or raw == "" then return tokens, 0 end
+        for part in raw:gmatch("[^,;\n]+") do
             local clean = string.lower((part:gsub("^%s+", ""):gsub("%s+$", "")))
-            if clean ~= "" and not tokens[clean] then
-                tokens[clean] = true
-                count = count + 1
+            if clean ~= "" and not tokens[clean] then tokens[clean] = true; cnt = cnt + 1 end
+        end
+        return tokens, cnt
+    end
+
+    function Stock.resetProxyRetryCooldowns()
+        for k in pairs(Runtime.Cooldowns) do
+            if type(k) == "string" and k:sub(1, 14) == "ProxyBuyRetry_" then
+                Runtime.Cooldowns[k] = nil
             end
         end
-        return tokens, count
+        Runtime.Cooldowns["ProxyBuyer"] = nil
     end
 
     function Stock.extractMarket(data)
         local out = {}
         if type(data) ~= "table" then return out end
-
         for _, v in ipairs(data) do
             if type(v) == "table" and v.kind == "npc" then
                 local sym = tostring(v.sym or "")
-                local npcDef = NpcStockMap[sym]
-                local price = tonumber(v.price)
-                if npcDef and price and price > 0 then
-                    local key = (type(v.key) == "string" and v.key ~= "") and v.key or npcDef.key
+                local def, price = NpcStockMap[sym], tonumber(v.price)
+                if def and price and price > 0 then
                     out[sym] = {
-                        sym = sym,
-                        key = key,
-                        name = tostring(v.name or npcDef.name),
-                        price = price,
-                        base = npcDef.base,
-                        vol = npcDef.vol,
-                        ratio = price / npcDef.base,
-                        change = tonumber(v.change) or 0,
-                        change30 = tonumber(v.change30) or 0,
-                        yield = tonumber(v.yield) or 0,
+                        sym = sym, key = (type(v.key) == "string" and v.key ~= "") and v.key or def.key,
+                        name = tostring(v.name or def.name), price = price, base = def.base, vol = def.vol,
+                        ratio = price / def.base, change = tonumber(v.change) or 0,
+                        change30 = tonumber(v.change30) or 0, yield = tonumber(v.yield) or 0,
                     }
                 end
             end
@@ -3936,12 +2827,13 @@ do
         return out
     end
 
-    function Stock.getMarketData(forceRefresh)
+    function Stock.getMarketData(force)
         local now = os.clock()
-        if not forceRefresh and type(Runtime.CachedRawMarket) == "table" and (now - Runtime.CachedMarketTime) <= 4.0 then
+        local maxAge = (Settings.AutoBuyProxy and Settings.ProxyWhitelist ~= "") and 1.5 or 4.0
+        if not force and type(Runtime.CachedRawMarket) == "table" and (now - Runtime.CachedMarketTime) <= maxAge then
             return Runtime.CachedMarket, Runtime.CachedRawMarket
         end
-        local raw = safeInvoke("GetMarket")
+        local raw = U.safeInvoke("GetMarket")
         if type(raw) == "table" then
             Runtime.CachedRawMarket = raw
             Runtime.CachedMarket = Stock.extractMarket(raw)
@@ -3951,10 +2843,8 @@ do
         return Runtime.CachedMarket, Runtime.CachedRawMarket
     end
 
-    function Stock.getMarketPrices(forceRefresh)
-        local npcPrices = Stock.getMarketData(forceRefresh)
-        return npcPrices
-    end
+    function Stock.getMarketPrices(force) return (Stock.getMarketData(force)) end
+    function Stock.getNpcCount() return NpcStockCount end
 
     function Stock.extractHoldings(holdings)
         local out = {}
@@ -3962,27 +2852,17 @@ do
         for _, v in ipairs(holdings) do
             if type(v) == "table" and v.kind == "npc" then
                 local sym = tostring(v.sym or "")
-                if sym == "" and type(v.key) == "string" then
-                    sym = v.key:match("^npc:(.+)$") or ""
-                end
-                local npcDef = NpcStockMap[sym]
-                local shares = math.floor(tonumber(v.shares) or 0)
-                if npcDef and shares > 0 then
-                    local price = tonumber(v.price) or npcDef.base
-                    local totalCost = tonumber(v.cost) or (shares * price)
-                    local totalVal = tonumber(v.value) or (shares * price)
-                    local gain = tonumber(v.gain) or (totalVal - totalCost)
-                    local avgPrice = (totalCost > 0 and shares > 0) and (totalCost / shares) or price
+                if sym == "" and type(v.key) == "string" then sym = v.key:match("^npc:(.+)$") or "" end
+                local def, shares = NpcStockMap[sym], math.floor(tonumber(v.shares) or 0)
+                if def and shares > 0 then
+                    local price = tonumber(v.price) or def.base
+                    local cost = tonumber(v.cost) or (shares * price)
+                    local val = tonumber(v.value) or (shares * price)
+                    local avg = (cost > 0 and shares > 0) and (cost / shares) or price
                     out[sym] = {
-                        sym = sym,
-                        key = (type(v.key) == "string" and v.key ~= "") and v.key or npcDef.key,
-                        shares = shares,
-                        price = price,
-                        value = totalVal,
-                        cost = totalCost,
-                        gain = gain,
-                        avgPrice = avgPrice,
-                        dividend = tonumber(v.dividend) or 0,
+                        sym = sym, key = (type(v.key) == "string" and v.key ~= "") and v.key or def.key,
+                        shares = shares, price = price, value = val, cost = cost, avgPrice = avg,
+                        gain = tonumber(v.gain) or (val - cost), dividend = tonumber(v.dividend) or 0,
                     }
                 end
             end
@@ -3991,8 +2871,7 @@ do
     end
 
     function Stock.extractProxyHoldings(holdings)
-        local out = {}
-        local totalVal, count = 0, 0
+        local out, totalVal, cnt = {}, 0, 0
         if type(holdings) ~= "table" then return out, 0, 0 end
         for _, v in ipairs(holdings) do
             if type(v) == "table" and v.kind ~= "npc" then
@@ -4000,108 +2879,101 @@ do
                 if shares > 0 then
                     local key = tostring(v.key or v.sym or v.name or "")
                     local val = tonumber(v.value) or (shares * (tonumber(v.price) or 0))
-                    out[key] = {
-                        key = key,
-                        sym = tostring(v.sym or ""),
-                        name = tostring(v.name or key),
-                        shares = shares,
-                        value = val,
-                    }
-                    totalVal = totalVal + val
-                    count = count + 1
+                    out[key] = { key = key, sym = tostring(v.sym or ""), name = tostring(v.name or key), shares = shares, value = val }
+                    totalVal, cnt = totalVal + val, cnt + 1
                 end
             end
         end
-        return out, count, totalVal
+        return out, cnt, totalVal
     end
 
-    function Stock.getNpcCount()
-        return NpcStockCount
+    local function getEffAlloc(state)
+        local basePct = math.clamp(U.roundStep(tonumber(Settings.StockAllocPct) or 0.20, 0.05), 0.05, 1.00)
+        if type(state) ~= "table" then return basePct end
+        local cid = U.getCid(state)
+        local isMaxed = (state.isSub == true)
+            and (Runtime.SubTelemetry[cid] and Runtime.SubTelemetry[cid].isFullyMaxed == true)
+            or (state.isSub ~= true and Runtime.MainIsMaxed == true)
+        if isMaxed and not (state.isSub ~= true and Runtime.MainNeedsEmpireCash and Settings.AutoMegaproject) then
+            return math.max(basePct, 0.60)
+        end
+        return basePct
     end
 
-    local function computeStockBudget(state, allocPct)
-        local cid = getCid(state)
-        local isSub = (state.isSub == true)
+    local function computeBudget(state, allocPct)
+        local cid, isSub = U.getCid(state), (state.isSub == true)
         local rawCash = tonumber(state.cash) or 0
         local spent = (Runtime.LocalSpentCid == cid) and Runtime.LocalSpentCash or 0
-        local effectiveCash = math.max(0, rawCash - spent)
-        local opCushion = getOperatingCushion(state)
+        local effCash = math.max(0, rawCash - spent)
         local dirFloor = (Settings.KeepDirectorMood and not isSub) and (tonumber(Runtime.DirectorCashFloor.main) or 0) or 0
-        local unitCount = type(state.units) == "table" and countEntries(state.units) or 0
-        local starterSubFloor = (isSub and Settings.AutoBuild and unitCount < 2) and 25000 or 0
-        local reserveFloor = (allocPct >= 0.95) and 0 or (rawCash * Settings.ReservePct)
-        local safeCashNow = math.max(0, effectiveCash - math.max(reserveFloor, opCushion, dirFloor, starterSubFloor))
-        local cycleAllocBudget = math.floor(safeCashNow * allocPct)
-        return safeCashNow, cycleAllocBudget
+        local starterFloor = (isSub and Settings.AutoBuild and U.countEntries(state.units) < 2) and 25000 or 0
+        local resFloor = (allocPct >= 0.95) and 0 or (rawCash * Settings.ReservePct)
+        local safeCash = math.max(0, effCash - math.max(resFloor, U.getOperatingCushion(state), dirFloor, starterFloor))
+        return safeCash, math.floor(safeCash * allocPct)
+    end
+
+    function Stock.getSummarySnapshot(state, prices)
+        state = state or Runtime.LatestState
+        if type(state) ~= "table" then return nil end
+        prices = prices or Runtime.CachedMarket
+        local held = Stock.extractHoldings(state.holdings)
+        local _, pCnt, pVal = Stock.extractProxyHoldings(state.holdings)
+        local _, wlCnt = Stock.parseProxyWhitelist(Settings.ProxyWhitelist)
+        local fee = tonumber(GameConfig.SHARE_FEE) or 0.0025
+        local allocPct = getEffAlloc(state)
+        local _, budget = computeBudget(state, allocPct)
+
+        local portVal, heldCnt, bestDip, topSym, topPct = 0, 0, nil, nil, -math.huge
+        if type(prices) == "table" then
+            for sym, info in pairs(prices) do
+                if not held[sym] and info.vol >= 0.10 and (not bestDip or info.ratio < bestDip.ratio) then bestDip = info end
+                local h = held[sym]
+                if h and h.shares > 0 then
+                    heldCnt = heldCnt + 1
+                    local lv = h.shares * info.price
+                    portVal = portVal + lv
+                    local np = (h.cost > 0) and (((lv * (1 - fee)) / h.cost) - 1) or 0
+                    if np > topPct then topPct, topSym = np, sym end
+                end
+            end
+        else
+            for _, h in pairs(held) do heldCnt, portVal = heldCnt + 1, portVal + h.value end
+        end
+
+        return {
+            heldCnt = heldCnt, npcCount = NpcStockCount, portVal = portVal,
+            bestDip = bestDip, topSym = topSym, topPct = topPct,
+            allocPct = allocPct, budget = budget,
+            proxyHeldCnt = pCnt, proxyHeldVal = pVal, wlCount = wlCnt,
+        }
     end
 
     function Stock.refreshMonitorUI(state, prices)
         if Runtime.IsCyclingSubs then return end
         state = state or Runtime.LatestState
-        if type(state) ~= "table" then return end
-        prices = prices or Runtime.CachedMarket
+        local sm = Stock.getSummarySnapshot(state, prices)
+        if not sm then return end
 
-        local isSub = (state.isSub == true)
-        local held = Stock.extractHoldings(state.holdings)
-        local _, proxyHeldCnt, proxyHeldVal = Stock.extractProxyHoldings(state.holdings)
-        local fee = tonumber(GameConfig.SHARE_FEE) or 0.0025
-        local allocPct = math.clamp(roundStep(tonumber(Settings.StockAllocPct) or 0.20, 0.05), 0.05, 1.00)
         local dipPct = math.clamp(tonumber(Settings.StockBuyDipPct) or 0.90, 0.75, 0.96)
         local minTP = math.clamp(tonumber(Settings.StockSellMinProfitPct) or 0.05, 0.05, 0.30)
-        local _, cycleAllocBudget = computeStockBudget(state, allocPct)
+        local scope = (state.isSub == true) and ("[" .. tostring(state.name or "Sub") .. "] ") or ""
 
-        local currentPortfolioVal, heldCount = 0, 0
-        local bestDip, bestProfitSym, bestProfitPct = nil, nil, -math.huge
-
-        if type(prices) == "table" then
-            for sym, info in pairs(prices) do
-                if not held[sym] and (not bestDip or info.ratio < bestDip.ratio) then
-                    bestDip = info
-                end
-                local h = held[sym]
-                if h and h.shares > 0 then
-                    heldCount = heldCount + 1
-                    local liveVal = h.shares * info.price
-                    currentPortfolioVal = currentPortfolioVal + liveVal
-                    local netProfitPct = (h.cost > 0) and (((liveVal * (1 - fee)) / h.cost) - 1) or 0
-                    if netProfitPct > bestProfitPct then
-                        bestProfitPct = netProfitPct
-                        bestProfitSym = sym
-                    end
-                end
-            end
-        else
-            for _, h in pairs(held) do
-                heldCount = heldCount + 1
-                currentPortfolioVal = currentPortfolioVal + h.value
-            end
-        end
-
-        local scopeLabel = isSub and ("[" .. tostring(state.name or "Sub") .. "] ") or ""
         if UI.MarketInfoLabel and UI.MarketInfoLabel.Parent then
-            if bestDip then
-                UI.MarketInfoLabel.Text = string.format(
-                    "%sBest Dip: %s (%s | %.0f%%)  ·  Held: %d/%d (No-DCA)",
-                    scopeLabel, bestDip.sym, formatSharePrice(bestDip.price), bestDip.ratio * 100, heldCount, NpcStockCount
-                )
-            else
-                UI.MarketInfoLabel.Text = string.format("%sNPC Swing: %d/%d Held (No-DCA)", scopeLabel, heldCount, NpcStockCount)
-            end
+            UI.MarketInfoLabel.Text = sm.bestDip
+                and string.format("%sBest Dip (Hi-Vol): %s (%s | %.0f%%) · Held: %d/%d", scope, sm.bestDip.sym, U.formatSharePrice(sm.bestDip.price), sm.bestDip.ratio * 100, sm.heldCnt, sm.npcCount)
+                or string.format("%sNPC Swing (Hi-Vol): %d/%d Held (No-DCA)", scope, sm.heldCnt, sm.npcCount)
         end
         if UI.MarketSubLabel and UI.MarketSubLabel.Parent then
-            local plTxt = bestProfitSym and string.format("Top: %s (%s%.1f%%)", bestProfitSym, bestProfitPct >= 0 and "+" or "", bestProfitPct * 100) or "Top: --"
-            local subModeStr = Settings.SubAutoStocks and "Main+Subs" or "Main Only"
+            local plTxt = sm.topSym and string.format("Top: %s (%s%.1f%%)", sm.topSym, sm.topPct >= 0 and "+" or "", sm.topPct * 100) or "Top: --"
             UI.MarketSubLabel.Text = string.format(
                 "Alloc %.0f%% (%s | Dip<=%.0f%% | TP +%.0f%%): %s · Port: %s · %s",
-                allocPct * 100, subModeStr, dipPct * 100, minTP * 100, formatMoney(cycleAllocBudget), formatMoney(currentPortfolioVal), plTxt
+                sm.allocPct * 100, Settings.SubAutoStocks and "Main+Subs" or "Main Only", dipPct * 100, minTP * 100, U.formatMoney(sm.budget), U.formatMoney(sm.portVal), plTxt
             )
         end
         if UI.ProxyStatusLabel and UI.ProxyStatusLabel.Parent then
-            local _, wlCount = Stock.parseProxyWhitelist(Settings.ProxyWhitelist)
-            local pState = Settings.AutoBuyProxy and "AKTIF" or "OFF"
             UI.ProxyStatusLabel.Text = string.format(
                 "Proxy Hold [%s]: %d target · Pegang %d saham (%s) · Never Auto-Sell",
-                pState, wlCount, proxyHeldCnt, formatMoney(proxyHeldVal)
+                Settings.AutoBuyProxy and "SNIPE 1.5s" or "OFF", sm.wlCount, sm.proxyHeldCnt, U.formatMoney(sm.proxyHeldVal)
             )
         end
     end
@@ -4109,552 +2981,346 @@ do
     function Stock.runTrader(state)
         if type(state) ~= "table" then return false end
         local isSub = (state.isSub == true)
-        if isSub and not Settings.SubAutoStocks then
-            return false
-        end
-
-        local cid = getCid(state)
-        if onCooldown("StockTrader_" .. cid, 4.5) then
-            return false
-        end
+        if isSub and not Settings.SubAutoStocks then return false end
+        local cid = U.getCid(state)
+        if U.onCooldown("StockTrader_" .. cid, 4.5) then return false end
 
         local prices = Stock.getMarketPrices(false)
         if type(prices) ~= "table" or next(prices) == nil then return false end
 
-        local held = Stock.extractHoldings(state.holdings)
-        local book = getCompanyStockBook(cid)
+        local held, book = Stock.extractHoldings(state.holdings), getBook(cid)
         local curTick = tonumber(state.tick) or 0
-        local fee = tonumber(GameConfig.SHARE_FEE) or 0.0025
-        local totalSharesCap = tonumber(GameConfig.TOTAL_SHARES) or 1000000000
-        local tag = isSub and ("[" .. tostring(state.name or "Sub") .. "] ") or ""
-
-        if book.lastTickSeen and curTick < book.lastTickSeen then
-            table.clear(book.lastSellTick)
-        end
+        if book.lastTickSeen and curTick < book.lastTickSeen then table.clear(book.lastSellTick) end
         book.lastTickSeen = curTick
 
-        local allocPct = math.clamp(roundStep(tonumber(Settings.StockAllocPct) or 0.20, 0.05), 0.05, 1.00)
-        local safeCashNow, cycleAllocBudget = computeStockBudget(state, allocPct)
+        local fee = tonumber(GameConfig.SHARE_FEE) or 0.0025
+        local shareCap = tonumber(GameConfig.TOTAL_SHARES) or 1000000000
+        local compLabel = isSub and tostring(state.name or "Sub") or "Main"
+        local tag = isSub and ("[" .. compLabel .. "] ") or ""
+        local allocPct = getEffAlloc(state)
+        local safeCash, budget = computeBudget(state, allocPct)
 
-        if not Runtime.IsCyclingSubs then
-            Stock.refreshMonitorUI(state, prices)
-        end
-
+        if not Runtime.IsCyclingSubs then Stock.refreshMonitorUI(state, prices) end
         if not Settings.AutoStocks then return false end
 
-        local minSellProfit = math.clamp(tonumber(Settings.StockSellMinProfitPct) or 0.05, 0.05, 0.30)
-        local buyDipPct = math.clamp(tonumber(Settings.StockBuyDipPct) or 0.90, 0.75, 0.96)
-        local tradedAny = false
-        local soldAny = false
-        local prevStateTime = Runtime.LastStateTime
+        local minTP = math.clamp(tonumber(Settings.StockSellMinProfitPct) or 0.05, 0.05, 0.30)
+        local dipPct = math.clamp(tonumber(Settings.StockBuyDipPct) or 0.90, 0.75, 0.96)
+        local traded, soldAny, prevTime = false, false, Runtime.LastStateTime
 
-        -- FASE 1: INSTANT 100% TAKE-PROFIT
-        local sellQueue = {}
+        -- Fase 1: Instant 100% Take-Profit
+        local sells = {}
         for sym, h in pairs(held) do
             local info = prices[sym]
             if info and h.shares > 0 and h.cost > 0 then
-                local liveVal = h.shares * info.price
-                local netProfitPct = ((liveVal * (1 - fee)) / h.cost) - 1
-                if netProfitPct >= minSellProfit then
-                    table.insert(sellQueue, {
-                        sym = sym,
-                        key = info.key,
-                        info = info,
-                        liveVal = liveVal,
-                        netProfitPct = netProfitPct,
-                    })
-                end
+                local lv = h.shares * info.price
+                local np = ((lv * (1 - fee)) / h.cost) - 1
+                if np >= minTP then table.insert(sells, { sym = sym, key = info.key, info = info, lv = lv, np = np }) end
             end
         end
+        table.sort(sells, function(a, b) return a.np > b.np end)
 
-        table.sort(sellQueue, function(a, b)
-            return a.netProfitPct > b.netProfitPct
-        end)
-
-        for _, item in ipairs(sellQueue) do
-            local ok, r2, r3 = safeInvoke("SellShares", item.key, 1.0)
+        for _, it in ipairs(sells) do
+            local ok, r2, r3 = U.safeInvoke("SellShares", it.key, 1.0)
             if ok == true then
-                tradedAny = true
-                soldAny = true
-                local cashGot = (r2 == nil) and tonumber(r3) or tonumber(r2)
-                local proceeds = cashGot or (item.liveVal * (1 - fee))
-                safeCashNow = safeCashNow + proceeds
-                cycleAllocBudget = math.floor(safeCashNow * allocPct)
-                book.lastSellTick[item.sym] = curTick
-                held[item.sym] = nil
-
-                pushLog(string.format(
-                    "%sSELL ALL %s @ %s (+%.1f%% | +%s)",
-                    tag, item.sym, formatSharePrice(item.info.price), item.netProfitPct * 100, formatMoney(proceeds)
-                ))
-                task.wait(0.12)
-            else
-                local errKey = "SellErr_" .. cid .. "_" .. item.sym
-                if isCooldownReady(errKey) then
-                    setCooldown(errKey, 30)
-                    pushLog(string.format("%sSell %s err: %s", tag, item.sym, tostring(r2)))
-                end
+                traded, soldAny = true, true
+                local got = ((r2 == nil) and tonumber(r3) or tonumber(r2)) or (it.lv * (1 - fee))
+                safeCash = safeCash + got
+                budget = math.floor(safeCash * allocPct)
+                book.lastSellTick[it.sym], held[it.sym] = curTick, nil
+                U.setBotActivity(string.format("[%s] TP Saham %s (+%.1f%% | +%s)", compLabel, it.sym, it.np * 100, U.formatMoney(got)))
+                U.pushLog(string.format("%sSELL ALL %s @ %s (+%.1f%% | +%s)", tag, it.sym, U.formatSharePrice(it.info.price), it.np * 100, U.formatMoney(got)))
+                task.wait(0.10)
+            elseif U.isCooldownReady("SellErr_" .. cid .. "_" .. it.sym) then
+                U.setCooldown("SellErr_" .. cid .. "_" .. it.sym, 30)
+                U.pushLog(string.format("%sSell %s err: %s", tag, it.sym, tostring(r2)))
             end
         end
 
-        -- FASE 2: ONE-SHOT SWING ENTRY (ZERO DCA)
-        local pauseMainBuysForEmpire = (not isSub) and Runtime.MainNeedsEmpireCash and Settings.AutoMegaproject
-        if not pauseMainBuysForEmpire and cycleAllocBudget >= 100 and safeCashNow >= 100 then
-            local deepCutRatio = (buyDipPct <= 0.82) and buyDipPct or math.min(0.84, buyDipPct - 0.03)
-            local buyQueue = {}
-
+        -- Fase 2: One-Shot High-Vol Entry (vol >= 0.10, Zero DCA)
+        local empireHold = (not isSub) and Runtime.MainNeedsEmpireCash and Settings.AutoMegaproject
+        if not empireHold and budget >= 100 and safeCash >= 100 then
+            local deepCut = (dipPct <= 0.82) and dipPct or math.min(0.84, dipPct - 0.03)
+            local buys = {}
             for sym, info in pairs(prices) do
-                if not held[sym] then
-                    local lastSellTick = book.lastSellTick[sym]
-                    local justSold = (lastSellTick ~= nil) and ((curTick - lastSellTick) < 2)
-                    if not justSold and info.ratio <= buyDipPct then
-                        local isSuperDeep = (info.ratio <= deepCutRatio)
-                        local isStabilizing = (info.change >= 0) or (info.change30 <= -0.06 and info.change >= -0.005)
-                        if isSuperDeep or isStabilizing then
-                            local score = ((1 - info.ratio) * 200) + (info.vol * 75) + (isSuperDeep and 30 or 0)
-                            table.insert(buyQueue, {
-                                sym = sym,
-                                key = info.key,
-                                info = info,
-                                score = score,
-                            })
+                if not held[sym] and info.vol >= 0.10 then
+                    local ls = book.lastSellTick[sym]
+                    if (not ls or (curTick - ls) >= 2) and info.ratio <= dipPct then
+                        local superDeep = info.ratio <= deepCut
+                        local stable = (info.change >= 0) or (info.change30 <= -0.06 and info.change >= -0.005)
+                        if superDeep or stable then
+                            table.insert(buys, { sym = sym, key = info.key, info = info, score = ((1 - info.ratio) * 200) + (info.vol * 110) + (superDeep and 30 or 0) })
                         end
                     end
                 end
             end
+            table.sort(buys, function(a, b) return a.score > b.score end)
 
-            if #buyQueue > 0 then
-                table.sort(buyQueue, function(a, b)
-                    return a.score > b.score
-                end)
-
-                local remainingBudget = math.min(cycleAllocBudget, safeCashNow)
-                local maxPicks = math.min(#buyQueue, (allocPct >= 0.95) and 4 or 3)
-
-                for i = 1, maxPicks do
-                    if remainingBudget < 100 then break end
-                    local cand = buyQueue[i]
-                    local slotsLeft = (maxPicks - i) + 1
-                    local targetCash = math.floor(remainingBudget / slotsLeft)
-                    local maxCashForCap = math.floor((totalSharesCap * cand.info.price) / math.max(0.01, 1 - fee))
-                    local spendDollars = math.floor(math.min(remainingBudget, math.max(100, targetCash), maxCashForCap))
-
-                    if spendDollars >= 100 then
-                        local ok, r2, r3, r4 = safeInvoke("BuyShares", cand.key, spendDollars)
-                        if ok == true then
-                            tradedAny = true
-                            local cashUsed = (r2 == nil) and tonumber(r4) or tonumber(r3)
-                            local actualSpent = cashUsed or spendDollars
-                            trackSpend(state, actualSpent, false)
-                            remainingBudget = math.max(0, remainingBudget - actualSpent)
-                            safeCashNow = math.max(0, safeCashNow - actualSpent)
-
-                            pushLog(string.format(
-                                "%sSWING BUY %s %s @ %s (%.0f%% base)",
-                                tag, cand.sym, formatMoney(actualSpent), formatSharePrice(cand.info.price), cand.info.ratio * 100
-                            ))
-                            task.wait(0.12)
-                        else
-                            local errKey = "BuyErr_" .. cid .. "_" .. cand.sym
-                            if isCooldownReady(errKey) then
-                                setCooldown(errKey, 30)
-                                pushLog(string.format("%sBuy %s err: %s", tag, cand.sym, tostring(r2)))
-                            end
-                        end
+            local rem = math.min(budget, safeCash)
+            local maxPicks = math.min(#buys, (allocPct >= 0.60) and 4 or 3)
+            for i = 1, maxPicks do
+                if rem < 100 then break end
+                local c = buys[i]
+                local capCash = math.floor((shareCap * c.info.price) / math.max(0.01, 1 - fee))
+                local spend = math.floor(math.min(rem, math.max(100, math.floor(rem / (maxPicks - i + 1))), capCash))
+                if spend >= 100 then
+                    local ok, r2, r3, r4 = U.safeInvoke("BuyShares", c.key, spend)
+                    if ok == true then
+                        traded = true
+                        local used = ((r2 == nil) and tonumber(r4) or tonumber(r3)) or spend
+                        U.trackSpend(state, used, false)
+                        rem, safeCash = math.max(0, rem - used), math.max(0, safeCash - used)
+                        U.setBotActivity(string.format("[%s] Swing Buy %s (%s)", compLabel, c.sym, U.formatMoney(used)))
+                        U.pushLog(string.format("%sSWING BUY %s %s @ %s (%.0f%% base)", tag, c.sym, U.formatMoney(used), U.formatSharePrice(c.info.price), c.info.ratio * 100))
+                        task.wait(0.10)
+                    elseif U.isCooldownReady("BuyErr_" .. cid .. "_" .. c.sym) then
+                        U.setCooldown("BuyErr_" .. cid .. "_" .. c.sym, 30)
+                        U.pushLog(string.format("%sBuy %s err: %s", tag, c.sym, tostring(r2)))
                     end
                 end
             end
         end
 
-        if soldAny then
-            waitForStateUpdate(prevStateTime, 0.45, cid)
-        end
-        return tradedAny
+        if soldAny then U.waitForStateUpdate(prevTime, 0.45, cid) end
+        return traded
     end
 
-    -- ==========================================
-    -- AUDITED PROXY STOCK AUTO-BUYER (WHITELIST, MAIN ONLY, PERMANENT HOLD, 12x STEP-DOWN)
-    -- ==========================================
-    local function entryMatchesWhitelist(entry, wlTokens)
-        local fields = {
-            entry.sym,
-            entry.name,
-            entry.owner,
-            entry.ownerName,
-            entry.playerName,
-            entry.displayName,
-            entry.username,
-            entry.userId,
-            entry.ownerId,
-            entry.playerId,
-            entry.uid,
-            entry.companyId,
-            entry.key,
-        }
-        for _, f in ipairs(fields) do
+    local function matchesWhitelist(e, wl)
+        for _, f in ipairs({ e.sym, e.name, e.owner, e.ownerName, e.playerName, e.displayName, e.username, e.userId, e.ownerId, e.playerId, e.uid, e.companyId, e.key }) do
             if f ~= nil then
                 local low = string.lower((tostring(f):gsub("^%s+", ""):gsub("%s+$", "")))
                 if low ~= "" then
-                    if wlTokens[low] then
-                        return true
-                    end
+                    if wl[low] then return true end
                     local stripped = low:match("^[^:]+:(.+)$")
-                    if stripped and wlTokens[stripped] then
-                        return true
-                    end
+                    if stripped and wl[stripped] then return true end
                 end
             end
         end
         return false
     end
 
-    local function isFloatCapError(msg)
+    local function isFloatErr(msg)
         if type(msg) ~= "string" then return false end
-        local low = string.lower(msg)
-        if low:find("cash") or low:find("money") or low:find("fund") or low:find("afford") then
-            return false
-        end
-        return low:find("share") ~= nil
-            or low:find("float") ~= nil
-            or low:find("avail") ~= nil
-            or low:find("left") ~= nil
-            or low:find("remain") ~= nil
-            or low:find("exceed") ~= nil
-            or low:find("limit") ~= nil
-            or low:find("max") ~= nil
+        local l = string.lower(msg)
+        if l:find("cash") or l:find("money") or l:find("fund") or l:find("afford") then return false end
+        return l:find("share") or l:find("float") or l:find("avail") or l:find("left") or l:find("remain") or l:find("exceed") or l:find("limit") or l:find("max")
     end
 
     function Stock.runProxyBuyer(state)
-        if not Settings.AutoBuyProxy then return false end
-        if type(state) ~= "table" or state.isSub == true then return false end
-
-        local wlTokens, wlCount = Stock.parseProxyWhitelist(Settings.ProxyWhitelist)
-        if wlCount == 0 then return false end
-        if onCooldown("ProxyBuyer", 4.5) then return false end
+        if not Settings.AutoBuyProxy or type(state) ~= "table" or state.isSub == true then return false end
+        local wl, wlCnt = Stock.parseProxyWhitelist(Settings.ProxyWhitelist)
+        if wlCnt == 0 or U.onCooldown("ProxyBuyer", 1.5) then return false end
 
         local _, rawMarket = Stock.getMarketData(false)
         if type(rawMarket) ~= "table" or #rawMarket == 0 then return false end
 
-        local cid = getCid(state)
+        local cid = U.getCid(state)
         local myUid = tostring((LocalPlayer and LocalPlayer.UserId) or "")
         local myName = string.lower(tostring((LocalPlayer and LocalPlayer.Name) or ""))
-        local myCompName = string.lower((tostring(state.name or ""):gsub("^%s+", ""):gsub("%s+$", "")))
+        local myComp = string.lower((tostring(state.name or ""):gsub("^%s+", ""):gsub("%s+$", "")))
         local fee = tonumber(GameConfig.SHARE_FEE) or 0.0025
-
-        local allocPct = math.clamp(roundStep(tonumber(Settings.ProxyAllocPct) or 0.80, 0.05), 0.10, 1.00)
-        local safeCashNow, budget = computeStockBudget(state, allocPct)
-        if budget < 100 or safeCashNow < 100 then return false end
+        local alloc = math.clamp(U.roundStep(tonumber(Settings.ProxyAllocPct) or 0.80, 0.05), 0.10, 1.00)
+        local safeCash, budget = computeBudget(state, alloc)
+        if budget < 100 or safeCash < 100 then return false end
 
         local matches = {}
         for _, v in ipairs(rawMarket) do
             if type(v) == "table" and v.kind ~= "npc" and type(v.key) == "string" and v.key ~= "" then
-                local price = tonumber(v.price) or 0
-                local retryKey = "ProxyBuyRetry_" .. v.key
-
-                if price > 0 and isCooldownReady(retryKey) then
-                    local vOwnerId = v.userId or v.ownerId or v.playerId or v.uid
-                    local vOwnerName = v.owner or v.ownerName or v.playerName or v.username
-                    local vCompName = string.lower((tostring(v.name or ""):gsub("^%s+", ""):gsub("%s+$", "")))
-
-                    local isSelf = (v.mine == true)
-                        or (v.isMine == true)
+                local price, retryKey = tonumber(v.price) or 0, "ProxyBuyRetry_" .. v.key
+                if price > 0 and U.isCooldownReady(retryKey) then
+                    local vUid = v.userId or v.ownerId or v.playerId or v.uid
+                    local vOwn = v.owner or v.ownerName or v.playerName or v.username
+                    local vComp = string.lower((tostring(v.name or ""):gsub("^%s+", ""):gsub("%s+$", "")))
+                    local isSelf = (v.mine == true) or (v.isMine == true)
                         or (v.companyId ~= nil and tostring(v.companyId) == cid)
-                        or (vOwnerId ~= nil and myUid ~= "" and tostring(vOwnerId) == myUid)
-                        or (vOwnerName ~= nil and myName ~= "" and string.lower(tostring(vOwnerName)) == myName)
-                        or (state.ipo and myCompName ~= "" and vCompName == myCompName)
+                        or (vUid ~= nil and myUid ~= "" and tostring(vUid) == myUid)
+                        or (vOwn ~= nil and myName ~= "" and string.lower(tostring(vOwn)) == myName)
+                        or (state.ipo and myComp ~= "" and vComp == myComp)
 
-                    if not isSelf and entryMatchesWhitelist(v, wlTokens) then
-                        local availShares = tonumber(v.available)
-                            or tonumber(v.floatShares)
-                            or tonumber(v.sharesLeft)
-                            or tonumber(v.forSale)
-                            or tonumber(v.freeShares)
-                            or tonumber(v.float)
-                            or tonumber(v.avail)
-                            or tonumber(v.remaining)
-                            or tonumber(v.openShares)
-
-                        if availShares ~= nil and availShares < 1 then
-                            setCooldown(retryKey, 45)
+                    if not isSelf and matchesWhitelist(v, wl) then
+                        local avail = tonumber(v.available) or tonumber(v.floatShares) or tonumber(v.sharesLeft)
+                            or tonumber(v.forSale) or tonumber(v.freeShares) or tonumber(v.float)
+                            or tonumber(v.avail) or tonumber(v.remaining) or tonumber(v.openShares)
+                        if avail ~= nil and avail < 1 then
+                            U.setCooldown(retryKey, 45)
                         else
-                            table.insert(matches, {
-                                key = v.key,
-                                sym = tostring(v.sym or v.name or v.key),
-                                name = tostring(v.name or v.sym or v.key),
-                                price = price,
-                                availShares = availShares,
-                            })
+                            table.insert(matches, { key = v.key, sym = tostring(v.sym or v.name or v.key), price = price, avail = avail })
                         end
                     end
                 end
             end
         end
-
         if #matches == 0 then return false end
+        table.sort(matches, function(a, b) return a.price < b.price end)
 
-        table.sort(matches, function(a, b)
-            return a.price < b.price
-        end)
-
-        local remaining = math.min(budget, safeCashNow)
-        local boughtAny = false
-        local prevStateTime = Runtime.LastStateTime
-
-        for i, target in ipairs(matches) do
-            if remaining < 100 then break end
-            local slotsLeft = (#matches - i) + 1
-            local slice = math.floor(remaining / slotsLeft)
-            local maxCashAvail = target.availShares
-                and math.floor((target.availShares * target.price) / math.max(0.01, 1 - fee))
-                or remaining
-            local spendDollars = math.floor(math.min(remaining, math.max(100, slice), maxCashAvail))
-
-            if spendDollars >= 100 then
-                local ok, r2, r3, r4 = false, nil, nil, nil
-                local tryAmt = spendDollars
-
-                -- Fix #5: Step-down hingga 12x bagi 2 (sampai $100) agar kas $100M+ tetap tembus sisa float kecil
+        local rem, boughtAny, prevTime = math.min(budget, safeCash), false, Runtime.LastStateTime
+        for i, t in ipairs(matches) do
+            if rem < 100 then break end
+            local maxCash = t.avail and math.floor((t.avail * t.price) / math.max(0.01, 1 - fee)) or rem
+            local spend = math.floor(math.min(rem, math.max(100, math.floor(rem / (#matches - i + 1))), maxCash))
+            if spend >= 100 then
+                local ok, r2, r3, r4, tryAmt = false, nil, nil, nil, spend
                 for attempt = 1, 12 do
-                    ok, r2, r3, r4 = safeInvoke("BuyShares", target.key, tryAmt)
-                    if ok == true then
-                        break
-                    end
-                    if attempt < 12 and tryAmt > 100 and isFloatCapError(r2) then
-                        local nextAmt = math.max(100, math.floor(tryAmt * 0.5))
-                        if nextAmt == tryAmt then break end
-                        tryAmt = nextAmt
-                        task.wait(0.05)
-                    else
-                        break
-                    end
+                    ok, r2, r3, r4 = U.safeInvoke("BuyShares", t.key, tryAmt)
+                    if ok == true then break end
+                    if attempt < 12 and tryAmt > 100 and isFloatErr(r2) then
+                        local nxt = math.max(100, math.floor(tryAmt * 0.5))
+                        if nxt == tryAmt then break end
+                        tryAmt = nxt; task.wait(0.05)
+                    else break end
                 end
-
                 if ok == true then
                     boughtAny = true
-                    local cashUsed = (r2 == nil) and tonumber(r4) or tonumber(r3)
-                    local actualSpent = cashUsed or tryAmt
-                    trackSpend(state, actualSpent, false)
-                    remaining = math.max(0, remaining - actualSpent)
-                    if target.availShares and tryAmt >= maxCashAvail then
-                        setCooldown("ProxyBuyRetry_" .. target.key, 15)
-                    end
-                    pushLog(string.format("PROXY BORONG %s (%s) @ %s [HOLD]", target.sym, formatMoney(actualSpent), formatSharePrice(target.price)))
-                    task.wait(0.12)
+                    local used = ((r2 == nil) and tonumber(r4) or tonumber(r3)) or tryAmt
+                    U.trackSpend(state, used, false)
+                    rem = math.max(0, rem - used)
+                    if t.avail and tryAmt >= maxCash then U.setCooldown("ProxyBuyRetry_" .. t.key, 15) end
+                    U.setBotActivity(string.format("Snipe Proxy %s (%s @ %s)", t.sym, U.formatMoney(used), U.formatSharePrice(t.price)))
+                    U.pushLog(string.format("PROXY BORONG %s (%s) @ %s [HOLD]", t.sym, U.formatMoney(used), U.formatSharePrice(t.price)))
+                    task.wait(0.10)
                 else
-                    setCooldown("ProxyBuyRetry_" .. target.key, 45)
-                    local errKey = "ProxyBuyErr_" .. target.key
-                    if isCooldownReady(errKey) then
-                        setCooldown(errKey, 60)
-                        if r2 then
-                            pushLog(string.format("Proxy %s wait: %s", target.sym, tostring(r2)))
-                        end
+                    U.setCooldown("ProxyBuyRetry_" .. t.key, 45)
+                    if U.isCooldownReady("ProxyBuyErr_" .. t.key) then
+                        U.setCooldown("ProxyBuyErr_" .. t.key, 60)
+                        if r2 then U.pushLog(string.format("Proxy %s wait: %s", t.sym, tostring(r2))) end
                     end
                 end
             end
         end
-
         if boughtAny then
-            local updated = waitForStateUpdate(prevStateTime, 0.55, cid)
-            if not Runtime.IsCyclingSubs then
-                Stock.refreshMonitorUI(updated or state, Runtime.CachedMarket)
-            end
+            local upd = U.waitForStateUpdate(prevTime, 0.55, cid)
+            if not Runtime.IsCyclingSubs then Stock.refreshMonitorUI(upd or state, Runtime.CachedMarket) end
         end
         return boughtAny
     end
 end
 
 -- ==========================================
--- EXACT PageGroup SUBSIDIARIES ENGINE (UNCAPPED SEED + ALL-SUBS PARALLEL FUNDING + TURBO CYCLE)
+-- EXACT PageGroup SUBSIDIARIES ENGINE (UNCAPPED SEED + ALL-SUBS FUNDING + 6s TURBO CYCLE)
 -- ==========================================
 do
-    local function getAvailableAcquisitions(state)
+    local function getAvailAcq(state)
         local list = {}
         if type(state.acquisitions) == "table" and #state.acquisitions > 0 then
-            for _, acq in ipairs(state.acquisitions) do
-                if type(acq) == "table" and acq.id ~= nil and acq.owned ~= true and acq.locked ~= true then
-                    local price = tonumber(acq.price) or tonumber(acq.cost) or 0
-                    if price > 0 then
-                        table.insert(list, {
-                            id = tostring(acq.id),
-                            name = tostring(acq.name or acq.id),
-                            cost = price,
-                            estProfit = tonumber(acq.estProfit) or 0,
-                        })
-                    end
+            for _, a in ipairs(state.acquisitions) do
+                if type(a) == "table" and a.id ~= nil and a.owned ~= true and a.locked ~= true then
+                    local cost = tonumber(a.price) or tonumber(a.cost) or 0
+                    if cost > 0 then table.insert(list, { id = tostring(a.id), name = tostring(a.name or a.id), cost = cost, estProfit = tonumber(a.estProfit) or 0 }) end
                 end
             end
         else
-            local worth = LogicHelper.getUnlockWorth(state)
-            local ownedByName = {}
-            local grp = type(state.group) == "table" and state.group or nil
-            if grp and type(grp.companies) == "table" then
-                for _, comp in ipairs(grp.companies) do
-                    if type(comp) == "table" and type(comp.name) == "string" then
-                        ownedByName[string.lower(comp.name)] = true
-                    end
+            local worth, owned = LogicHelper.getUnlockWorth(state), {}
+            if type(state.group) == "table" and type(state.group.companies) == "table" then
+                for _, c in ipairs(state.group.companies) do
+                    if type(c) == "table" and type(c.name) == "string" then owned[string.lower(c.name)] = true end
                 end
             end
-            local cfgList = GameConfig.ACQUISITIONS or FallbackConfig.ACQUISITIONS
-            local prem = (GameConfig.ACQUISITION_PREMIUM or 1.2) + (GameConfig.ACQUISITION_CAPITAL or 0.05)
-            local upgMult = GameConfig.UPGRADE_COST or 0.5
-            for _, def in ipairs(cfgList) do
-                if worth >= (tonumber(def.unlock) or 0) and not ownedByName[string.lower(tostring(def.name or ""))] then
-                    local totalAssets = 0
-                    if type(def.units) == "table" then
-                        for _, u in ipairs(def.units) do
-                            local kDef = getUnitKindDef(u.kind)
-                            local tDef = kDef and kDef.tiers and kDef.tiers[u.tier or 1]
-                            if tDef and tDef.cost then
-                                totalAssets = totalAssets + (tDef.cost * (1 + math.max(0, (u.level or 1) - 1) * upgMult) * (u.count or 1))
-                            end
-                        end
+            local prem, upgM = (GameConfig.ACQUISITION_PREMIUM or 1.2) + (GameConfig.ACQUISITION_CAPITAL or 0.05), GameConfig.UPGRADE_COST or 0.5
+            for _, d in ipairs(GameConfig.ACQUISITIONS or FallbackConfig.ACQUISITIONS) do
+                if worth >= (tonumber(d.unlock) or 0) and not owned[string.lower(tostring(d.name or ""))] then
+                    local tot = 0
+                    for _, u in ipairs(type(d.units) == "table" and d.units or {}) do
+                        local td = U.getUnitKindDef(u.kind) and U.getUnitKindDef(u.kind).tiers[u.tier or 1]
+                        if td and td.cost then tot = tot + (td.cost * (1 + math.max(0, (u.level or 1) - 1) * upgM) * (u.count or 1)) end
                     end
-                    local price = (totalAssets > 0) and math.floor(totalAssets * prem) or math.floor((tonumber(def.unlock) or 500000) * 1.25)
-                    table.insert(list, {
-                        id = tostring(def.id),
-                        name = tostring(def.name or def.id),
-                        cost = price,
-                        estProfit = 0,
-                    })
+                    local price = (tot > 0) and math.floor(tot * prem) or math.floor((tonumber(d.unlock) or 500000) * 1.25)
+                    table.insert(list, { id = tostring(d.id), name = tostring(d.name or d.id), cost = price, estProfit = 0 })
                 end
             end
         end
-
-        table.sort(list, function(a, b)
-            if a.cost ~= b.cost then return a.cost > b.cost end
-            return a.estProfit > b.estProfit
-        end)
+        table.sort(list, function(a, b) return (a.cost ~= b.cost) and (a.cost > b.cost) or (a.estProfit > b.estProfit) end)
         return list
     end
 
-    local function getNextGroupName(state)
-        local usedNames = {}
+    local function nextGroupName(state)
+        local used = {}
         if type(state) == "table" then
-            if type(state.name) == "string" then
-                usedNames[string.lower((state.name:gsub("^%s+", ""):gsub("%s+$", "")))] = true
-            end
-            local grp = state.group
-            if type(grp) == "table" and type(grp.companies) == "table" then
-                for _, comp in ipairs(grp.companies) do
-                    if type(comp) == "table" and type(comp.name) == "string" then
-                        usedNames[string.lower((comp.name:gsub("^%s+", ""):gsub("%s+$", "")))] = true
-                    end
+            if type(state.name) == "string" then used[string.lower((state.name:gsub("^%s+", ""):gsub("%s+$", "")))] = true end
+            if type(state.group) == "table" and type(state.group.companies) == "table" then
+                for _, c in ipairs(state.group.companies) do
+                    if type(c) == "table" and type(c.name) == "string" then used[string.lower((c.name:gsub("^%s+", ""):gsub("%s+$", "")))] = true end
                 end
             end
         end
-
-        local startIdx = math.clamp(tonumber(Runtime.GroupNameIdx) or 1, 1, 26)
-        for offset = 0, 25 do
-            local idx = ((startIdx - 1 + offset) % 26) + 1
-            local candidate = "Group " .. string.char(64 + idx)
-            if not usedNames[string.lower(candidate)] then
-                return candidate, idx
-            end
+        local sIdx = math.clamp(tonumber(Runtime.GroupNameIdx) or 1, 1, 26)
+        for off = 0, 25 do
+            local idx = ((sIdx - 1 + off) % 26) + 1
+            local cand = "Group " .. string.char(64 + idx)
+            if not used[string.lower(cand)] then return cand, idx end
         end
         return "Group A", 1
     end
 
-    local function exactTransferCash(fromId, toId, amount)
-        amount = math.floor(tonumber(amount) or 0)
-        if amount < 1000 or not fromId or not toId or tostring(fromId) == tostring(toId) then
-            return false, "Invalid transfer target/amount", 0
-        end
-        local ok, errMsg, movedAmt = safeInvoke("TransferCash", tostring(fromId), tostring(toId), amount)
-        if ok == true then
-            return true, nil, tonumber(movedAmt) or amount
-        end
-        return false, errMsg, 0
+    local function transferCash(fromId, toId, amt)
+        amt = math.floor(tonumber(amt) or 0)
+        if amt < 1000 or not fromId or not toId or tostring(fromId) == tostring(toId) then return false, "Invalid", 0 end
+        local ok, err, moved = U.safeInvoke("TransferCash", tostring(fromId), tostring(toId), amt)
+        if ok == true then return true, nil, tonumber(moved) or amt end
+        return false, err, 0
     end
 
-    local function getPairCostForTier(tier)
-        local facDef = getUnitKindDef("factory")
-        local stDef = getUnitKindDef("store")
-        local fCost = (facDef and facDef.tiers and facDef.tiers[tier] and tonumber(facDef.tiers[tier].cost)) or 0
-        local sCost = (stDef and stDef.tiers and stDef.tiers[tier] and tonumber(stDef.tiers[tier].cost)) or 0
-        return fCost + sCost
+    local function pairCost(t)
+        local fd, sd = U.getUnitKindDef("factory"), U.getUnitKindDef("store")
+        return ((fd and fd.tiers[t] and tonumber(fd.tiers[t].cost)) or 0) + ((sd and sd.tiers[t] and tonumber(sd.tiers[t].cost)) or 0)
     end
 
-    -- Exact PageGroup: FoundSubsidiary(name, "ME", logo, colorIdx, seedCash) -> Uncapped Smart Seed (up to 25% Main cash)
     function Auto.tryFoundSubsidiary(state, spendable)
         local grp = type(state.group) == "table" and state.group or {}
-        local hasHolding = type(state.passes) == "table" and state.passes.holding == true
-        local minSeed = tonumber(grp.minSeed) or tonumber(GameConfig.SUB_MIN_SEED) or 100000
-        if minSeed <= 0 then minSeed = 100000 end
-        local fee = (grp.fee ~= nil) and math.max(0, tonumber(grp.fee) or 0)
-            or (hasHolding and 0 or (tonumber(GameConfig.SUB_FEE) or 25000))
-
-        local minTotal = minSeed + fee
-        if spendable < minTotal then
-            return false, "Cash kurang (" .. formatMoney(minTotal) .. ")"
-        end
+        local minSeed = math.max(100000, tonumber(grp.minSeed) or tonumber(GameConfig.SUB_MIN_SEED) or 100000)
+        local hasHold = type(state.passes) == "table" and state.passes.holding == true
+        local fee = (grp.fee ~= nil) and math.max(0, tonumber(grp.fee) or 0) or (hasHold and 0 or (tonumber(GameConfig.SUB_FEE) or 25000))
+        if spendable < (minSeed + fee) then return false, "Cash kurang (" .. U.formatMoney(minSeed + fee) .. ")" end
 
         local seed = minSeed
         if not (Runtime.MainNeedsEmpireCash and Settings.AutoMegaproject) then
-            local worth = LogicHelper.getUnlockWorth(state)
-            local highTier = LogicHelper.getHighestUnlockedTier("factory", worth)
-            local targetSeedCap = math.max(25000000, getPairCostForTier(highTier) * 8)
-            local smartSeed = math.floor(math.min(spendable - fee, math.max(minSeed, math.min(spendable * 0.25, targetSeedCap))))
-            if smartSeed >= minSeed then
-                seed = smartSeed
-            end
+            local highT = LogicHelper.getHighestUnlockedTier("factory", LogicHelper.getUnlockWorth(state))
+            local cap = math.max(25000000, pairCost(highT) * 8)
+            seed = math.floor(math.min(spendable - fee, math.max(minSeed, math.min(spendable * 0.25, cap))))
         end
 
         local totalCost = seed + fee
-        local subName, nameIdx = getNextGroupName(state)
-        local logos = (type(GameConfig.LOGOS) == "table" and #GameConfig.LOGOS > 0)
-            and GameConfig.LOGOS
-            or FallbackConfig.LOGOS
-        local logo = logos[((nameIdx - 1) % #logos) + 1]
-        local colorCount = (type(GameConfig.BRAND_COLORS) == "table" and #GameConfig.BRAND_COLORS > 0)
-            and #GameConfig.BRAND_COLORS
-            or 6
-        local color = ((nameIdx - 1) % colorCount) + 1
+        local subName, nIdx = nextGroupName(state)
+        local logos = (type(GameConfig.LOGOS) == "table" and #GameConfig.LOGOS > 0) and GameConfig.LOGOS or FallbackConfig.LOGOS
+        local logo = logos[((nIdx - 1) % #logos) + 1]
+        local color = ((nIdx - 1) % ((type(GameConfig.BRAND_COLORS) == "table" and #GameConfig.BRAND_COLORS > 0) and #GameConfig.BRAND_COLORS or 6)) + 1
 
         local prevTime = Runtime.LastStateTime
-        local ok, errMsg, newSubId = safeInvoke("FoundSubsidiary", subName, "ME", logo, color, seed)
+        U.setBotActivity(string.format("Mendirikan Sub %s (HQ ME 15%% · %s)...", subName, U.formatMoney(totalCost)))
+        local ok, err, newId = U.safeInvoke("FoundSubsidiary", subName, "ME", logo, color, seed)
         if ok == true then
-            trackSpend(state, totalCost, true)
-            Runtime.GroupNameIdx = (nameIdx % 26) + 1
+            U.trackSpend(state, totalCost, true)
+            Runtime.GroupNameIdx = (nIdx % 26) + 1
             Runtime.SubCreatedAt[string.lower(subName)] = os.clock()
             Runtime.Cooldowns["CycleSubs"] = 0
-            pushLog(string.format("Founded Sub (ME 15%%): %s (%s)", subName, formatMoney(totalCost)))
-            waitForStateUpdate(prevTime, 0.55)
-            return true, newSubId or subName
+            U.pushLog(string.format("Founded Sub (ME 15%%): %s (%s)", subName, U.formatMoney(totalCost)))
+            U.waitForStateUpdate(prevTime, 0.55)
+            return true, newId or subName
         end
-        return false, errMsg
+        return false, err
     end
 
     function Auto.sweepMaxedSubCash(subState, mainId, snap)
-        if type(subState) ~= "table" or subState.isSub ~= true then return false end
-        if not Settings.AutoFundSubs then return false end
-        if Settings.SubFundMode ~= "MaxedOverflow" and Settings.SubFundMode ~= "Aggressive" then
-            return false
-        end
+        if type(subState) ~= "table" or subState.isSub ~= true or not Settings.AutoFundSubs then return false end
+        if Settings.SubFundMode ~= "MaxedOverflow" and Settings.SubFundMode ~= "Aggressive" then return false end
         snap = snap or LogicHelper.buildCompanySnapshot(subState)
         if not snap.isFullyMaxed then return false end
 
-        local subId = getCid(subState)
-        if not mainId or mainId == "" or mainId == subId then return false end
-        if onCooldown("SweepSub_" .. subId, 12) then return false end
+        local subId = U.getCid(subState)
+        if not mainId or mainId == "" or mainId == subId or U.onCooldown("SweepSub_" .. subId, 12) then return false end
 
-        local spendableSub = getSpendableCash(subState, false)
-        local subDebt = LogicHelper.getDebtAmount(subState)
-        local excessCash = spendableSub - subDebt
-        local sendAmt = math.floor(excessCash * 0.95)
+        local sendAmt = math.floor((U.getSpendableCash(subState, false) - LogicHelper.getDebtAmount(subState)) * 0.95)
         if sendAmt < 15000 then return false end
 
-        local ok, errMsg, movedAmt = exactTransferCash(subId, mainId, sendAmt)
+        local ok, err, moved = transferCash(subId, mainId, sendAmt)
         if ok then
-            trackSpend(subState, movedAmt, false)
-            local tagReason = (Runtime.MainNeedsEmpireCash and Settings.AutoMegaproject) and "Empire" or "Overflow"
-            pushLog(string.format("[%s MAXED] %s %s -> Main", tostring(subState.name or subId), tagReason, formatMoney(movedAmt)))
+            U.trackSpend(subState, moved, false)
+            local tag = (Runtime.MainNeedsEmpireCash and Settings.AutoMegaproject) and "Empire" or "Overflow"
+            U.setBotActivity(string.format("Tarik %s %s -> Main (%s)", tag, tostring(subState.name or subId), U.formatMoney(moved)))
+            U.pushLog(string.format("[%s MAXED] %s %s -> Main", tostring(subState.name or subId), tag, U.formatMoney(moved)))
             return true
-        else
-            setCooldown("SweepSub_" .. subId, 40)
-            if isCooldownReady("SweepErrLog") and errMsg then
-                setCooldown("SweepErrLog", 120)
-                pushLog("Sub Overflow wait: " .. tostring(errMsg))
-            end
+        end
+        U.setCooldown("SweepSub_" .. subId, 40)
+        if U.isCooldownReady("SweepErrLog") and err then
+            U.setCooldown("SweepErrLog", 120); U.pushLog("Sub Overflow wait: " .. tostring(err))
         end
         return false
     end
@@ -4663,62 +3329,40 @@ do
         if type(state) ~= "table" or state.isSub == true then return 0 end
         local grp = state.group
         if type(grp) ~= "table" or type(grp.companies) ~= "table" or #grp.companies <= 1 then return 0 end
-        if not isManual and onCooldown("AutoFundSub", 5) then return 0 end
+        if not isManual and U.onCooldown("AutoFundSub", 5) then return 0 end
 
         local mainId = tostring(state.companyId or grp.active or "main")
-        for _, comp in ipairs(grp.companies) do
-            if type(comp) == "table" and comp.isMain == true and comp.id then
-                mainId = tostring(comp.id)
-                break
-            end
-        end
+        for _, c in ipairs(grp.companies) do if type(c) == "table" and c.isMain == true and c.id then mainId = tostring(c.id); break end end
 
-        local mainSnap = LogicHelper.buildCompanySnapshot(state)
-        local mainMaxed = mainSnap.isFullyMaxed
-        local spendableMain = getSpendableCash(state, true)
-        local mode = isManual and "Aggressive" or (Settings.SubFundMode or "MaxedOverflow")
-        local now = os.clock()
-        local sentCount = 0
+        local mainMaxed = LogicHelper.buildCompanySnapshot(state).isFullyMaxed
+        local spendMain = U.getSpendableCash(state, true)
+        local mode, now, sent = isManual and "Aggressive" or (Settings.SubFundMode or "MaxedOverflow"), os.clock(), 0
 
-        -- FASE A: Tarik Overflow langsung dari semua Sub mentok -> Main (sisakan dana lunasi debt dulu)
-        if (mode == "MaxedOverflow" or mode == "Aggressive") then
-            local anyUnmaxedOther = (not mainMaxed) or (Runtime.MainNeedsEmpireCash and Settings.AutoMegaproject)
-            if not anyUnmaxedOther then
-                for _, comp in ipairs(grp.companies) do
-                    if type(comp) == "table" and comp.id and comp.isMain ~= true then
-                        local t = Runtime.SubTelemetry[tostring(comp.id)]
-                        if not t or not t.isFullyMaxed then
-                            anyUnmaxedOther = true
-                            break
-                        end
+        if mode == "MaxedOverflow" or mode == "Aggressive" then
+            local needCash = (not mainMaxed) or (Runtime.MainNeedsEmpireCash and Settings.AutoMegaproject)
+            if not needCash then
+                for _, c in ipairs(grp.companies) do
+                    if type(c) == "table" and c.id and c.isMain ~= true then
+                        local t = Runtime.SubTelemetry[tostring(c.id)]
+                        if not t or not t.isFullyMaxed then needCash = true; break end
                     end
                 end
             end
-
-            if anyUnmaxedOther then
-                for _, comp in ipairs(grp.companies) do
-                    if type(comp) == "table" and comp.id and comp.isMain ~= true then
-                        local subId = tostring(comp.id)
-                        local telem = Runtime.SubTelemetry[subId]
-                        local liveCash = tonumber(comp.cash) or 0
-                        local liveDebt = math.max(0, tonumber(comp.debt) or 0)
-                        local liveBuilding = tonumber(comp.building) or 0
-                        local isSubMaxed = (telem ~= nil and telem.isFullyMaxed == true and liveBuilding == 0)
-
-                        if isSubMaxed and liveCash >= 25000 and (isManual or isCooldownReady("SweepSub_" .. subId)) then
-                            local reserveSub = liveCash * Settings.ReservePct
-                            local pullAmt = math.floor((liveCash - reserveSub - liveDebt) * 0.95)
-                            if pullAmt >= 15000 then
-                                local ok, _, movedAmt = exactTransferCash(subId, mainId, pullAmt)
+            if needCash then
+                for _, c in ipairs(grp.companies) do
+                    if type(c) == "table" and c.id and c.isMain ~= true then
+                        local sid, t = tostring(c.id), Runtime.SubTelemetry[tostring(c.id)]
+                        local lc, ld = tonumber(c.cash) or 0, math.max(0, tonumber(c.debt) or 0)
+                        if t and t.isFullyMaxed and (tonumber(c.building) or 0) == 0 and lc >= 25000 and (isManual or U.isCooldownReady("SweepSub_" .. sid)) then
+                            local pull = math.floor((lc - (lc * Settings.ReservePct) - ld) * 0.95)
+                            if pull >= 15000 then
+                                local ok, _, moved = transferCash(sid, mainId, pull)
                                 if ok then
-                                    setCooldown("SweepSub_" .. subId, 12)
-                                    spendableMain = spendableMain + movedAmt
-                                    if telem then
-                                        telem.cash = math.max(0, liveCash - movedAmt)
-                                    end
-                                    local reasonTag = (Runtime.MainNeedsEmpireCash and Settings.AutoMegaproject) and "Empire" or "Overflow"
-                                    pushLog(string.format("[%s MAXED] Tarik %s -> Main (%s)", tostring(comp.name or subId), formatMoney(movedAmt), reasonTag))
-                                    task.wait(0.15)
+                                    U.setCooldown("SweepSub_" .. sid, 12)
+                                    spendMain = spendMain + moved
+                                    t.cash = math.max(0, lc - moved)
+                                    U.pushLog(string.format("[%s MAXED] Tarik %s -> Main", tostring(c.name or sid), U.formatMoney(moved)))
+                                    task.wait(0.12)
                                 end
                             end
                         end
@@ -4727,370 +3371,234 @@ do
             end
         end
 
-        if spendableMain < 2000 then
-            if isManual then pushLog("Kirim Duit: Spendable cash Main terlalu kecil") end
-            return sentCount
+        if spendMain < 2000 then
+            if isManual then U.pushLog("Kirim Duit: Spendable cash Main terlalu kecil") end
+            return sent
         end
 
-        -- FASE B: Rescue Darurat + Non-Blocking Parallel Kickstart (35%) + 100% Overflow ke SEMUA Sub sekaligus
         local empireHold = (not isManual) and Runtime.MainNeedsEmpireCash and Settings.AutoMegaproject
-        local worth = LogicHelper.getUnlockWorth(state)
-        local highestFacTier = LogicHelper.getHighestUnlockedTier("factory", worth)
+        local highFacT = LogicHelper.getHighestUnlockedTier("factory", LogicHelper.getUnlockWorth(state))
+        local effPct = isManual and math.max(0.50, math.clamp(tonumber(Settings.SubFundPct) or 0.50, 0.05, 1.00))
+            or ((mainMaxed and (mode == "MaxedOverflow" or mode == "Aggressive")) and 1.00
+            or ((not mainMaxed and mode == "MaxedOverflow") and 0.35 or math.clamp(tonumber(Settings.SubFundPct) or 0.35, 0.05, 1.00)))
+        local fundBudget, cands = math.floor(spendMain * effPct), {}
 
-        local effFundPct
-        if isManual then
-            effFundPct = math.max(0.50, math.clamp(tonumber(Settings.SubFundPct) or 0.50, 0.05, 1.00))
-        elseif mainMaxed and (mode == "MaxedOverflow" or mode == "Aggressive") then
-            effFundPct = 1.00
-        elseif (not mainMaxed) and mode == "MaxedOverflow" then
-            effFundPct = 0.35
-        else
-            effFundPct = math.clamp(tonumber(Settings.SubFundPct) or 0.35, 0.05, 1.00)
-        end
-        local fundBudget = math.floor(spendableMain * effFundPct)
+        for _, c in ipairs(grp.companies) do
+            if type(c) == "table" and c.id and c.isMain ~= true then
+                local sid, sName = tostring(c.id), tostring(c.name or c.id)
+                local t = Runtime.SubTelemetry[sid]
+                local fresh = (t ~= nil) and ((now - (t.updatedAt or 0)) <= 120)
+                local sCash = tonumber(c.cash) or (t and t.cash) or 0
+                local sDebt = tonumber(c.debt) or (t and t.debt) or 0
+                local sProf = tonumber(c.profit) or (t and t.profit) or 0
+                local sUnits = tonumber(c.units) or (t and t.totalUnits) or 0
+                local sPen = (fresh and t.penalty) or 0
+                local sMaxT = (fresh and t.maxOwnedTier) or 0
+                local sMaxed = (fresh and t.isFullyMaxed == true and (tonumber(c.building) or 0) == 0)
+                local sMaxNeed = (fresh and tonumber(t.estMaxOutCost)) or 0
+                local badDebt = (sDebt > 0) and (not Settings.AutoTakeLoan or sProf < 0)
+                local prio, need, reason = 0, 0, ""
 
-        local candidates = {}
-        for _, comp in ipairs(grp.companies) do
-            if type(comp) == "table" and comp.id and comp.isMain ~= true then
-                local subId = tostring(comp.id)
-                local subName = tostring(comp.name or subId)
-                local telem = Runtime.SubTelemetry[subId]
-                local hasFreshTelem = (telem ~= nil) and ((now - (telem.updatedAt or 0)) <= 120)
-
-                local subCash = tonumber(comp.cash) or (telem and telem.cash) or 0
-                local subDebt = tonumber(comp.debt) or (telem and telem.debt) or 0
-                local subProfit = tonumber(comp.profit) or (telem and telem.profit) or 0
-                local subUnits = tonumber(comp.units) or (telem and telem.totalUnits) or 0
-                local subPenalty = (hasFreshTelem and telem.penalty) or 0
-                local subMaxTier = (hasFreshTelem and telem.maxOwnedTier) or 0
-                local subMaxed = (hasFreshTelem and telem.isFullyMaxed == true and (tonumber(comp.building) or 0) == 0)
-                local subMaxOutNeed = (hasFreshTelem and tonumber(telem.estMaxOutCost)) or 0
-
-                local badDebtEmergency = (subDebt > 0) and (not Settings.AutoTakeLoan or subProfit < 0)
-                local prio = 0
-                local need = 0
-                local reason = ""
-
-                if subCash < 0 or badDebtEmergency or subPenalty > 0 then
-                    prio = 100
-                    need = math.max(0, -subCash) + (badDebtEmergency and subDebt or 0) + math.max(30000, subPenalty * 2)
-                    reason = "rescue anti-penalty"
-                elseif not empireHold and not subMaxed then
+                if sCash < 0 or badDebt or sPen > 0 then
+                    prio, need, reason = 100, math.max(0, -sCash) + (badDebt and sDebt or 0) + math.max(30000, sPen * 2), "rescue"
+                elseif not empireHold and not sMaxed then
                     if mode == "KeepHealthy" then
-                        local minSafe = math.max(50000, getPairCostForTier(math.max(1, math.min(2, subMaxTier))))
-                        if subCash < minSafe then
-                            prio = 50
-                            need = minSafe - subCash
-                            reason = "modal kerja"
-                        end
+                        local ms = math.max(50000, pairCost(math.max(1, math.min(2, sMaxT))))
+                        if sCash < ms then prio, need, reason = 50, ms - sCash, "modal kerja" end
                     elseif mode == "MaxedOverflow" and mainMaxed then
-                        local realCap = (subMaxOutNeed > 0)
-                            and math.min(subMaxOutNeed, getPairCostForTier(highestFacTier) * 12)
-                            or (getPairCostForTier(highestFacTier) * 6)
-                        if realCap > subCash then
-                            need = realCap - subCash
-                            prio = 85 - math.min(40, subMaxTier * 5) - math.min(20, math.floor(subUnits / 4))
-                            reason = "overflow mentok"
-                        end
-                    elseif mode == "MaxedOverflow" and not mainMaxed then
-                        local kickTier = math.min(highestFacTier, math.max(3, subMaxTier + 1))
-                        local targetKick = getPairCostForTier(kickTier) * 2.5
-                        if subMaxOutNeed > 0 then
-                            targetKick = math.min(targetKick, subMaxOutNeed)
-                        end
-                        if subCash < (targetKick * 0.80) and subCash < (spendableMain * 0.45) then
-                            need = targetKick - subCash
-                            prio = 65 - math.min(35, subMaxTier * 5) - math.min(15, math.floor(subUnits / 5))
-                            reason = "kickstart T" .. tostring(kickTier)
+                        local cap = (sMaxNeed > 0) and math.min(sMaxNeed, pairCost(highFacT) * 12) or (pairCost(highFacT) * 6)
+                        if cap > sCash then prio, need, reason = 85 - math.min(40, sMaxT * 5) - math.min(20, math.floor(sUnits / 4)), cap - sCash, "overflow mentok" end
+                    elseif mode == "MaxedOverflow" then
+                        local kT = math.min(highFacT, math.max(3, sMaxT + 1))
+                        local tKick = pairCost(kT) * 2.5
+                        if sMaxNeed > 0 then tKick = math.min(tKick, sMaxNeed) end
+                        if sCash < tKick * 0.80 and sCash < spendMain * 0.45 then
+                            prio, need, reason = 65 - math.min(35, sMaxT * 5) - math.min(15, math.floor(sUnits / 5)), tKick - sCash, "kickstart T" .. tostring(kT)
                         end
                     else
-                        local targetCost = 0
-                        if hasFreshTelem and telem.savingCost and telem.savingCost > 0 then
-                            targetCost = telem.savingCost * 3.0
-                            reason = "boost T" .. tostring(telem.savingTier or (subMaxTier + 1))
+                        local tCost = 0
+                        if fresh and t.savingCost and t.savingCost > 0 then
+                            tCost, reason = t.savingCost * 3.0, "boost T" .. tostring(t.savingTier or (sMaxT + 1))
                         else
-                            local maxScanTier = (mode == "Aggressive")
-                                and highestFacTier
-                                or math.min(highestFacTier, math.max(3, subMaxTier + 1))
-                            for t = maxScanTier, 1, -1 do
-                                local pCost = getPairCostForTier(t)
-                                if pCost > 0 and pCost <= (fundBudget + subCash) then
-                                    targetCost = pCost * 2.0
-                                    reason = "pair T" .. tostring(t)
-                                    break
-                                end
+                            local scanMax = (mode == "Aggressive") and highFacT or math.min(highFacT, math.max(3, sMaxT + 1))
+                            for ti = scanMax, 1, -1 do
+                                local pc = pairCost(ti)
+                                if pc > 0 and pc <= (fundBudget + sCash) then tCost, reason = pc * 2.0, "pair T" .. tostring(ti); break end
                             end
-                            if targetCost <= 0 then
-                                targetCost = getPairCostForTier(1) * 2.5
-                                reason = "modal awal"
-                            end
+                            if tCost <= 0 then tCost, reason = pairCost(1) * 2.5, "modal awal" end
                         end
-
-                        if subMaxOutNeed > 0 then
-                            targetCost = math.min(targetCost, subMaxOutNeed)
-                        end
-                        if subCash < (targetCost * 0.90) then
-                            need = targetCost - subCash
-                            prio = 60 - math.min(40, subMaxTier * 5) - math.min(15, math.floor(subUnits / 5))
-                        end
+                        if sMaxNeed > 0 then tCost = math.min(tCost, sMaxNeed) end
+                        if sCash < tCost * 0.90 then prio, need = 60 - math.min(40, sMaxT * 5) - math.min(15, math.floor(sUnits / 5)), tCost - sCash end
                     end
                 end
-
-                local minTransfer = (prio >= 100) and 2000 or 15000
-                if need >= minTransfer then
-                    table.insert(candidates, {
-                        id = subId,
-                        name = subName,
-                        prio = prio,
-                        need = need,
-                        reason = reason,
-                        subCash = subCash,
-                    })
+                if need >= ((prio >= 100) and 2000 or 15000) then
+                    table.insert(cands, { id = sid, name = sName, prio = prio, need = need, reason = reason, sCash = sCash })
                 end
             end
         end
 
-        if #candidates == 0 then
-            if isManual then pushLog("Semua subsidiari sudah mentok / cukup modal!") end
-            return sentCount
+        if #cands == 0 then
+            if isManual then U.pushLog("Semua subsidiari sudah mentok / cukup modal!") end
+            return sent
         end
+        table.sort(cands, function(a, b) return (a.prio ~= b.prio) and (a.prio > b.prio) or (a.sCash < b.sCash) end)
 
-        table.sort(candidates, function(a, b)
-            if a.prio ~= b.prio then return a.prio > b.prio end
-            return a.subCash < b.subCash
-        end)
-
-        local remainingBudget = fundBudget
-        local rescueBudget = spendableMain
-
-        for i = 1, #candidates do
-            local target = candidates[i]
-            local isRescue = (target.prio >= 100)
-            local pool = isRescue and rescueBudget or remainingBudget
-            if pool >= (isRescue and 1000 or 15000) then
-                local slotsLeft = (#candidates - i) + 1
-                local fairShare = isRescue and target.need or math.max(15000, math.floor(pool / slotsLeft))
-                local capAmt = (isManual or mainMaxed or isRescue) and target.need or math.min(target.need, fairShare)
-                local sendAmt = math.floor(math.min(capAmt, pool))
-                if sendAmt >= (isRescue and 1000 or 15000) then
-                    local ok, errMsg, movedAmt = exactTransferCash(mainId, target.id, sendAmt)
+        local remBud, rescBud = fundBudget, spendMain
+        for i, tgt in ipairs(cands) do
+            local isResc = tgt.prio >= 100
+            local pool, minT = isResc and rescBud or remBud, isResc and 1000 or 15000
+            if pool >= minT then
+                local share = isResc and tgt.need or math.max(15000, math.floor(pool / (#cands - i + 1)))
+                local amt = math.floor(math.min((isManual or mainMaxed or isResc) and tgt.need or math.min(tgt.need, share), pool))
+                if amt >= minT then
+                    local ok, err, moved = transferCash(mainId, tgt.id, amt)
                     if ok then
-                        rescueBudget = math.max(0, rescueBudget - movedAmt)
-                        remainingBudget = math.max(0, remainingBudget - movedAmt)
-                        trackSpend(state, movedAmt, true)
-                        sentCount = sentCount + 1
-                        if Runtime.SubTelemetry[target.id] then
-                            Runtime.SubTelemetry[target.id].cash = (Runtime.SubTelemetry[target.id].cash or 0) + movedAmt
-                        end
-                        pushLog(string.format("Kirim %s -> %s (%s)", formatMoney(movedAmt), target.name, target.reason))
-                        task.wait(0.15)
+                        rescBud, remBud = math.max(0, rescBud - moved), math.max(0, remBud - moved)
+                        U.trackSpend(state, moved, true)
+                        sent = sent + 1
+                        if Runtime.SubTelemetry[tgt.id] then Runtime.SubTelemetry[tgt.id].cash = (Runtime.SubTelemetry[tgt.id].cash or 0) + moved end
+                        U.setBotActivity(string.format("Transfer %s Main -> %s (%s)", U.formatMoney(moved), tgt.name, tgt.reason))
+                        U.pushLog(string.format("Kirim %s -> %s (%s)", U.formatMoney(moved), tgt.name, tgt.reason))
+                        task.wait(0.12)
                     else
-                        setCooldown("AutoFundSub", 20)
-                        if isManual and errMsg then
-                            pushLog("Kirim Duit err: " .. tostring(errMsg))
-                        end
+                        U.setCooldown("AutoFundSub", 20)
+                        if isManual and err then U.pushLog("Kirim Duit err: " .. tostring(err)) end
                         break
                     end
                 end
             end
         end
-
-        return sentCount
+        return sent
     end
 
     function Auto.manualFundAllSubs()
         local st = Runtime.LatestState
-        if type(st) ~= "table" or st.isSub == true then
-            pushLog("Switch ke Main Company dulu untuk kirim duit ke Sub!")
-            return
-        end
+        if type(st) ~= "table" or st.isSub == true then U.pushLog("Switch ke Main Company dulu untuk kirim duit ke Sub!"); return end
         Auto.autoFundSubsidiaries(st, true)
     end
 
     function Auto.autoBuySubsidiary(state)
-        if type(state) ~= "table" or state.isSub == true then return end
-        local grp = state.group
-        if type(grp) ~= "table" then return end
-
-        local slots = tonumber(grp.slots) or 0
-        local used = tonumber(grp.used) or 0
+        if type(state) ~= "table" or state.isSub == true or type(state.group) ~= "table" then return end
+        local slots, used = tonumber(state.group.slots) or 0, tonumber(state.group.used) or 0
         if slots <= 0 or used >= slots then return end
-
-        local spendable = getSpendableCash(state, true)
-        if spendable <= 0 then return end
-        if onCooldown("AutoBuySub", 5) then return end
+        local spendable = U.getSpendableCash(state, true)
+        if spendable <= 0 or U.onCooldown("AutoBuySub", 5) then return end
 
         if Settings.SubBuyMode == "FoundOnly" then
             local ok, msg = Auto.tryFoundSubsidiary(state, spendable)
             if not ok then
-                setCooldown("AutoBuySub", 15)
-                if msg and not tostring(msg):find("Cash kurang") then
-                    pushLog("FoundSub err: " .. tostring(msg))
-                end
+                U.setCooldown("AutoBuySub", 15)
+                if msg and not tostring(msg):find("Cash kurang") then U.pushLog("FoundSub err: " .. tostring(msg)) end
             end
             return
         end
 
-        local acqBudgetCap = (Runtime.MainNeedsEmpireCash and Settings.AutoMegaproject) and (spendable * 0.40) or spendable
-        local availAcq = getAvailableAcquisitions(state)
-        for _, acq in ipairs(availAcq) do
-            if acq.cost <= acqBudgetCap then
+        local acqCap = (Runtime.MainNeedsEmpireCash and Settings.AutoMegaproject) and (spendable * 0.40) or spendable
+        for _, acq in ipairs(getAvailAcq(state)) do
+            if acq.cost <= acqCap then
                 local prevTime = Runtime.LastStateTime
-                local ok, errMsg = safeInvoke("Acquire", tostring(acq.id))
+                U.setBotActivity(string.format("Akuisisi %s (%s)...", acq.name, U.formatMoney(acq.cost)))
+                local ok, err = U.safeInvoke("Acquire", acq.id)
                 if ok == true then
-                    trackSpend(state, acq.cost, true)
-                    Runtime.SubCreatedAt[string.lower(tostring(acq.name))] = os.clock()
+                    U.trackSpend(state, acq.cost, true)
+                    Runtime.SubCreatedAt[string.lower(acq.name)] = os.clock()
                     Runtime.Cooldowns["CycleSubs"] = 0
-                    pushLog(string.format("Acquired Sub: %s (%s)", tostring(acq.name), formatMoney(acq.cost)))
-                    waitForStateUpdate(prevTime, 0.55)
-                    return
+                    U.pushLog(string.format("Acquired Sub: %s (%s)", acq.name, U.formatMoney(acq.cost)))
+                    U.waitForStateUpdate(prevTime, 0.55)
                 else
-                    setCooldown("AutoBuySub", 20)
-                    if errMsg then pushLog("Acquire err: " .. tostring(errMsg)) end
-                    return
+                    U.setCooldown("AutoBuySub", 20)
+                    if err then U.pushLog("Acquire err: " .. tostring(err)) end
                 end
+                return
             end
         end
 
         if Settings.SubBuyMode == "AcquireAndFound" then
             local ok, msg = Auto.tryFoundSubsidiary(state, spendable)
             if not ok then
-                setCooldown("AutoBuySub", 15)
-                if msg and not tostring(msg):find("Cash kurang") then
-                    pushLog("FoundSub err: " .. tostring(msg))
-                end
+                U.setCooldown("AutoBuySub", 15)
+                if msg and not tostring(msg):find("Cash kurang") then U.pushLog("FoundSub err: " .. tostring(msg)) end
             end
         end
     end
 
     function Auto.autoSellSubsidiary(state)
-        if type(state) ~= "table" or state.isSub == true then return end
-        local grp = state.group
-        if type(grp) ~= "table" or type(grp.companies) ~= "table" then return end
-
+        if type(state) ~= "table" or state.isSub == true or type(state.group) ~= "table" or type(state.group.companies) ~= "table" then return end
         local subs = {}
-        for _, comp in ipairs(grp.companies) do
-            if type(comp) == "table" and comp.id and comp.isMain ~= true then
-                if state.listed == nil or tostring(state.listed) ~= tostring(comp.id) then
-                    table.insert(subs, {
-                        id = tostring(comp.id),
-                        name = tostring(comp.name or comp.id),
-                        worth = tonumber(comp.netWorth) or 0,
-                        profit = tonumber(comp.profit) or 0,
-                        sale = tonumber(comp.sale) or ((tonumber(comp.netWorth) or 0) * (GameConfig.RESALE or 0.7)),
-                    })
-                end
+        for _, c in ipairs(state.group.companies) do
+            if type(c) == "table" and c.id and c.isMain ~= true and (state.listed == nil or tostring(state.listed) ~= tostring(c.id)) then
+                table.insert(subs, {
+                    id = tostring(c.id), name = tostring(c.name or c.id),
+                    worth = tonumber(c.netWorth) or 0, profit = tonumber(c.profit) or 0,
+                    sale = tonumber(c.sale) or ((tonumber(c.netWorth) or 0) * (GameConfig.RESALE or 0.7)),
+                })
             end
         end
-        if #subs == 0 then return end
-        if onCooldown("AutoSellSub", 15) then return end
+        if #subs == 0 or U.onCooldown("AutoSellSub", 15) then return end
 
-        local now = os.clock()
-        local curTick = tonumber(state.tick) or 0
-        local targetToSell = nil
-        local reason = nil
-
+        local now, curTick, target, reason = os.clock(), tonumber(state.tick) or 0, nil, nil
         if Settings.SubSellMode == "Losing" or Settings.SubSellMode == "Both" then
-            local worstLoss = nil
-            for _, sub in ipairs(subs) do
-                if sub.profit < 0 then
-                    if Runtime.SubLossLastTick[sub.id] ~= curTick then
-                        Runtime.SubLossLastTick[sub.id] = curTick
-                        Runtime.SubLossStreak[sub.id] = (Runtime.SubLossStreak[sub.id] or 0) + 1
+            local worst = nil
+            for _, s in ipairs(subs) do
+                if s.profit < 0 then
+                    if Runtime.SubLossLastTick[s.id] ~= curTick then
+                        Runtime.SubLossLastTick[s.id] = curTick
+                        Runtime.SubLossStreak[s.id] = (Runtime.SubLossStreak[s.id] or 0) + 1
                     end
-                    local createdAt = Runtime.SubCreatedAt[string.lower(sub.name)] or 0
-                    local pastGrace = (now - createdAt) >= 180
-                    if pastGrace and (Runtime.SubLossStreak[sub.id] or 0) >= 6 then
-                        if not worstLoss or sub.profit < worstLoss.profit then
-                            worstLoss = sub
-                        end
+                    if (now - (Runtime.SubCreatedAt[string.lower(s.name)] or 0)) >= 180 and (Runtime.SubLossStreak[s.id] or 0) >= 6 then
+                        if not worst or s.profit < worst.profit then worst = s end
                     end
                 else
-                    Runtime.SubLossStreak[sub.id] = 0
-                    Runtime.SubLossLastTick[sub.id] = curTick
+                    Runtime.SubLossStreak[s.id], Runtime.SubLossLastTick[s.id] = 0, curTick
                 end
             end
-            if worstLoss then
-                targetToSell = worstLoss
-                reason = "losing " .. formatMoney(worstLoss.profit) .. "/tick"
-            end
+            if worst then target, reason = worst, "losing " .. U.formatMoney(worst.profit) .. "/tick" end
         end
 
-        if not targetToSell
-            and (Settings.SubSellMode == "UpgradeSlot" or Settings.SubSellMode == "Both")
-            and Settings.AutoBuySubs == true
-            and Settings.SubBuyMode ~= "FoundOnly" then
-            local slots = tonumber(grp.slots) or 0
-            local used = tonumber(grp.used) or #subs
+        if not target and (Settings.SubSellMode == "UpgradeSlot" or Settings.SubSellMode == "Both")
+            and Settings.AutoBuySubs and Settings.SubBuyMode ~= "FoundOnly" then
+            local slots, used = tonumber(state.group.slots) or 0, tonumber(state.group.used) or #subs
             if slots > 0 and used >= slots then
-                table.sort(subs, function(a, b)
-                    if a.worth ~= b.worth then return a.worth < b.worth end
-                    return a.profit < b.profit
-                end)
-                local weakest = subs[1]
-                local availAcq = getAvailableAcquisitions(state)
-                local bestAcq = availAcq[1]
-                if weakest and bestAcq then
-                    local createdAt = Runtime.SubCreatedAt[string.lower(weakest.name)] or 0
-                    if (now - createdAt) >= 120 then
-                        local spendable = getSpendableCash(state, true)
-                        local isMuchStronger = bestAcq.cost >= math.max(weakest.worth * 2.0, 1000000)
-                        if isMuchStronger and (spendable + weakest.sale) >= bestAcq.cost then
-                            targetToSell = weakest
-                            reason = "upgrade slot -> " .. tostring(bestAcq.name)
-                        end
+                table.sort(subs, function(a, b) return (a.worth ~= b.worth) and (a.worth < b.worth) or (a.profit < b.profit) end)
+                local weak, bestAcq = subs[1], getAvailAcq(state)[1]
+                if weak and bestAcq and (now - (Runtime.SubCreatedAt[string.lower(weak.name)] or 0)) >= 120 then
+                    if bestAcq.cost >= math.max(weak.worth * 2.0, 1000000) and (U.getSpendableCash(state, true) + weak.sale) >= bestAcq.cost then
+                        target, reason = weak, "upgrade -> " .. bestAcq.name
                     end
                 end
             end
         end
+        if not target then return end
 
-        if not targetToSell then return end
-
-        local ok, errMsg, proceeds = safeInvoke("SellSubsidiary", tostring(targetToSell.id))
+        local ok, err, proc = U.safeInvoke("SellSubsidiary", target.id)
         if ok == true then
-            Runtime.SubLossStreak[targetToSell.id] = nil
-            Runtime.SubLossLastTick[targetToSell.id] = nil
-            Runtime.SubTelemetry[targetToSell.id] = nil
-            Runtime.LastGradualRepayTick[targetToSell.id] = nil
-            Runtime.DebtHighWaterLimit[targetToSell.id] = nil
-            Runtime.StockState[targetToSell.id] = nil
-            local gotTxt = (tonumber(proceeds) and tonumber(proceeds) > 0) and (" · +" .. formatMoney(proceeds)) or ""
-            pushLog(string.format("Sold Sub: %s (%s%s)", targetToSell.name, tostring(reason), gotTxt))
+            Runtime.SubLossStreak[target.id], Runtime.SubLossLastTick[target.id], Runtime.SubTelemetry[target.id] = nil, nil, nil
+            Runtime.LastGradualRepayTick[target.id], Runtime.DebtHighWaterLimit[target.id], Runtime.StockState[target.id] = nil, nil, nil
+            U.pushLog(string.format("Sold Sub: %s (%s%s)", target.name, tostring(reason), (tonumber(proc) and tonumber(proc) > 0) and (" · +" .. U.formatMoney(proc)) or ""))
             Runtime.Cooldowns["AutoBuySub"] = 0
         else
-            setCooldown("AutoSellSub", 30)
-            if errMsg then pushLog("SellSub err: " .. tostring(errMsg)) end
+            U.setCooldown("AutoSellSub", 30)
+            if err then U.pushLog("SellSub err: " .. tostring(err)) end
         end
     end
 
-    local function getCompanyScopedState(targetId, fallback)
-        local cur = Runtime.LatestState
-        if type(cur) == "table" and tostring(cur.companyId) == targetId then
-            return cur
-        end
-        return fallback
+    local function scopedState(tid, fb)
+        local c = Runtime.LatestState
+        return (type(c) == "table" and tostring(c.companyId) == tid) and c or fb
     end
 
-    local function waitForCompanyState(targetId)
-        local waited = 0
-        while Runtime.Alive and waited < 0.70 do
-            local cur = Runtime.LatestState
-            if type(cur) == "table" and tostring(cur.companyId) == targetId then
-                return cur
-            end
-            task.wait(0.08)
-            waited = waited + 0.08
+    local function waitCompanyState(tid)
+        local w = 0
+        while Runtime.Alive and w < 0.70 do
+            local c = Runtime.LatestState
+            if type(c) == "table" and tostring(c.companyId) == tid then return c end
+            task.wait(0.08); w = w + 0.08
         end
-        local fetched = safeInvoke("GetState")
-        if type(fetched) == "table" and tostring(fetched.companyId) == targetId then
-            Runtime.LatestState = fetched
-            Runtime.LastStateTime = os.clock()
-            Runtime.LocalSpentCash = 0
-            Runtime.LocalSpentCid = targetId
-            if fetched.isSub ~= true then
-                Runtime.LocalSpentMain = 0
-            end
-            return fetched
+        local f = U.safeInvoke("GetState")
+        if type(f) == "table" and tostring(f.companyId) == tid then
+            Runtime.LatestState, Runtime.LastStateTime, Runtime.LocalSpentCash, Runtime.LocalSpentCid = f, os.clock(), 0, tid
+            if f.isSub ~= true then Runtime.LocalSpentMain = 0 end
+            return f
         end
         return nil
     end
@@ -5099,115 +3607,76 @@ do
         local grp = state.group
         if type(grp) ~= "table" or type(grp.companies) ~= "table" or #grp.companies <= 1 then return end
 
-        local anySubUnmaxed = false
-        for _, comp in ipairs(grp.companies) do
-            if type(comp) == "table" and comp.id and comp.isMain ~= true then
-                local t = Runtime.SubTelemetry[tostring(comp.id)]
-                if not t or not t.isFullyMaxed then
-                    anySubUnmaxed = true
-                    break
-                end
+        local anyUnmaxed, totalSubs = false, 0
+        for _, c in ipairs(grp.companies) do
+            if type(c) == "table" and c.id and c.isMain ~= true then
+                totalSubs = totalSubs + 1
+                local t = Runtime.SubTelemetry[tostring(c.id)]
+                if not t or not t.isFullyMaxed then anyUnmaxed = true end
             end
         end
-        if onCooldown("CycleSubs", anySubUnmaxed and 6 or 14) then return end
+        if U.onCooldown("CycleSubs", anyUnmaxed and 6 or 14) then return end
 
-        local originalId = tostring(grp.active or state.companyId or "")
-        if originalId == "" then return end
+        local origId = tostring(grp.active or state.companyId or "")
+        if origId == "" then return end
+        local mainId = origId
+        for _, c in ipairs(grp.companies) do if type(c) == "table" and c.isMain == true and c.id then mainId = tostring(c.id); break end end
 
-        local mainId = originalId
-        for _, comp in ipairs(grp.companies) do
-            if type(comp) == "table" and comp.isMain == true and comp.id then
-                mainId = tostring(comp.id)
-                break
-            end
-        end
-
-        if state.isSub ~= true then
-            LogicHelper.buildCompanySnapshot(state)
-        end
-
-        if Settings.AutoStocks and Settings.SubAutoStocks then
-            pcall(Stock.getMarketPrices, false)
-        end
+        if state.isSub ~= true then LogicHelper.buildCompanySnapshot(state) end
+        if Settings.AutoStocks and Settings.SubAutoStocks then pcall(Stock.getMarketPrices, false) end
 
         Runtime.IsCyclingSubs = true
+        local sIdx = 0
         pcall(function()
-            for _, comp in ipairs(grp.companies) do
-                if not Runtime.Alive or not Settings.AutoCycleSubs then break end
-                if type(comp) == "table" and comp.id and tostring(comp.id) ~= originalId then
-                    local targetId = tostring(comp.id)
-                    local ok = safeInvoke("SwitchCompany", targetId)
-                    if ok == true then
-                        local subState = waitForCompanyState(targetId)
-                        if type(subState) == "table" and tostring(subState.companyId) == targetId then
-                            LogicHelper.recordSubTelemetry(subState)
-
-                            if Settings.AutoRepayLoan then
-                                pcall(Auto.repayLoan, subState)
-                            elseif Settings.SmartGradualRepay then
-                                pcall(Auto.smartGradualRepay, subState)
-                            end
-                            subState = getCompanyScopedState(targetId, subState)
-
-                            if Settings.AutoTakeLoan and not Settings.AutoRepayLoan then
-                                pcall(Auto.autoTakeLoan, subState)
-                            end
-                            subState = getCompanyScopedState(targetId, subState)
-
-                            if Settings.AutoContracts then pcall(Auto.acceptContracts, subState) end
-                            subState = getCompanyScopedState(targetId, subState)
-
-                            if Settings.AutoPricing then pcall(Auto.optimizeStorePrices, subState) end
-                            subState = getCompanyScopedState(targetId, subState)
-
-                            if Settings.AutoStocks and Settings.SubAutoStocks then
-                                pcall(Stock.runTrader, subState)
-                            end
-                            subState = getCompanyScopedState(targetId, subState)
-
-                            if Settings.AutoBuild then pcall(Auto.autoBuild, subState) end
-                            subState = getCompanyScopedState(targetId, subState)
-
-                            if Settings.AutoUpgrade then pcall(Auto.upgradeUnits, subState) end
-                            subState = getCompanyScopedState(targetId, subState)
-
-                            local finalSnap = LogicHelper.buildCompanySnapshot(subState)
-                            if finalSnap.isFullyMaxed and Settings.AutoFundSubs then
-                                pcall(Auto.sweepMaxedSubCash, subState, mainId, finalSnap)
-                            end
-
-                            LogicHelper.recordSubTelemetry(getCompanyScopedState(targetId, subState))
+            for _, c in ipairs(grp.companies) do
+                if not Runtime.Alive or Runtime.BotPaused or not Settings.AutoCycleSubs then break end
+                if type(c) == "table" and c.id and tostring(c.id) ~= origId then
+                    sIdx = sIdx + 1
+                    local tid, sName = tostring(c.id), tostring(c.name or c.id)
+                    U.setBotActivity(string.format("Cycle Sub (%d/%d): %s...", sIdx, math.max(1, totalSubs), sName))
+                    if U.safeInvoke("SwitchCompany", tid) == true then
+                        local st = waitCompanyState(tid)
+                        if type(st) == "table" and tostring(st.companyId) == tid then
+                            LogicHelper.recordSubTelemetry(st)
+                            if Settings.AutoRepayLoan then pcall(Auto.repayLoan, st)
+                            elseif Settings.SmartGradualRepay then pcall(Auto.smartGradualRepay, st) end
+                            st = scopedState(tid, st)
+                            if Settings.AutoTakeLoan and not Settings.AutoRepayLoan then pcall(Auto.autoTakeLoan, st) end
+                            st = scopedState(tid, st)
+                            if Settings.AutoContracts then pcall(Auto.acceptContracts, st) end
+                            st = scopedState(tid, st)
+                            if Settings.AutoPricing then pcall(Auto.optimizeStorePrices, st) end
+                            st = scopedState(tid, st)
+                            if Settings.AutoStocks and Settings.SubAutoStocks then pcall(Stock.runTrader, st) end
+                            st = scopedState(tid, st)
+                            if Settings.AutoBuild then pcall(Auto.autoBuild, st) end
+                            st = scopedState(tid, st)
+                            if Settings.AutoUpgrade then pcall(Auto.upgradeUnits, st) end
+                            st = scopedState(tid, st)
+                            local fSnap = LogicHelper.buildCompanySnapshot(st)
+                            if fSnap.isFullyMaxed and Settings.AutoFundSubs then pcall(Auto.sweepMaxedSubCash, st, mainId, fSnap) end
+                            LogicHelper.recordSubTelemetry(scopedState(tid, st))
                         end
-                        task.wait(0.12)
+                        task.wait(0.10)
                     end
                 end
             end
         end)
 
-        -- Guaranteed Return to Main Company (3x Retry + GetState Fallback)
         if Runtime.Alive then
-            local returnId = (mainId ~= "") and mainId or originalId
+            local retId = (mainId ~= "") and mainId or origId
             for _ = 1, 3 do
                 local cur = Runtime.LatestState
-                if type(cur) == "table" and tostring(cur.companyId) == returnId then
-                    break
-                end
-                pcall(safeInvoke, "SwitchCompany", returnId)
-                local backState = waitForCompanyState(returnId)
-                if type(backState) == "table" and tostring(backState.companyId) == returnId then
-                    break
-                end
-                task.wait(0.18)
+                if type(cur) == "table" and tostring(cur.companyId) == retId then break end
+                pcall(U.safeInvoke, "SwitchCompany", retId)
+                local bs = waitCompanyState(retId)
+                if type(bs) == "table" and tostring(bs.companyId) == retId then break end
+                task.wait(0.15)
             end
-            local verified = safeInvoke("GetState")
-            if type(verified) == "table" then
-                Runtime.LatestState = verified
-                Runtime.LastStateTime = os.clock()
-                Runtime.LocalSpentCash = 0
-                Runtime.LocalSpentCid = getCid(verified)
-                if verified.isSub ~= true then
-                    Runtime.LocalSpentMain = 0
-                end
+            local ver = U.safeInvoke("GetState")
+            if type(ver) == "table" then
+                Runtime.LatestState, Runtime.LastStateTime, Runtime.LocalSpentCash, Runtime.LocalSpentCid = ver, os.clock(), 0, U.getCid(ver)
+                if ver.isSub ~= true then Runtime.LocalSpentMain = 0 end
             end
         end
         Runtime.IsCyclingSubs = false
@@ -5215,36 +3684,16 @@ do
         if Runtime.Alive and type(Runtime.LatestState) == "table" and type(Runtime.OnStateRefreshed) == "function" then
             pcall(Runtime.OnStateRefreshed, Runtime.LatestState)
         end
-
-        if Runtime.Alive and Settings.AutoFundSubs then
-            local mainSt = getFreshState()
-            if mainSt and mainSt.isSub ~= true then
-                pcall(Auto.autoFundSubsidiaries, mainSt, false)
-            end
+        if Runtime.Alive and not Runtime.BotPaused and Settings.AutoFundSubs then
+            local ms = U.getFreshState()
+            if ms and ms.isSub ~= true then pcall(Auto.autoFundSubsidiaries, ms, false) end
         end
     end
 end
 
 -- ==========================================
--- === AKHIR PART 1 (TEMPEL PART 2 TEPAT DI BAWAH BARIS INI) ===
+-- UI LAWAS BAGIAN A (100% TEMA, RESIZE, DRAG, SLIDER & 6 PRESET UTUH + TOMBOL BLK)
 -- ==========================================
--- ==========================================
--- === MULAI PART 2 (TEMPEL TEPAT DI BAWAH PART 1) ===
--- ==========================================
-
--- ==========================================
--- CUSTOM LIGHTWEIGHT UI (ZERO IDLE LISTENER + RESIZABLE + HIGH-CONTRAST FONTS)
--- ==========================================
-local function getGuiParent()
-    if type(gethui) == "function" then
-        local ok, hui = pcall(gethui)
-        if ok and hui then return hui end
-    end
-    local okCore = pcall(function() return S.CoreGui.Name end)
-    if okCore then return S.CoreGui end
-    return LocalPlayer:WaitForChild("PlayerGui")
-end
-
 local Theme = {
     Bg = Color3.fromRGB(14, 21, 37),
     Header = Color3.fromRGB(28, 39, 58),
@@ -5260,1096 +3709,488 @@ local Theme = {
     Muted = Color3.fromRGB(178, 193, 212),
 }
 
-local function mk(className, props, parent)
-    local inst = Instance.new(className)
-    for k, v in pairs(props) do
-        inst[k] = v
-    end
-    if parent then
-        inst.Parent = parent
-    end
-    return inst
-end
+local UIKit = {
+    DEFAULT_W = 520, DEFAULT_H = 440,
+    MIN_W = 400, MIN_H = 340,
+    MAX_W = 920, MAX_H = 760,
+    ActiveDragConns = {},
+    TabButtons = {},
+    TabPages = {},
+    Pages = {},
+    refreshDirectorMoodUI = nil,
+    refreshProjectionUI = nil,
+}
 
-local function addCorner(parent, radius)
-    return mk("UICorner", { CornerRadius = UDim.new(0, radius or 8) }, parent)
-end
-
-local function addStroke(parent, color, thickness)
-    return mk("UIStroke", { Color = color or Theme.Border, Thickness = thickness or 1 }, parent)
-end
-
--- Tracker koneksi sementara saat drag/resize/slider (0 listener idle + 0 leak saat cleanup)
-local ActiveDragConns = {}
-local function trackTempConn(conn)
-    if conn then
-        ActiveDragConns[conn] = true
-    end
-    return conn
-end
-local function dropTempConn(conn)
-    if conn then
-        ActiveDragConns[conn] = nil
-        pcall(function() conn:Disconnect() end)
-    end
-end
-
-local ScreenGui = mk("ScreenGui", {
-    Name = "CorporateHub_UI",
-    ResetOnSpawn = false,
-    DisplayOrder = 100,
-    IgnoreGuiInset = true,
-    ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
-}, getGuiParent())
-
-local DEFAULT_W, DEFAULT_H = 520, 440
-local MIN_W, MIN_H = 400, 340
-local MAX_W, MAX_H = 920, 760
-
-local Main = mk("Frame", {
-    Name = "Main",
-    BackgroundColor3 = Theme.Bg,
-    BorderSizePixel = 0,
-    Active = true,
-    ClipsDescendants = true,
-    AnchorPoint = Vector2.new(0.5, 0.5),
-    Position = UDim2.fromScale(0.5, 0.5),
-    Size = UDim2.fromOffset(DEFAULT_W, DEFAULT_H),
-}, ScreenGui)
-addCorner(Main, 10)
-addStroke(Main, Theme.Border, 1.2)
-
-scheduleConfigSave = function()
-    if Runtime.IsLoadingConfig or not Settings.SaveConfig then return end
-    if Runtime.ConfigSavePending then return end
-    Runtime.ConfigSavePending = true
-    task.delay(0.8, function()
-        Runtime.ConfigSavePending = false
-        if Runtime.Alive and Settings.SaveConfig then
-            ConfigMgr.save(Main, true)
-        end
-    end)
-end
-
-local MainScale = mk("UIScale", { Scale = 1 }, Main)
-local function updateResponsiveScale()
-    local cam = workspace.CurrentCamera
-    if not cam then return end
-    local vp = cam.ViewportSize
-    if vp.X < 2 or vp.Y < 2 then return end
-    local curW = math.max(MIN_W, Main.Size.X.Offset)
-    local curH = math.max(MIN_H, Main.Size.Y.Offset)
-    local sx = (vp.X - 24) / curW
-    local sy = (vp.Y - 24) / curH
-    MainScale.Scale = math.clamp(math.min(1, sx, sy), 0.65, 1)
-end
-
-local vpConn = nil
-local function bindCameraViewport()
-    if vpConn then
-        pcall(function() vpConn:Disconnect() end)
-        vpConn = nil
-    end
-    local cam = workspace.CurrentCamera
-    if cam then
-        vpConn = cam:GetPropertyChangedSignal("ViewportSize"):Connect(updateResponsiveScale)
-    end
-    updateResponsiveScale()
-end
-bindCameraViewport()
-addConn(workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(bindCameraViewport))
-
--- On-demand drag (0 global listener aktif saat tidak di-drag)
-local function makeDraggable(handle, target, scaleObj)
-    local moveConn, endConn, stateConn = nil, nil, nil
-
-    local function stopDrag()
-        dropTempConn(moveConn); moveConn = nil
-        dropTempConn(endConn); endConn = nil
-        dropTempConn(stateConn); stateConn = nil
-    end
-
-    addConn(handle.InputBegan:Connect(function(input)
-        if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then
-            return
-        end
-        stopDrag()
-        local dragStart = input.Position
-        local startPos = target.Position
-        local activeTouch = (input.UserInputType == Enum.UserInputType.Touch) and input or nil
-
-        moveConn = trackTempConn(S.UserInputService.InputChanged:Connect(function(inp)
-            if inp.UserInputType == Enum.UserInputType.MouseMovement
-                or (activeTouch and inp == activeTouch) then
-                local sc = (scaleObj and scaleObj.Scale > 0.1) and scaleObj.Scale or 1
-                local delta = (inp.Position - dragStart) / sc
-                target.Position = UDim2.new(
-                    startPos.X.Scale, startPos.X.Offset + delta.X,
-                    startPos.Y.Scale, startPos.Y.Offset + delta.Y
-                )
-            end
-        end))
-
-        endConn = trackTempConn(S.UserInputService.InputEnded:Connect(function(inp)
-            if inp == input or inp.UserInputType == Enum.UserInputType.MouseButton1 then
-                stopDrag()
-            end
-        end))
-
-        stateConn = trackTempConn(input.Changed:Connect(function()
-            if input.UserInputState == Enum.UserInputState.End then
-                stopDrag()
-            end
-        end))
-    end))
-end
-
--- Bottom-Right Resize Grip (On-demand PC & Touch, 0 idle listener)
 do
-    local ResizeHandle = mk("TextButton", {
-        Name = "ResizeHandle",
-        AutoButtonColor = false,
-        BackgroundColor3 = Theme.Header,
-        BackgroundTransparency = 0.25,
-        BorderSizePixel = 0,
-        ZIndex = 25,
-        AnchorPoint = Vector2.new(1, 1),
-        Position = UDim2.new(1, -2, 1, -2),
-        Size = UDim2.fromOffset(22, 22),
-        Font = Enum.Font.GothamBold,
-        Text = "◢",
-        TextColor3 = Theme.Gold,
-        TextSize = 13,
-    }, Main)
-    addCorner(ResizeHandle, 5)
-    addStroke(ResizeHandle, Theme.Border, 1)
-
-    local resizing = false
-    local moveConn, endConn, stateConn = nil, nil, nil
-
-    local function stopResize(saveNow)
-        if not resizing then return end
-        resizing = false
-        dropTempConn(moveConn); moveConn = nil
-        dropTempConn(endConn); endConn = nil
-        dropTempConn(stateConn); stateConn = nil
-        if ResizeHandle.Parent then
-            ResizeHandle.BackgroundTransparency = 0.25
-            ResizeHandle.TextColor3 = Theme.Gold
+    function UIKit.getGuiParent()
+        if type(gethui) == "function" then
+            local ok, hui = pcall(gethui)
+            if ok and hui then return hui end
         end
-        if saveNow then
-            scheduleConfigSave()
-        end
+        if pcall(function() return S.CoreGui.Name end) then return S.CoreGui end
+        return LocalPlayer:WaitForChild("PlayerGui")
     end
 
-    addConn(ResizeHandle.MouseEnter:Connect(function()
-        ResizeHandle.BackgroundTransparency = 0
-        ResizeHandle.TextColor3 = Theme.Text
-    end))
-    addConn(ResizeHandle.MouseLeave:Connect(function()
-        if not resizing then
-            ResizeHandle.BackgroundTransparency = 0.25
-            ResizeHandle.TextColor3 = Theme.Gold
-        end
-    end))
+    function UIKit.mk(cls, props, parent)
+        local inst = Instance.new(cls)
+        for k, v in pairs(props) do inst[k] = v end
+        if parent then inst.Parent = parent end
+        return inst
+    end
 
-    addConn(ResizeHandle.InputBegan:Connect(function(input)
-        if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then
-            return
-        end
-        stopResize(false)
-        resizing = true
-        local startMouse = input.Position
-        local startSize = Main.Size
-        local startPos = Main.Position
-        local activeTouch = (input.UserInputType == Enum.UserInputType.Touch) and input or nil
+    function UIKit.addCorner(p, r) return UIKit.mk("UICorner", { CornerRadius = UDim.new(0, r or 8) }, p) end
+    function UIKit.addStroke(p, col, th) return UIKit.mk("UIStroke", { Color = col or Theme.Border, Thickness = th or 1 }, p) end
 
-        ResizeHandle.BackgroundTransparency = 0
-        ResizeHandle.TextColor3 = Theme.Green
+    local function trackTempConn(conn)
+        if conn then UIKit.ActiveDragConns[conn] = true end
+        return conn
+    end
+    local function dropTempConn(conn)
+        if conn then UIKit.ActiveDragConns[conn] = nil; pcall(function() conn:Disconnect() end) end
+    end
+    function UIKit.dropAllTempConns()
+        for c in pairs(UIKit.ActiveDragConns) do pcall(function() c:Disconnect() end) end
+        table.clear(UIKit.ActiveDragConns)
+    end
 
-        moveConn = trackTempConn(S.UserInputService.InputChanged:Connect(function(inp)
-            if inp.UserInputType == Enum.UserInputType.MouseMovement
-                or (activeTouch and inp == activeTouch) then
-                local sc = (MainScale.Scale > 0.1) and MainScale.Scale or 1
-                local cam = workspace.CurrentCamera
-                local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
-                local vpMaxW = math.max(MIN_W, math.floor((vp.X - 24) / sc))
-                local vpMaxH = math.max(MIN_H, math.floor((vp.Y - 24) / sc))
+    local ScreenGui = UIKit.mk("ScreenGui", {
+        Name = "CorporateHub_UI", ResetOnSpawn = false, DisplayOrder = 120,
+        IgnoreGuiInset = true, ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+    }, UIKit.getGuiParent())
+    UIKit.ScreenGui = ScreenGui
 
-                local deltaX = (inp.Position.X - startMouse.X) / sc
-                local deltaY = (inp.Position.Y - startMouse.Y) / sc
-
-                local newW = math.clamp(math.floor(startSize.X.Offset + deltaX), MIN_W, math.min(MAX_W, vpMaxW))
-                local newH = math.clamp(math.floor(startSize.Y.Offset + deltaY), MIN_H, math.min(MAX_H, vpMaxH))
-
-                local diffW = newW - startSize.X.Offset
-                local diffH = newH - startSize.Y.Offset
-
-                Main.Size = UDim2.fromOffset(newW, newH)
-                Main.Position = UDim2.new(
-                    startPos.X.Scale, startPos.X.Offset + (diffW * 0.5),
-                    startPos.Y.Scale, startPos.Y.Offset + (diffH * 0.5)
-                )
-            end
-        end))
-
-        endConn = trackTempConn(S.UserInputService.InputEnded:Connect(function(inp)
-            if inp == input or inp.UserInputType == Enum.UserInputType.MouseButton1 then
-                stopResize(true)
-            end
-        end))
-
-        stateConn = trackTempConn(input.Changed:Connect(function()
-            if input.UserInputState == Enum.UserInputState.End then
-                stopResize(true)
-            end
-        end))
-    end))
-end
-
-local CloseBtn
-do
-    local FloatBtn = mk("TextButton", {
-        Name = "FloatToggle",
-        Visible = false,
-        AutoButtonColor = true,
-        BackgroundColor3 = Theme.Header,
-        BorderSizePixel = 0,
-        Position = UDim2.new(0, 16, 0.5, -20),
-        Size = UDim2.fromOffset(106, 40),
-        Font = Enum.Font.GothamBold,
-        Text = "CORP HUB",
-        TextColor3 = Theme.Green,
-        TextSize = 14,
+    local Main = UIKit.mk("Frame", {
+        Name = "Main", BackgroundColor3 = Theme.Bg, BorderSizePixel = 0,
+        Active = true, ClipsDescendants = true, AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(UIKit.DEFAULT_W, UIKit.DEFAULT_H),
     }, ScreenGui)
-    addCorner(FloatBtn, 8)
-    addStroke(FloatBtn, Theme.Green, 1.5)
-    makeDraggable(FloatBtn, FloatBtn, nil)
+    UIKit.addCorner(Main, 10)
+    UIKit.addStroke(Main, Theme.Border, 1.2)
+    UIKit.Main = Main
 
-    local TopBar = mk("Frame", {
-        Name = "TopBar",
-        BackgroundColor3 = Theme.Header,
-        BorderSizePixel = 0,
-        Size = UDim2.new(1, 0, 0, 42),
-    }, Main)
-    addCorner(TopBar, 10)
-    mk("Frame", {
-        BackgroundColor3 = Theme.Header,
-        BorderSizePixel = 0,
-        Position = UDim2.new(0, 0, 1, -8),
-        Size = UDim2.new(1, 0, 0, 8),
-    }, TopBar)
-    makeDraggable(TopBar, Main, MainScale)
-
-    UI.StatusDot = mk("Frame", {
-        BackgroundColor3 = Theme.Green,
-        BorderSizePixel = 0,
-        AnchorPoint = Vector2.new(0, 0.5),
-        Position = UDim2.new(0, 14, 0.5, 0),
-        Size = UDim2.fromOffset(10, 10),
-    }, TopBar)
-    addCorner(UI.StatusDot, 5)
-
-    mk("TextLabel", {
-        BackgroundTransparency = 1,
-        Position = UDim2.fromOffset(32, 0),
-        Size = UDim2.new(1, -116, 1, 0),
-        Font = Enum.Font.GothamBold,
-        Text = "CORPORATE HUB  |  Business Empire",
-        TextColor3 = Theme.Text,
-        TextSize = 15,
-        TextXAlignment = Enum.TextXAlignment.Left,
-        TextTruncate = Enum.TextTruncate.AtEnd,
-    }, TopBar)
-
-    local MinBtn = mk("TextButton", {
-        BackgroundColor3 = Theme.Card,
-        BorderSizePixel = 0,
-        AnchorPoint = Vector2.new(1, 0.5),
-        Position = UDim2.new(1, -44, 0.5, 0),
-        Size = UDim2.fromOffset(28, 28),
-        Font = Enum.Font.GothamBold,
-        Text = "-",
-        TextColor3 = Theme.Text,
-        TextSize = 18,
-    }, TopBar)
-    addCorner(MinBtn, 6)
-
-    CloseBtn = mk("TextButton", {
-        BackgroundColor3 = Theme.Red,
-        BorderSizePixel = 0,
-        AnchorPoint = Vector2.new(1, 0.5),
-        Position = UDim2.new(1, -10, 0.5, 0),
-        Size = UDim2.fromOffset(28, 28),
-        Font = Enum.Font.GothamBold,
-        Text = "X",
-        TextColor3 = Theme.Text,
-        TextSize = 14,
-    }, TopBar)
-    addCorner(CloseBtn, 6)
-
-    addConn(MinBtn.Activated:Connect(function()
-        Main.Visible = false
-        FloatBtn.Visible = true
-    end))
-
-    addConn(FloatBtn.Activated:Connect(function()
-        FloatBtn.Visible = false
-        Main.Visible = true
-    end))
-end
-
-do
-    local StatsBar = mk("Frame", {
-        BackgroundColor3 = Theme.Card,
-        BorderSizePixel = 0,
-        Position = UDim2.fromOffset(10, 48),
-        Size = UDim2.new(1, -20, 0, 50),
-    }, Main)
-    addCorner(StatsBar, 8)
-    addStroke(StatsBar, Theme.Border, 1)
-    mk("UIListLayout", {
-        FillDirection = Enum.FillDirection.Horizontal,
-        HorizontalAlignment = Enum.HorizontalAlignment.Center,
-        VerticalAlignment = Enum.VerticalAlignment.Center,
-    }, StatsBar)
-
-    local function makeStatCell(title)
-        local f = mk("Frame", {
-            BackgroundTransparency = 1,
-            Size = UDim2.new(0.25, 0, 1, 0),
-        }, StatsBar)
-        mk("TextLabel", {
-            BackgroundTransparency = 1,
-            Position = UDim2.fromOffset(4, 5),
-            Size = UDim2.new(1, -8, 0, 16),
-            Font = Enum.Font.GothamBold,
-            Text = title,
-            TextColor3 = Theme.Muted,
-            TextSize = 11,
-            TextTruncate = Enum.TextTruncate.AtEnd,
-        }, f)
-        return mk("TextLabel", {
-            BackgroundTransparency = 1,
-            Position = UDim2.fromOffset(4, 22),
-            Size = UDim2.new(1, -8, 0, 22),
-            Font = Enum.Font.GothamBold,
-            Text = "--",
-            TextColor3 = Theme.Text,
-            TextSize = 15,
-            TextTruncate = Enum.TextTruncate.AtEnd,
-        }, f)
+    scheduleConfigSave = function()
+        if Runtime.IsLoadingConfig or not Settings.SaveConfig or Runtime.ConfigSavePending then return end
+        Runtime.ConfigSavePending = true
+        task.delay(0.8, function()
+            Runtime.ConfigSavePending = false
+            if Runtime.Alive and Settings.SaveConfig then ConfigMgr.save(Main, true) end
+        end)
     end
 
-    UI.CashLabel = makeStatCell("CASH")
-    UI.WorthLabel = makeStatCell("WORTH")
-    UI.ProfitLabel = makeStatCell("PROFIT / TICK")
-    UI.TickLabel = makeStatCell("NEXT TICK")
-end
+    local MainScale = UIKit.mk("UIScale", { Scale = 1 }, Main)
+    UIKit.MainScale = MainScale
 
-local TabBar = mk("Frame", {
-    BackgroundTransparency = 1,
-    Position = UDim2.fromOffset(10, 104),
-    Size = UDim2.new(1, -20, 0, 34),
-}, Main)
-mk("UIListLayout", {
-    FillDirection = Enum.FillDirection.Horizontal,
-    Padding = UDim.new(0, 6),
-}, TabBar)
-
-local PagesHost = mk("Frame", {
-    BackgroundTransparency = 1,
-    Position = UDim2.fromOffset(10, 144),
-    Size = UDim2.new(1, -20, 1, -156),
-}, Main)
-
-local TabButtons = {}
-local TabPages = {}
-local UIControls = {}
-
-local function selectTab(tabName)
-    for name, page in pairs(TabPages) do
-        page.Visible = (name == tabName)
+    function UIKit.updateResponsiveScale()
+        local cam = workspace.CurrentCamera
+        if not cam then return end
+        local vp = cam.ViewportSize
+        if vp.X < 2 or vp.Y < 2 then return end
+        local sx = (vp.X - 24) / math.max(UIKit.MIN_W, Main.Size.X.Offset)
+        local sy = (vp.Y - 24) / math.max(UIKit.MIN_H, Main.Size.Y.Offset)
+        MainScale.Scale = math.clamp(math.min(1, sx, sy), 0.65, 1)
     end
-    for name, btn in pairs(TabButtons) do
-        local active = (name == tabName)
-        btn.BackgroundColor3 = active and Theme.Accent or Theme.Card
-        btn.TextColor3 = active and Theme.Text or Theme.SubText
+
+    local vpConn = nil
+    function UIKit.disconnectViewport()
+        if vpConn then pcall(function() vpConn:Disconnect() end); vpConn = nil end
     end
-end
+    local function bindCameraViewport()
+        UIKit.disconnectViewport()
+        local cam = workspace.CurrentCamera
+        if cam then vpConn = cam:GetPropertyChangedSignal("ViewportSize"):Connect(UIKit.updateResponsiveScale) end
+        UIKit.updateResponsiveScale()
+    end
+    bindCameraViewport()
+    U.addConn(workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(bindCameraViewport))
 
-local function createTab(name)
-    local btn = mk("TextButton", {
-        AutoButtonColor = false,
-        BackgroundColor3 = Theme.Card,
-        BorderSizePixel = 0,
-        Size = UDim2.new(0.2, -4.8, 1, 0),
-        Font = Enum.Font.GothamBold,
-        Text = name,
-        TextColor3 = Theme.SubText,
-        TextSize = 13,
-        TextTruncate = Enum.TextTruncate.AtEnd,
-    }, TabBar)
-    addCorner(btn, 7)
-
-    local page = mk("ScrollingFrame", {
-        Name = name,
-        Visible = false,
-        BackgroundTransparency = 1,
-        BorderSizePixel = 0,
-        Size = UDim2.fromScale(1, 1),
-        CanvasSize = UDim2.new(0, 0, 0, 0),
-        AutomaticCanvasSize = Enum.AutomaticSize.Y,
-        ScrollBarThickness = 4,
-        ScrollBarImageColor3 = Theme.Border,
-        ScrollingDirection = Enum.ScrollingDirection.Y,
-    }, PagesHost)
-    mk("UIListLayout", {
-        SortOrder = Enum.SortOrder.LayoutOrder,
-        Padding = UDim.new(0, 7),
-    }, page)
-    mk("UIPadding", { PaddingRight = UDim.new(0, 6), PaddingBottom = UDim.new(0, 24) }, page)
-
-    TabButtons[name] = btn
-    TabPages[name] = page
-    addConn(btn.Activated:Connect(function()
-        selectTab(name)
-    end))
-    return page
-end
-
-local function addToggle(parent, label, initial, callback, settingKey)
-    local state = initial == true
-    local row = mk("TextButton", {
-        AutoButtonColor = false,
-        BackgroundColor3 = Theme.Card,
-        BorderSizePixel = 0,
-        Size = UDim2.new(1, 0, 0, 38),
-        Text = "",
-    }, parent)
-    addCorner(row, 7)
-    addStroke(row, Theme.Border, 1)
-
-    mk("TextLabel", {
-        BackgroundTransparency = 1,
-        Position = UDim2.fromOffset(12, 0),
-        Size = UDim2.new(1, -78, 1, 0),
-        Font = Enum.Font.GothamMedium,
-        Text = label,
-        TextColor3 = Theme.Text,
-        TextSize = 14,
-        TextXAlignment = Enum.TextXAlignment.Left,
-        TextTruncate = Enum.TextTruncate.AtEnd,
-    }, row)
-
-    local pill = mk("Frame", {
-        AnchorPoint = Vector2.new(1, 0.5),
-        Position = UDim2.new(1, -10, 0.5, 0),
-        Size = UDim2.fromOffset(50, 24),
-        BackgroundColor3 = state and Theme.Green or Theme.Border,
-        BorderSizePixel = 0,
-    }, row)
-    addCorner(pill, 12)
-
-    local pillTxt = mk("TextLabel", {
-        BackgroundTransparency = 1,
-        Size = UDim2.fromScale(1, 1),
-        Font = Enum.Font.GothamBold,
-        Text = state and "ON" or "OFF",
-        TextColor3 = Theme.Text,
-        TextSize = 12,
-    }, pill)
-
-    local function setState(newVal, triggerCb)
-        local boolVal = newVal == true
-        local changed = (state ~= boolVal)
-        state = boolVal
-        pill.BackgroundColor3 = state and Theme.Green or Theme.Border
-        pillTxt.Text = state and "ON" or "OFF"
-        if settingKey then
-            Settings[settingKey] = state
+    local function makeDraggable(handle, target, scaleObj)
+        local moveConn, endConn, stateConn = nil, nil, nil
+        local function stopDrag()
+            dropTempConn(moveConn); moveConn = nil
+            dropTempConn(endConn); endConn = nil
+            dropTempConn(stateConn); stateConn = nil
         end
-        if triggerCb ~= false and callback and changed then
-            task.spawn(callback, state)
-        end
-        if changed then
-            scheduleConfigSave()
-        end
-    end
-
-    addConn(row.Activated:Connect(function()
-        setState(not state, true)
-    end))
-
-    if settingKey then
-        UIControls[settingKey] = { set = setState }
-    end
-    return row
-end
-
-local function addChecklist(parent, title, subtitle, initial, callback, settingKey)
-    local checked = initial == true
-    local row = mk("TextButton", {
-        AutoButtonColor = false,
-        BackgroundColor3 = Theme.CardDark,
-        BorderSizePixel = 0,
-        Size = UDim2.new(1, 0, 0, 48),
-        Text = "",
-    }, parent)
-    addCorner(row, 7)
-    local rowStroke = addStroke(row, checked and Theme.Green or Theme.Border, 1)
-
-    local box = mk("Frame", {
-        AnchorPoint = Vector2.new(0, 0.5),
-        Position = UDim2.new(0, 12, 0.5, 0),
-        Size = UDim2.fromOffset(24, 24),
-        BackgroundColor3 = checked and Theme.Green or Theme.Bg,
-        BorderSizePixel = 0,
-    }, row)
-    addCorner(box, 6)
-    local boxStroke = addStroke(box, checked and Theme.Green or Theme.Border, 1.5)
-
-    local checkLbl = mk("TextLabel", {
-        BackgroundTransparency = 1,
-        Size = UDim2.fromScale(1, 1),
-        Font = Enum.Font.GothamBold,
-        Text = checked and "✓" or "",
-        TextColor3 = Theme.Text,
-        TextSize = 16,
-    }, box)
-
-    mk("TextLabel", {
-        BackgroundTransparency = 1,
-        Position = UDim2.fromOffset(46, 5),
-        Size = UDim2.new(1, -56, 0, 18),
-        Font = Enum.Font.GothamBold,
-        Text = title,
-        TextColor3 = Theme.Text,
-        TextSize = 14,
-        TextXAlignment = Enum.TextXAlignment.Left,
-        TextTruncate = Enum.TextTruncate.AtEnd,
-    }, row)
-
-    mk("TextLabel", {
-        BackgroundTransparency = 1,
-        Position = UDim2.fromOffset(46, 24),
-        Size = UDim2.new(1, -56, 0, 16),
-        Font = Enum.Font.GothamMedium,
-        Text = subtitle,
-        TextColor3 = Theme.Muted,
-        TextSize = 11,
-        TextXAlignment = Enum.TextXAlignment.Left,
-        TextTruncate = Enum.TextTruncate.AtEnd,
-    }, row)
-
-    local function setChecked(newVal, triggerCb)
-        local boolVal = newVal == true
-        local changed = (checked ~= boolVal)
-        checked = boolVal
-        box.BackgroundColor3 = checked and Theme.Green or Theme.Bg
-        boxStroke.Color = checked and Theme.Green or Theme.Border
-        rowStroke.Color = checked and Theme.Green or Theme.Border
-        checkLbl.Text = checked and "✓" or ""
-        if settingKey then
-            Settings[settingKey] = checked
-        end
-        if triggerCb ~= false and callback and changed then
-            task.spawn(callback, checked)
-        end
-        if changed then
-            scheduleConfigSave()
-        end
-    end
-
-    addConn(row.Activated:Connect(function()
-        setChecked(not checked, true)
-    end))
-
-    if settingKey then
-        UIControls[settingKey] = { set = setChecked }
-    end
-    return row
-end
-
-local function addButton(parent, label, color, callback)
-    local btn = mk("TextButton", {
-        AutoButtonColor = true,
-        BackgroundColor3 = color or Theme.Accent,
-        BorderSizePixel = 0,
-        Size = UDim2.new(1, 0, 0, 38),
-        Font = Enum.Font.GothamBold,
-        Text = label,
-        TextColor3 = Theme.Text,
-        TextSize = 14,
-        TextTruncate = Enum.TextTruncate.AtEnd,
-    }, parent)
-    addCorner(btn, 7)
-    addConn(btn.Activated:Connect(function()
-        if callback then task.spawn(callback) end
-    end))
-    return btn
-end
-
-local function addCycle(parent, label, options, defaultIdx, callback, settingKey)
-    local idx = defaultIdx or 1
-    local row = mk("TextButton", {
-        AutoButtonColor = false,
-        BackgroundColor3 = Theme.Card,
-        BorderSizePixel = 0,
-        Size = UDim2.new(1, 0, 0, 38),
-        Text = "",
-    }, parent)
-    addCorner(row, 7)
-    addStroke(row, Theme.Border, 1)
-
-    mk("TextLabel", {
-        BackgroundTransparency = 1,
-        Position = UDim2.fromOffset(12, 0),
-        Size = UDim2.new(0.52, -12, 1, 0),
-        Font = Enum.Font.GothamMedium,
-        Text = label,
-        TextColor3 = Theme.Text,
-        TextSize = 14,
-        TextXAlignment = Enum.TextXAlignment.Left,
-        TextTruncate = Enum.TextTruncate.AtEnd,
-    }, row)
-
-    local valLbl = mk("TextLabel", {
-        BackgroundTransparency = 1,
-        AnchorPoint = Vector2.new(1, 0),
-        Position = UDim2.new(1, -12, 0, 0),
-        Size = UDim2.new(0.48, -12, 1, 0),
-        Font = Enum.Font.GothamBold,
-        Text = tostring(options[idx].label),
-        TextColor3 = Theme.Gold,
-        TextSize = 13,
-        TextXAlignment = Enum.TextXAlignment.Right,
-        TextTruncate = Enum.TextTruncate.AtEnd,
-    }, row)
-
-    local function setValue(targetVal, triggerCb)
-        for i, opt in ipairs(options) do
-            local isMatch = (opt.value == targetVal)
-                or (type(opt.value) == "number" and type(targetVal) == "number" and math.abs(opt.value - targetVal) < 1e-4)
-            if isMatch then
-                local changed = (idx ~= i)
-                idx = i
-                valLbl.Text = tostring(opt.label)
-                if settingKey then
-                    Settings[settingKey] = opt.value
+        U.addConn(handle.InputBegan:Connect(function(input)
+            if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then return end
+            stopDrag()
+            local dragStart, startPos = input.Position, target.Position
+            local activeTouch = (input.UserInputType == Enum.UserInputType.Touch) and input or nil
+            moveConn = trackTempConn(S.UserInputService.InputChanged:Connect(function(inp)
+                if inp.UserInputType == Enum.UserInputType.MouseMovement or (activeTouch and inp == activeTouch) then
+                    local sc = (scaleObj and scaleObj.Scale > 0.1) and scaleObj.Scale or 1
+                    local d = (inp.Position - dragStart) / sc
+                    target.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
                 end
-                if triggerCb ~= false and callback and changed then
-                    task.spawn(callback, opt.value, idx)
+            end))
+            endConn = trackTempConn(S.UserInputService.InputEnded:Connect(function(inp)
+                if inp == input or inp.UserInputType == Enum.UserInputType.MouseButton1 then stopDrag() end
+            end))
+            stateConn = trackTempConn(input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End then stopDrag() end
+            end))
+        end))
+    end
+
+    -- Bottom-Right Resize Grip (On-demand, 0 idle listeners)
+    do
+        local ResizeHandle = UIKit.mk("TextButton", {
+            Name = "ResizeHandle", AutoButtonColor = false, BackgroundColor3 = Theme.Header,
+            BackgroundTransparency = 0.25, BorderSizePixel = 0, ZIndex = 25,
+            AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, -2, 1, -2),
+            Size = UDim2.fromOffset(22, 22), Font = Enum.Font.GothamBold, Text = "◢",
+            TextColor3 = Theme.Gold, TextSize = 13,
+        }, Main)
+        UIKit.addCorner(ResizeHandle, 5); UIKit.addStroke(ResizeHandle, Theme.Border, 1)
+
+        local resizing, moveConn, endConn, stateConn = false, nil, nil, nil
+        local function stopResize(saveNow)
+            if not resizing then return end
+            resizing = false
+            dropTempConn(moveConn); moveConn = nil
+            dropTempConn(endConn); endConn = nil
+            dropTempConn(stateConn); stateConn = nil
+            if ResizeHandle.Parent then ResizeHandle.BackgroundTransparency, ResizeHandle.TextColor3 = 0.25, Theme.Gold end
+            if saveNow then scheduleConfigSave() end
+        end
+        U.addConn(ResizeHandle.MouseEnter:Connect(function() ResizeHandle.BackgroundTransparency, ResizeHandle.TextColor3 = 0, Theme.Text end))
+        U.addConn(ResizeHandle.MouseLeave:Connect(function() if not resizing then ResizeHandle.BackgroundTransparency, ResizeHandle.TextColor3 = 0.25, Theme.Gold end end))
+        U.addConn(ResizeHandle.InputBegan:Connect(function(input)
+            if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then return end
+            stopResize(false); resizing = true
+            local sMouse, sSize, sPos = input.Position, Main.Size, Main.Position
+            local activeTouch = (input.UserInputType == Enum.UserInputType.Touch) and input or nil
+            ResizeHandle.BackgroundTransparency, ResizeHandle.TextColor3 = 0, Theme.Green
+            moveConn = trackTempConn(S.UserInputService.InputChanged:Connect(function(inp)
+                if inp.UserInputType == Enum.UserInputType.MouseMovement or (activeTouch and inp == activeTouch) then
+                    local sc = (MainScale.Scale > 0.1) and MainScale.Scale or 1
+                    local vp = (workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize) or Vector2.new(1280, 720)
+                    local nw = math.clamp(math.floor(sSize.X.Offset + (inp.Position.X - sMouse.X) / sc), UIKit.MIN_W, math.min(UIKit.MAX_W, math.max(UIKit.MIN_W, math.floor((vp.X - 24) / sc))))
+                    local nh = math.clamp(math.floor(sSize.Y.Offset + (inp.Position.Y - sMouse.Y) / sc), UIKit.MIN_H, math.min(UIKit.MAX_H, math.max(UIKit.MIN_H, math.floor((vp.Y - 24) / sc))))
+                    Main.Size = UDim2.fromOffset(nw, nh)
+                    Main.Position = UDim2.new(sPos.X.Scale, sPos.X.Offset + (nw - sSize.X.Offset) * 0.5, sPos.Y.Scale, sPos.Y.Offset + (nh - sSize.Y.Offset) * 0.5)
                 end
-                if changed then
-                    scheduleConfigSave()
-                end
-                return true
-            end
-        end
-        return false
+            end))
+            endConn = trackTempConn(S.UserInputService.InputEnded:Connect(function(inp)
+                if inp == input or inp.UserInputType == Enum.UserInputType.MouseButton1 then stopResize(true) end
+            end))
+            stateConn = trackTempConn(input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End then stopResize(true) end
+            end))
+        end))
     end
 
-    addConn(row.Activated:Connect(function()
-        idx = (idx % #options) + 1
-        local opt = options[idx]
-        valLbl.Text = tostring(opt.label)
-        if settingKey then
-            Settings[settingKey] = opt.value
-        end
-        if callback then
-            task.spawn(callback, opt.value, idx)
-        end
-        scheduleConfigSave()
-    end))
+    -- TopBar + Floating Minimize Button + Tombol Cepat BLK (Black-Screen Visualizer)
+    do
+        local FloatBtn = UIKit.mk("TextButton", {
+            Name = "FloatToggle", Visible = false, AutoButtonColor = true,
+            BackgroundColor3 = Theme.Header, BorderSizePixel = 0,
+            Position = UDim2.new(0, 16, 0.5, -20), Size = UDim2.fromOffset(106, 40),
+            Font = Enum.Font.GothamBold, Text = "CORP HUB", TextColor3 = Theme.Green, TextSize = 14,
+        }, ScreenGui)
+        UIKit.addCorner(FloatBtn, 8); UIKit.addStroke(FloatBtn, Theme.Green, 1.5)
+        makeDraggable(FloatBtn, FloatBtn, nil)
+        UIKit.FloatBtn = FloatBtn
 
-    if settingKey then
-        UIControls[settingKey] = { set = setValue }
-    end
-    return row, valLbl
-end
+        local TopBar = UIKit.mk("Frame", { Name = "TopBar", BackgroundColor3 = Theme.Header, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 42) }, Main)
+        UIKit.addCorner(TopBar, 10)
+        UIKit.mk("Frame", { BackgroundColor3 = Theme.Header, BorderSizePixel = 0, Position = UDim2.new(0, 0, 1, -8), Size = UDim2.new(1, 0, 0, 8) }, TopBar)
+        makeDraggable(TopBar, Main, MainScale)
 
--- Fix #7: Text Input Card dengan Live Update (Mobile/Emulator Safe + Debounced Save, Log hanya saat FocusLost)
-local function addTextInput(parent, label, placeholder, initial, onLiveChange, onCommit, settingKey)
-    local current = tostring(initial or "")
-    local lastCommitted = current
-    local programmatic = false
+        UI.StatusDot = UIKit.mk("Frame", {
+            BackgroundColor3 = Theme.Green, BorderSizePixel = 0, AnchorPoint = Vector2.new(0, 0.5),
+            Position = UDim2.new(0, 14, 0.5, 0), Size = UDim2.fromOffset(10, 10),
+        }, TopBar)
+        UIKit.addCorner(UI.StatusDot, 5)
 
-    local card = mk("Frame", {
-        BackgroundColor3 = Theme.Card,
-        BorderSizePixel = 0,
-        Size = UDim2.new(1, 0, 0, 68),
-    }, parent)
-    addCorner(card, 7)
-    addStroke(card, Theme.Border, 1)
+        UIKit.mk("TextLabel", {
+            BackgroundTransparency = 1, Position = UDim2.fromOffset(32, 0), Size = UDim2.new(1, -158, 1, 0),
+            Font = Enum.Font.GothamBold, Text = "CORPORATE HUB  |  Business Empire",
+            TextColor3 = Theme.Text, TextSize = 15, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+        }, TopBar)
 
-    mk("TextLabel", {
-        BackgroundTransparency = 1,
-        Position = UDim2.fromOffset(12, 6),
-        Size = UDim2.new(1, -24, 0, 16),
-        Font = Enum.Font.GothamBold,
-        Text = label,
-        TextColor3 = Theme.Text,
-        TextSize = 12,
-        TextXAlignment = Enum.TextXAlignment.Left,
-        TextTruncate = Enum.TextTruncate.AtEnd,
-    }, card)
-
-    local boxWrap = mk("Frame", {
-        BackgroundColor3 = Theme.Bg,
-        BorderSizePixel = 0,
-        Position = UDim2.fromOffset(10, 26),
-        Size = UDim2.new(1, -20, 0, 34),
-    }, card)
-    addCorner(boxWrap, 6)
-    local boxStroke = addStroke(boxWrap, Theme.Border, 1)
-
-    local box = mk("TextBox", {
-        BackgroundTransparency = 1,
-        ClearTextOnFocus = false,
-        Position = UDim2.fromOffset(10, 0),
-        Size = UDim2.new(1, -20, 1, 0),
-        Font = Enum.Font.GothamMedium,
-        Text = current,
-        PlaceholderText = placeholder or "",
-        PlaceholderColor3 = Theme.Muted,
-        TextColor3 = Theme.Text,
-        TextSize = 13,
-        TextXAlignment = Enum.TextXAlignment.Left,
-        TextTruncate = Enum.TextTruncate.AtEnd,
-    }, boxWrap)
-
-    local function applyValue(newVal, triggerCb, syncBox)
-        local strVal = tostring(newVal or "")
-        local changed = (current ~= strVal)
-        current = strVal
-        if syncBox then
-            programmatic = true
-            box.Text = strVal
-            programmatic = false
-        end
-        if settingKey then
-            Settings[settingKey] = strVal
-        end
-        if triggerCb ~= false and onLiveChange and changed then
-            task.spawn(onLiveChange, strVal)
-        end
-        if changed then
-            scheduleConfigSave()
-        end
-    end
-
-    local function setFromExternal(newVal, triggerCb)
-        lastCommitted = tostring(newVal or "")
-        applyValue(newVal, triggerCb, true)
-    end
-
-    addConn(box:GetPropertyChangedSignal("Text"):Connect(function()
-        if programmatic then return end
-        applyValue(box.Text, true, false)
-    end))
-
-    addConn(box.Focused:Connect(function()
-        boxStroke.Color = Theme.Accent
-    end))
-
-    addConn(box.FocusLost:Connect(function()
-        boxStroke.Color = Theme.Border
-        if not programmatic then
-            local val = tostring(box.Text or "")
-            applyValue(val, true, false)
-            if val ~= lastCommitted then
-                lastCommitted = val
-                if onCommit then
-                    task.spawn(onCommit, val)
-                end
-            end
-        end
-    end))
-
-    if settingKey then
-        UIControls[settingKey] = { set = setFromExternal }
-    end
-    return card, box
-end
-
--- On-Demand Responsive Slider (0 Idle Global Listeners + Auto Scroll-Lock + PC & Touch)
-local function addSlider(parent, label, minVal, maxVal, step, initial, formatFn, accentColor, callback, settingKey)
-    local fillColor = accentColor or Theme.Accent
-    local span = math.max(1e-6, maxVal - minVal)
-    local scrollParent = parent:IsA("ScrollingFrame") and parent or parent:FindFirstAncestorOfClass("ScrollingFrame")
-
-    local function snapVal(v)
-        local n = tonumber(v) or minVal
-        n = math.clamp(n, minVal, maxVal)
-        if step and step > 0 then
-            n = minVal + (math.floor(((n - minVal) / step) + 0.5) * step)
-        end
-        n = math.clamp(n, minVal, maxVal)
-        return math.floor((n * 10000) + 0.5) / 10000
-    end
-
-    local current = snapVal(initial)
-
-    local card = mk("Frame", {
-        BackgroundColor3 = Theme.Card,
-        BorderSizePixel = 0,
-        Size = UDim2.new(1, 0, 0, 56),
-    }, parent)
-    addCorner(card, 7)
-    addStroke(card, Theme.Border, 1)
-
-    mk("TextLabel", {
-        BackgroundTransparency = 1,
-        Position = UDim2.fromOffset(12, 5),
-        Size = UDim2.new(0.66, -12, 0, 18),
-        Font = Enum.Font.GothamMedium,
-        Text = label,
-        TextColor3 = Theme.Text,
-        TextSize = 13,
-        TextXAlignment = Enum.TextXAlignment.Left,
-        TextTruncate = Enum.TextTruncate.AtEnd,
-    }, card)
-
-    local valLbl = mk("TextLabel", {
-        BackgroundTransparency = 1,
-        AnchorPoint = Vector2.new(1, 0),
-        Position = UDim2.new(1, -12, 0, 5),
-        Size = UDim2.new(0.34, -12, 0, 18),
-        Font = Enum.Font.GothamBold,
-        Text = formatFn and formatFn(current) or tostring(current),
-        TextColor3 = Theme.Gold,
-        TextSize = 13,
-        TextXAlignment = Enum.TextXAlignment.Right,
-        TextTruncate = Enum.TextTruncate.AtEnd,
-    }, card)
-
-    local hitArea = mk("TextButton", {
-        AutoButtonColor = false,
-        BackgroundTransparency = 1,
-        Text = "",
-        Position = UDim2.fromOffset(12, 26),
-        Size = UDim2.new(1, -24, 0, 24),
-    }, card)
-
-    local track = mk("Frame", {
-        BackgroundColor3 = Theme.Bg,
-        BorderSizePixel = 0,
-        AnchorPoint = Vector2.new(0, 0.5),
-        Position = UDim2.fromScale(0, 0.5),
-        Size = UDim2.new(1, 0, 0, 8),
-    }, hitArea)
-    addCorner(track, 4)
-    addStroke(track, Theme.Border, 1)
-
-    local initAlpha = math.clamp((current - minVal) / span, 0, 1)
-
-    local fill = mk("Frame", {
-        BackgroundColor3 = fillColor,
-        BorderSizePixel = 0,
-        Size = UDim2.fromScale(initAlpha, 1),
-    }, track)
-    addCorner(fill, 4)
-
-    local knob = mk("Frame", {
-        BackgroundColor3 = Theme.Text,
-        BorderSizePixel = 0,
-        AnchorPoint = Vector2.new(0.5, 0.5),
-        Position = UDim2.fromScale(initAlpha, 0.5),
-        Size = UDim2.fromOffset(16, 16),
-        ZIndex = 4,
-    }, track)
-    addCorner(knob, 8)
-    addStroke(knob, fillColor, 2)
-
-    local function setValue(newVal, triggerCb)
-        local snapped = snapVal(newVal)
-        local changed = math.abs(current - snapped) > 1e-6
-        current = snapped
-        local alpha = math.clamp((current - minVal) / span, 0, 1)
-        fill.Size = UDim2.fromScale(alpha, 1)
-        knob.Position = UDim2.fromScale(alpha, 0.5)
-        valLbl.Text = formatFn and formatFn(current) or tostring(current)
-        if settingKey then
-            Settings[settingKey] = current
-        end
-        if triggerCb ~= false and callback and changed then
-            task.spawn(callback, current)
-        end
-        if changed then
-            scheduleConfigSave()
-        end
-    end
-
-    local function updateFromX(screenX)
-        local trackW = track.AbsoluteSize.X
-        if trackW <= 1 then return end
-        local alpha = math.clamp((screenX - track.AbsolutePosition.X) / trackW, 0, 1)
-        setValue(minVal + (alpha * span), true)
-    end
-
-    local moveConn, endConn, stateConn = nil, nil, nil
-    local function stopDrag()
-        dropTempConn(moveConn); moveConn = nil
-        dropTempConn(endConn); endConn = nil
-        dropTempConn(stateConn); stateConn = nil
-        if knob.Parent then
-            knob.Size = UDim2.fromOffset(16, 16)
-        end
-        if scrollParent and scrollParent.Parent then
-            scrollParent.ScrollingEnabled = true
-        end
-    end
-
-    addConn(hitArea.InputBegan:Connect(function(input)
-        if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then
-            return
-        end
-        stopDrag()
-        local activeTouch = (input.UserInputType == Enum.UserInputType.Touch) and input or nil
-        knob.Size = UDim2.fromOffset(18, 18)
-        if scrollParent and scrollParent.Parent then
-            scrollParent.ScrollingEnabled = false
-        end
-        updateFromX(input.Position.X)
-
-        moveConn = trackTempConn(S.UserInputService.InputChanged:Connect(function(inp)
-            if inp.UserInputType == Enum.UserInputType.MouseMovement
-                or (activeTouch and inp == activeTouch) then
-                updateFromX(inp.Position.X)
-            end
+        -- Tombol BLK: Tutup layar jadi hitam + tampilkan Interactive Visualizer
+        local BlkBtn = UIKit.mk("TextButton", {
+            Name = "VisToggleBtn", BackgroundColor3 = Theme.Accent, BorderSizePixel = 0,
+            AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -78, 0.5, 0),
+            Size = UDim2.fromOffset(40, 28), Font = Enum.Font.GothamBold, Text = "BLK",
+            TextColor3 = Theme.Text, TextSize = 12,
+        }, TopBar)
+        UIKit.addCorner(BlkBtn, 6)
+        U.addConn(BlkBtn.Activated:Connect(function()
+            if type(Vis.toggle) == "function" then Vis.toggle() end
         end))
 
-        endConn = trackTempConn(S.UserInputService.InputEnded:Connect(function(inp)
-            if inp == input or inp.UserInputType == Enum.UserInputType.MouseButton1 then
-                stopDrag()
-            end
-        end))
+        local MinBtn = UIKit.mk("TextButton", {
+            BackgroundColor3 = Theme.Card, BorderSizePixel = 0, AnchorPoint = Vector2.new(1, 0.5),
+            Position = UDim2.new(1, -44, 0.5, 0), Size = UDim2.fromOffset(28, 28),
+            Font = Enum.Font.GothamBold, Text = "-", TextColor3 = Theme.Text, TextSize = 18,
+        }, TopBar)
+        UIKit.addCorner(MinBtn, 6)
 
-        stateConn = trackTempConn(input.Changed:Connect(function()
-            if input.UserInputState == Enum.UserInputState.End then
-                stopDrag()
-            end
-        end))
-    end))
+        local CloseBtn = UIKit.mk("TextButton", {
+            BackgroundColor3 = Theme.Red, BorderSizePixel = 0, AnchorPoint = Vector2.new(1, 0.5),
+            Position = UDim2.new(1, -10, 0.5, 0), Size = UDim2.fromOffset(28, 28),
+            Font = Enum.Font.GothamBold, Text = "X", TextColor3 = Theme.Text, TextSize = 14,
+        }, TopBar)
+        UIKit.addCorner(CloseBtn, 6)
+        UIKit.CloseBtn = CloseBtn
 
-    if settingKey then
-        UIControls[settingKey] = { set = setValue }
+        U.addConn(MinBtn.Activated:Connect(function() Main.Visible = false; FloatBtn.Visible = true end))
+        U.addConn(FloatBtn.Activated:Connect(function() FloatBtn.Visible = false; Main.Visible = true end))
     end
-    return card
-end
 
--- Forward declarations for live UI refreshers
-local refreshDirectorMoodUI
-local refreshProjectionUI
+    -- Stats Bar
+    do
+        local StatsBar = UIKit.mk("Frame", { BackgroundColor3 = Theme.Card, BorderSizePixel = 0, Position = UDim2.fromOffset(10, 48), Size = UDim2.new(1, -20, 0, 50) }, Main)
+        UIKit.addCorner(StatsBar, 8); UIKit.addStroke(StatsBar, Theme.Border, 1)
+        UIKit.mk("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, HorizontalAlignment = Enum.HorizontalAlignment.Center, VerticalAlignment = Enum.VerticalAlignment.Center }, StatsBar)
+        local function makeStatCell(title)
+            local f = UIKit.mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(0.25, 0, 1, 0) }, StatsBar)
+            UIKit.mk("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(4, 5), Size = UDim2.new(1, -8, 0, 16), Font = Enum.Font.GothamBold, Text = title, TextColor3 = Theme.Muted, TextSize = 11, TextTruncate = Enum.TextTruncate.AtEnd }, f)
+            return UIKit.mk("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(4, 22), Size = UDim2.new(1, -8, 0, 22), Font = Enum.Font.GothamBold, Text = "--", TextColor3 = Theme.Text, TextSize = 15, TextTruncate = Enum.TextTruncate.AtEnd }, f)
+        end
+        UI.CashLabel = makeStatCell("CASH")
+        UI.WorthLabel = makeStatCell("WORTH")
+        UI.ProfitLabel = makeStatCell("PROFIT / TICK")
+        UI.TickLabel = makeStatCell("NEXT TICK")
+    end
+
+    -- 5-Tab Bar & Pages Host
+    local TabBar = UIKit.mk("Frame", { BackgroundTransparency = 1, Position = UDim2.fromOffset(10, 104), Size = UDim2.new(1, -20, 0, 34) }, Main)
+    UIKit.mk("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6) }, TabBar)
+    local PagesHost = UIKit.mk("Frame", { BackgroundTransparency = 1, Position = UDim2.fromOffset(10, 144), Size = UDim2.new(1, -20, 1, -156) }, Main)
+
+    function UIKit.selectTab(tabName)
+        for name, page in pairs(UIKit.TabPages) do page.Visible = (name == tabName) end
+        for name, btn in pairs(UIKit.TabButtons) do
+            local active = (name == tabName)
+            btn.BackgroundColor3 = active and Theme.Accent or Theme.Card
+            btn.TextColor3 = active and Theme.Text or Theme.SubText
+        end
+    end
+
+    local function createTab(name)
+        local btn = UIKit.mk("TextButton", {
+            AutoButtonColor = false, BackgroundColor3 = Theme.Card, BorderSizePixel = 0,
+            Size = UDim2.new(0.2, -4.8, 1, 0), Font = Enum.Font.GothamBold, Text = name,
+            TextColor3 = Theme.SubText, TextSize = 13, TextTruncate = Enum.TextTruncate.AtEnd,
+        }, TabBar)
+        UIKit.addCorner(btn, 7)
+        local page = UIKit.mk("ScrollingFrame", {
+            Name = name, Visible = false, BackgroundTransparency = 1, BorderSizePixel = 0,
+            Size = UDim2.fromScale(1, 1), CanvasSize = UDim2.new(0, 0, 0, 0),
+            AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollBarThickness = 4,
+            ScrollBarImageColor3 = Theme.Border, ScrollingDirection = Enum.ScrollingDirection.Y,
+        }, PagesHost)
+        UIKit.mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 7) }, page)
+        UIKit.mk("UIPadding", { PaddingRight = UDim.new(0, 6), PaddingBottom = UDim.new(0, 24) }, page)
+        UIKit.TabButtons[name], UIKit.TabPages[name], UIKit.Pages[name] = btn, page, page
+        U.addConn(btn.Activated:Connect(function() UIKit.selectTab(name) end))
+        return page
+    end
+
+    createTab("Auto"); createTab("Ops"); createTab("Market"); createTab("Proyeksi"); createTab("Misc")
+
+    -- Control Builders (100% Identik UI Lawas)
+    function UIKit.addToggle(parent, label, initial, callback, settingKey)
+        local state = initial == true
+        local row = UIKit.mk("TextButton", { AutoButtonColor = false, BackgroundColor3 = Theme.Card, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 38), Text = "" }, parent)
+        UIKit.addCorner(row, 7); UIKit.addStroke(row, Theme.Border, 1)
+        UIKit.mk("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(12, 0), Size = UDim2.new(1, -78, 1, 0), Font = Enum.Font.GothamMedium, Text = label, TextColor3 = Theme.Text, TextSize = 14, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, row)
+        local pill = UIKit.mk("Frame", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -10, 0.5, 0), Size = UDim2.fromOffset(50, 24), BackgroundColor3 = state and Theme.Green or Theme.Border, BorderSizePixel = 0 }, row)
+        UIKit.addCorner(pill, 12)
+        local pillTxt = UIKit.mk("TextLabel", { BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Font = Enum.Font.GothamBold, Text = state and "ON" or "OFF", TextColor3 = Theme.Text, TextSize = 12 }, pill)
+        local function setState(newVal, triggerCb)
+            local bVal = newVal == true; local ch = (state ~= bVal); state = bVal
+            pill.BackgroundColor3 = state and Theme.Green or Theme.Border; pillTxt.Text = state and "ON" or "OFF"
+            if settingKey then Settings[settingKey] = state end
+            if triggerCb ~= false and callback and ch then task.spawn(callback, state) end
+            if ch then scheduleConfigSave() end
+        end
+        U.addConn(row.Activated:Connect(function() setState(not state, true) end))
+        if settingKey then UIControls[settingKey] = { set = setState } end
+        return row
+    end
+
+    function UIKit.addChecklist(parent, title, subtitle, initial, callback, settingKey)
+        local checked = initial == true
+        local row = UIKit.mk("TextButton", { AutoButtonColor = false, BackgroundColor3 = Theme.CardDark, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 48), Text = "" }, parent)
+        UIKit.addCorner(row, 7); local rowStroke = UIKit.addStroke(row, checked and Theme.Green or Theme.Border, 1)
+        local box = UIKit.mk("Frame", { AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 12, 0.5, 0), Size = UDim2.fromOffset(24, 24), BackgroundColor3 = checked and Theme.Green or Theme.Bg, BorderSizePixel = 0 }, row)
+        UIKit.addCorner(box, 6); local boxStroke = UIKit.addStroke(box, checked and Theme.Green or Theme.Border, 1.5)
+        local checkLbl = UIKit.mk("TextLabel", { BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Font = Enum.Font.GothamBold, Text = checked and "✓" or "", TextColor3 = Theme.Text, TextSize = 16 }, box)
+        UIKit.mk("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(46, 5), Size = UDim2.new(1, -56, 0, 18), Font = Enum.Font.GothamBold, Text = title, TextColor3 = Theme.Text, TextSize = 14, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, row)
+        UIKit.mk("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(46, 24), Size = UDim2.new(1, -56, 0, 16), Font = Enum.Font.GothamMedium, Text = subtitle, TextColor3 = Theme.Muted, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, row)
+        local function setChecked(newVal, triggerCb)
+            local bVal = newVal == true; local ch = (checked ~= bVal); checked = bVal
+            box.BackgroundColor3 = checked and Theme.Green or Theme.Bg
+            boxStroke.Color = checked and Theme.Green or Theme.Border
+            rowStroke.Color = checked and Theme.Green or Theme.Border
+            checkLbl.Text = checked and "✓" or ""
+            if settingKey then Settings[settingKey] = checked end
+            if triggerCb ~= false and callback and ch then task.spawn(callback, checked) end
+            if ch then scheduleConfigSave() end
+        end
+        U.addConn(row.Activated:Connect(function() setChecked(not checked, true) end))
+        if settingKey then UIControls[settingKey] = { set = setChecked } end
+        return row
+    end
+
+    function UIKit.addButton(parent, label, color, callback)
+        local btn = UIKit.mk("TextButton", { AutoButtonColor = true, BackgroundColor3 = color or Theme.Accent, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 38), Font = Enum.Font.GothamBold, Text = label, TextColor3 = Theme.Text, TextSize = 14, TextTruncate = Enum.TextTruncate.AtEnd }, parent)
+        UIKit.addCorner(btn, 7)
+        U.addConn(btn.Activated:Connect(function() if callback then task.spawn(callback) end end))
+        return btn
+    end
+
+    function UIKit.addCycle(parent, label, options, defaultIdx, callback, settingKey)
+        local idx = defaultIdx or 1
+        local row = UIKit.mk("TextButton", { AutoButtonColor = false, BackgroundColor3 = Theme.Card, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 38), Text = "" }, parent)
+        UIKit.addCorner(row, 7); UIKit.addStroke(row, Theme.Border, 1)
+        UIKit.mk("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(12, 0), Size = UDim2.new(0.52, -12, 1, 0), Font = Enum.Font.GothamMedium, Text = label, TextColor3 = Theme.Text, TextSize = 14, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, row)
+        local valLbl = UIKit.mk("TextLabel", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -12, 0, 0), Size = UDim2.new(0.48, -12, 1, 0), Font = Enum.Font.GothamBold, Text = tostring(options[idx].label), TextColor3 = Theme.Gold, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Right, TextTruncate = Enum.TextTruncate.AtEnd }, row)
+        local function setValue(targetVal, triggerCb)
+            for i, opt in ipairs(options) do
+                if opt.value == targetVal or (type(opt.value) == "number" and type(targetVal) == "number" and math.abs(opt.value - targetVal) < 1e-4) then
+                    local ch = (idx ~= i); idx = i; valLbl.Text = tostring(opt.label)
+                    if settingKey then Settings[settingKey] = opt.value end
+                    if triggerCb ~= false and callback and ch then task.spawn(callback, opt.value, idx) end
+                    if ch then scheduleConfigSave() end
+                    return true
+                end
+            end
+            return false
+        end
+        U.addConn(row.Activated:Connect(function()
+            idx = (idx % #options) + 1; local opt = options[idx]; valLbl.Text = tostring(opt.label)
+            if settingKey then Settings[settingKey] = opt.value end
+            if callback then task.spawn(callback, opt.value, idx) end
+            scheduleConfigSave()
+        end))
+        if settingKey then UIControls[settingKey] = { set = setValue } end
+        return row, valLbl
+    end
+
+    function UIKit.addTextInput(parent, label, placeholder, initial, onLiveChange, onCommit, settingKey)
+        local current, lastCommitted, prog = tostring(initial or ""), tostring(initial or ""), false
+        local card = UIKit.mk("Frame", { BackgroundColor3 = Theme.Card, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 68) }, parent)
+        UIKit.addCorner(card, 7); UIKit.addStroke(card, Theme.Border, 1)
+        UIKit.mk("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(12, 6), Size = UDim2.new(1, -24, 0, 16), Font = Enum.Font.GothamBold, Text = label, TextColor3 = Theme.Text, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, card)
+        local boxWrap = UIKit.mk("Frame", { BackgroundColor3 = Theme.Bg, BorderSizePixel = 0, Position = UDim2.fromOffset(10, 26), Size = UDim2.new(1, -20, 0, 34) }, card)
+        UIKit.addCorner(boxWrap, 6); local boxStroke = UIKit.addStroke(boxWrap, Theme.Border, 1)
+        local box = UIKit.mk("TextBox", { BackgroundTransparency = 1, ClearTextOnFocus = false, Position = UDim2.fromOffset(10, 0), Size = UDim2.new(1, -20, 1, 0), Font = Enum.Font.GothamMedium, Text = current, PlaceholderText = placeholder or "", PlaceholderColor3 = Theme.Muted, TextColor3 = Theme.Text, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, boxWrap)
+        local function applyValue(newVal, triggerCb, syncBox)
+            local sVal = tostring(newVal or ""); local ch = (current ~= sVal); current = sVal
+            if syncBox then prog = true; box.Text = sVal; prog = false end
+            if settingKey then Settings[settingKey] = sVal end
+            if triggerCb ~= false and onLiveChange and ch then task.spawn(onLiveChange, sVal) end
+            if ch then scheduleConfigSave() end
+        end
+        U.addConn(box:GetPropertyChangedSignal("Text"):Connect(function() if not prog then applyValue(box.Text, true, false) end end))
+        U.addConn(box.Focused:Connect(function() boxStroke.Color = Theme.Accent end))
+        U.addConn(box.FocusLost:Connect(function()
+            boxStroke.Color = Theme.Border
+            if not prog then
+                local v = tostring(box.Text or ""); applyValue(v, true, false)
+                if v ~= lastCommitted then lastCommitted = v; if onCommit then task.spawn(onCommit, v) end end
+            end
+        end))
+        if settingKey then UIControls[settingKey] = { set = function(nv, tc) lastCommitted = tostring(nv or ""); applyValue(nv, tc, true) end } end
+        return card, box
+    end
+
+    function UIKit.addSlider(parent, label, minVal, maxVal, step, initial, formatFn, accentColor, callback, settingKey)
+        local fillColor, span = accentColor or Theme.Accent, math.max(1e-6, maxVal - minVal)
+        local scrollParent = parent:IsA("ScrollingFrame") and parent or parent:FindFirstAncestorOfClass("ScrollingFrame")
+        local function snapVal(v)
+            local n = math.clamp(tonumber(v) or minVal, minVal, maxVal)
+            if step and step > 0 then n = minVal + (math.floor(((n - minVal) / step) + 0.5) * step) end
+            return math.floor((math.clamp(n, minVal, maxVal) * 10000) + 0.5) / 10000
+        end
+        local current = snapVal(initial)
+        local card = UIKit.mk("Frame", { BackgroundColor3 = Theme.Card, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 56) }, parent)
+        UIKit.addCorner(card, 7); UIKit.addStroke(card, Theme.Border, 1)
+        UIKit.mk("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(12, 5), Size = UDim2.new(0.66, -12, 0, 18), Font = Enum.Font.GothamMedium, Text = label, TextColor3 = Theme.Text, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, card)
+        local valLbl = UIKit.mk("TextLabel", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -12, 0, 5), Size = UDim2.new(0.34, -12, 0, 18), Font = Enum.Font.GothamBold, Text = formatFn and formatFn(current) or tostring(current), TextColor3 = Theme.Gold, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Right, TextTruncate = Enum.TextTruncate.AtEnd }, card)
+        local hitArea = UIKit.mk("TextButton", { AutoButtonColor = false, BackgroundTransparency = 1, Text = "", Position = UDim2.fromOffset(12, 26), Size = UDim2.new(1, -24, 0, 24) }, card)
+        local track = UIKit.mk("Frame", { BackgroundColor3 = Theme.Bg, BorderSizePixel = 0, AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.fromScale(0, 0.5), Size = UDim2.new(1, 0, 0, 8) }, hitArea)
+        UIKit.addCorner(track, 4); UIKit.addStroke(track, Theme.Border, 1)
+        local initA = math.clamp((current - minVal) / span, 0, 1)
+        local fill = UIKit.mk("Frame", { BackgroundColor3 = fillColor, BorderSizePixel = 0, Size = UDim2.fromScale(initA, 1) }, track)
+        UIKit.addCorner(fill, 4)
+        local knob = UIKit.mk("Frame", { BackgroundColor3 = Theme.Text, BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(initA, 0.5), Size = UDim2.fromOffset(16, 16), ZIndex = 4 }, track)
+        UIKit.addCorner(knob, 8); UIKit.addStroke(knob, fillColor, 2)
+        local function setValue(newVal, triggerCb)
+            local sn = snapVal(newVal); local ch = math.abs(current - sn) > 1e-6; current = sn
+            local a = math.clamp((current - minVal) / span, 0, 1)
+            fill.Size, knob.Position = UDim2.fromScale(a, 1), UDim2.fromScale(a, 0.5)
+            valLbl.Text = formatFn and formatFn(current) or tostring(current)
+            if settingKey then Settings[settingKey] = current end
+            if triggerCb ~= false and callback and ch then task.spawn(callback, current) end
+            if ch then scheduleConfigSave() end
+        end
+        local moveConn, endConn, stateConn = nil, nil, nil
+        local function stopDrag()
+            dropTempConn(moveConn); moveConn = nil; dropTempConn(endConn); endConn = nil; dropTempConn(stateConn); stateConn = nil
+            if knob.Parent then knob.Size = UDim2.fromOffset(16, 16) end
+            if scrollParent and scrollParent.Parent then scrollParent.ScrollingEnabled = true end
+        end
+        local function updateX(sx)
+            local w = track.AbsoluteSize.X
+            if w > 1 then setValue(minVal + math.clamp((sx - track.AbsolutePosition.X) / w, 0, 1) * span, true) end
+        end
+        U.addConn(hitArea.InputBegan:Connect(function(input)
+            if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then return end
+            stopDrag()
+            local activeTouch = (input.UserInputType == Enum.UserInputType.Touch) and input or nil
+            knob.Size = UDim2.fromOffset(18, 18)
+            if scrollParent and scrollParent.Parent then scrollParent.ScrollingEnabled = false end
+            updateX(input.Position.X)
+            moveConn = trackTempConn(S.UserInputService.InputChanged:Connect(function(inp)
+                if inp.UserInputType == Enum.UserInputType.MouseMovement or (activeTouch and inp == activeTouch) then updateX(inp.Position.X) end
+            end))
+            endConn = trackTempConn(S.UserInputService.InputEnded:Connect(function(inp)
+                if inp == input or inp.UserInputType == Enum.UserInputType.MouseButton1 then stopDrag() end
+            end))
+            stateConn = trackTempConn(input.Changed:Connect(function() if input.UserInputState == Enum.UserInputState.End then stopDrag() end end))
+        end))
+        if settingKey then UIControls[settingKey] = { set = setValue } end
+        return card
+    end
+end
 
 -- ==========================================
--- 6 PRESET FINAL:
--- 1-3: ONE-SHOT NPC SWING (ZERO DCA, 1x BELI DISKON <= 90% -> HOLD -> JUAL ALL +5%)
--- 4-6: NON-SAHAM (100% FOKUS EKSPANSI FISIK & MEGAPROJECTS)
--- (Catatan: Preset tidak menimpa setting Proxy Whitelist / AutoBuyProxy akunmu!)
+-- 6 PRESET ASLI UTUH 100% (ZERO PERUBAHAN NILAI SETELAN)
 -- ==========================================
 local Presets = {
     {
         name = "Preset 1: Fast Legacy + IPO (Swing 5%)",
         short = "Utang 100% + IPO 50% ($1M) + Paralel Sub (HQ ME 15%) + Mood 4 Director + NPC One-Shot Swing (+5%) + Auto SellEmpire.",
-        desc = "Panen Legacy Point tercepat dengan modal instan IPO & One-Shot Swing saham NPC (tanpa DCA)! Buka/akuisisi Subsidiari paralel begitu slot terbuka (HQ ME pajak 15%), tarik Utang Bank 100% (+ cicil berkala), GoPublic 50% di $1M, jaga mood 3->4 Director (VH, MC, AO + SL) di 80%+, transfer 2 arah Main <-> Sub (Kickstart 20% -> 100% Overflow), 1x beli saham NPC diskon <= 90% lalu jual All >= +5%, dan begitu legacy.canSell == true langsung Auto SellEmpire().",
+        desc = "Panen Legacy Point tercepat dengan modal instan IPO & One-Shot Swing saham NPC (tanpa DCA)! Buka/akuisisi Subsidiari paralel begitu slot terbuka (HQ ME pajak 15%), tarik Utang Bank 100% (+ cicil berkala), GoPublic 50% di $1M, jaga mood 3->4 Director (VH, MC, AO + SL) di 80%+, transfer 2 arah Main <-> Sub (Kickstart 35% -> 100% Overflow), 1x beli saham NPC diskon <= 90% lalu jual All >= +5%, dan begitu legacy.canSell == true langsung Auto SellEmpire().",
         values = {
-            ReservePct = 0,
-            LoopDelay = 1.5,
-            AutoDailyGoals = true,
-            AutoFreeRewards = true,
-            AutoAds = false,
-            AutoCloseAd = true,
-            AutoBuild = true,
-            AutoBuildMode = "Smart",
-            AutoReplaceOld = true,
-            AutoUpgrade = true,
-            AutoContracts = true,
-            SubContractMode = "SafeSurplus",
-            AutoResearch = true,
-            AutoMegaproject = true,
-            AutoIPO = true,
-            IPOFloatPct = 0.50,
-            AutoSellEmpire = true,
-            AutoSellEmpireMode = "Fast1",
-            AutoBoardroom = true,
-            KeepDirectorMood = true,
-            DirectorMoodTarget = 80,
-            AutoRepayLoan = false,
-            AutoTakeLoan = true,
-            LoanTargetPct = 1.00,
-            SmartGradualRepay = true,
-            GradualRepayPct = 0.20,
-            GradualRepayEveryTicks = 8,
-            AutoCycleSubs = true,
-            AutoFundSubs = true,
-            SubFundMode = "MaxedOverflow",
-            SubFundPct = 1.00,
-            AutoBuySubs = true,
-            SubBuyMode = "AcquireAndFound",
-            AutoSellSubs = false,
-            AutoPricing = true,
-            PriceMode = "Auto",
-            AutoStocks = true,
-            SubAutoStocks = true,
-            StockAllocPct = 0.20,
-            StockBuyDipPct = 0.90,
-            StockSellMinProfitPct = 0.05,
-            AntiAFK = true,
-            UltraFPS = false,
-            LowMotion = false,
+            ReservePct = 0, LoopDelay = 1.5, AutoDailyGoals = true, AutoFreeRewards = true, AutoAds = false, AutoCloseAd = true,
+            AutoBuild = true, AutoBuildMode = "Smart", AutoReplaceOld = true, AutoUpgrade = true, AutoContracts = true, SubContractMode = "SafeSurplus",
+            AutoResearch = true, AutoMegaproject = true, AutoIPO = true, IPOFloatPct = 0.50, AutoSellEmpire = true, AutoSellEmpireMode = "Fast1",
+            AutoBoardroom = true, KeepDirectorMood = true, DirectorMoodTarget = 80, AutoRepayLoan = false, AutoTakeLoan = true, LoanTargetPct = 1.00,
+            SmartGradualRepay = true, GradualRepayPct = 0.20, GradualRepayEveryTicks = 8, AutoCycleSubs = true, AutoFundSubs = true,
+            SubFundMode = "MaxedOverflow", SubFundPct = 1.00, AutoBuySubs = true, SubBuyMode = "AcquireAndFound", AutoSellSubs = false,
+            AutoPricing = true, PriceMode = "Auto", AutoStocks = true, SubAutoStocks = true, StockAllocPct = 0.20, StockBuyDipPct = 0.90,
+            StockSellMinProfitPct = 0.05, AntiAFK = true, UltraFPS = false, LowMotion = false,
         },
     },
     {
         name = "Preset 2: Fast Legacy Privat (Swing 5%)",
         short = "Utang 100% + Privat (No IPO) + Paralel Sub (HQ ME 15%) + Mood 3 Director + NPC One-Shot Swing (+5%) + Auto SellEmpire.",
-        desc = "Panen Legacy Point 100% Privat tanpa bagi dividen + One-Shot Swing saham NPC (tanpa DCA)! Buka/akuisisi Subsidiari paralel begitu slot terbuka (HQ ME pajak 15%), tarik Utang Bank 100% (+ cicil berkala), jaga mood 3 Director (VH, MC, AO) di 80%+, transfer 2 arah Main <-> Sub (Kickstart 20% -> 100% Overflow), 1x beli saham NPC diskon <= 90% lalu jual All >= +5%, dan begitu legacy.canSell == true langsung Auto SellEmpire().",
+        desc = "Panen Legacy Point 100% Privat tanpa bagi dividen + One-Shot Swing saham NPC (tanpa DCA)! Buka/akuisisi Subsidiari paralel begitu slot terbuka (HQ ME pajak 15%), tarik Utang Bank 100% (+ cicil berkala), jaga mood 3 Director (VH, MC, AO) di 80%+, transfer 2 arah Main <-> Sub (Kickstart 35% -> 100% Overflow), 1x beli saham NPC diskon <= 90% lalu jual All >= +5%, dan begitu legacy.canSell == true langsung Auto SellEmpire().",
         values = {
-            ReservePct = 0,
-            LoopDelay = 1.5,
-            AutoDailyGoals = true,
-            AutoFreeRewards = true,
-            AutoAds = false,
-            AutoCloseAd = true,
-            AutoBuild = true,
-            AutoBuildMode = "Smart",
-            AutoReplaceOld = true,
-            AutoUpgrade = true,
-            AutoContracts = true,
-            SubContractMode = "SafeSurplus",
-            AutoResearch = true,
-            AutoMegaproject = true,
-            AutoIPO = false,
-            IPOFloatPct = 0.50,
-            AutoSellEmpire = true,
-            AutoSellEmpireMode = "Fast1",
-            AutoBoardroom = true,
-            KeepDirectorMood = true,
-            DirectorMoodTarget = 80,
-            AutoRepayLoan = false,
-            AutoTakeLoan = true,
-            LoanTargetPct = 1.00,
-            SmartGradualRepay = true,
-            GradualRepayPct = 0.20,
-            GradualRepayEveryTicks = 8,
-            AutoCycleSubs = true,
-            AutoFundSubs = true,
-            SubFundMode = "MaxedOverflow",
-            SubFundPct = 1.00,
-            AutoBuySubs = true,
-            SubBuyMode = "AcquireAndFound",
-            AutoSellSubs = false,
-            AutoPricing = true,
-            PriceMode = "Auto",
-            AutoStocks = true,
-            SubAutoStocks = true,
-            StockAllocPct = 0.20,
-            StockBuyDipPct = 0.90,
-            StockSellMinProfitPct = 0.05,
-            AntiAFK = true,
-            UltraFPS = false,
-            LowMotion = false,
+            ReservePct = 0, LoopDelay = 1.5, AutoDailyGoals = true, AutoFreeRewards = true, AutoAds = false, AutoCloseAd = true,
+            AutoBuild = true, AutoBuildMode = "Smart", AutoReplaceOld = true, AutoUpgrade = true, AutoContracts = true, SubContractMode = "SafeSurplus",
+            AutoResearch = true, AutoMegaproject = true, AutoIPO = false, IPOFloatPct = 0.50, AutoSellEmpire = true, AutoSellEmpireMode = "Fast1",
+            AutoBoardroom = true, KeepDirectorMood = true, DirectorMoodTarget = 80, AutoRepayLoan = false, AutoTakeLoan = true, LoanTargetPct = 1.00,
+            SmartGradualRepay = true, GradualRepayPct = 0.20, GradualRepayEveryTicks = 8, AutoCycleSubs = true, AutoFundSubs = true,
+            SubFundMode = "MaxedOverflow", SubFundPct = 1.00, AutoBuySubs = true, SubBuyMode = "AcquireAndFound", AutoSellSubs = false,
+            AutoPricing = true, PriceMode = "Auto", AutoStocks = true, SubAutoStocks = true, StockAllocPct = 0.20, StockBuyDipPct = 0.90,
+            StockSellMinProfitPct = 0.05, AntiAFK = true, UltraFPS = false, LowMotion = false,
         },
     },
     {
@@ -6357,50 +4198,14 @@ local Presets = {
         short = "Privat + Penuhin Main & semua Sub T6 Lvl 5 + Funnel kas buat 24/24 Megaprojects + One-Shot Swing (+5%) + No Auto Sell.",
         desc = "Khusus push endgame mentok 100% sampai 24/24 Megaprojects + side-income One-Shot Swing NPC (tanpa DCA)! Cocok juga untuk akun Privat pemborong 4 saham proxy (saham proxy 100% aman dari auto-sell). Jaga mood 3 Director (80%+), paralel 4-6 Sub HQ ME (15% pajak), funnel overflow ke Main, dan AutoSellEmpire DIMATIKAN agar kamu jual sendiri kapan pun mau.",
         values = {
-            ReservePct = 0,
-            LoopDelay = 1.5,
-            AutoDailyGoals = true,
-            AutoFreeRewards = true,
-            AutoAds = false,
-            AutoCloseAd = true,
-            AutoBuild = true,
-            AutoBuildMode = "Smart",
-            AutoReplaceOld = true,
-            AutoUpgrade = true,
-            AutoContracts = true,
-            SubContractMode = "SafeSurplus",
-            AutoResearch = true,
-            AutoMegaproject = true,
-            AutoIPO = false,
-            IPOFloatPct = 0.50,
-            AutoSellEmpire = false,
-            AutoSellEmpireMode = "Max24",
-            AutoBoardroom = true,
-            KeepDirectorMood = true,
-            DirectorMoodTarget = 80,
-            AutoRepayLoan = false,
-            AutoTakeLoan = true,
-            LoanTargetPct = 1.00,
-            SmartGradualRepay = true,
-            GradualRepayPct = 0.20,
-            GradualRepayEveryTicks = 8,
-            AutoCycleSubs = true,
-            AutoFundSubs = true,
-            SubFundMode = "MaxedOverflow",
-            SubFundPct = 1.00,
-            AutoBuySubs = true,
-            SubBuyMode = "AcquireAndFound",
-            AutoSellSubs = false,
-            AutoPricing = true,
-            PriceMode = "Auto",
-            AutoStocks = true,
-            SubAutoStocks = true,
-            StockAllocPct = 0.20,
-            StockBuyDipPct = 0.90,
-            StockSellMinProfitPct = 0.05,
-            AntiAFK = true,
-            UltraFPS = false,
-            LowMotion = false,
+            ReservePct = 0, LoopDelay = 1.5, AutoDailyGoals = true, AutoFreeRewards = true, AutoAds = false, AutoCloseAd = true,
+            AutoBuild = true, AutoBuildMode = "Smart", AutoReplaceOld = true, AutoUpgrade = true, AutoContracts = true, SubContractMode = "SafeSurplus",
+            AutoResearch = true, AutoMegaproject = true, AutoIPO = false, IPOFloatPct = 0.50, AutoSellEmpire = false, AutoSellEmpireMode = "Max24",
+            AutoBoardroom = true, KeepDirectorMood = true, DirectorMoodTarget = 80, AutoRepayLoan = false, AutoTakeLoan = true, LoanTargetPct = 1.00,
+            SmartGradualRepay = true, GradualRepayPct = 0.20, GradualRepayEveryTicks = 8, AutoCycleSubs = true, AutoFundSubs = true,
+            SubFundMode = "MaxedOverflow", SubFundPct = 1.00, AutoBuySubs = true, SubBuyMode = "AcquireAndFound", AutoSellSubs = false,
+            AutoPricing = true, PriceMode = "Auto", AutoStocks = true, SubAutoStocks = true, StockAllocPct = 0.20, StockBuyDipPct = 0.90,
+            StockSellMinProfitPct = 0.05, AntiAFK = true, UltraFPS = false, LowMotion = false,
         },
     },
     {
@@ -6408,50 +4213,14 @@ local Presets = {
         short = "100% Bisnis Fisik (Saham NPC OFF) + Utang 100% + IPO 50% ($1M) + Paralel Sub (HQ ME 15%) + Mood 4 Director + Auto SellEmpire.",
         desc = "Versi murni Non-Saham dari Preset 1! 100% kas fokus ke bangun/upgrade bisnis fisik tanpa alokasi saham NPC (cycle subsidiari lebih cepat). Langsung buka/akuisisi Subsidiari paralel (HQ ME 15% pajak), tarik Utang Bank 100% (+ cicil berkala), GoPublic 50% di $1M, jaga mood 3->4 Director (VH, MC, AO + SL) di 80%+, transfer 2 arah Main <-> Sub, dan langsung Auto SellEmpire() di +1 Legacy Point.",
         values = {
-            ReservePct = 0,
-            LoopDelay = 1.5,
-            AutoDailyGoals = true,
-            AutoFreeRewards = true,
-            AutoAds = false,
-            AutoCloseAd = true,
-            AutoBuild = true,
-            AutoBuildMode = "Smart",
-            AutoReplaceOld = true,
-            AutoUpgrade = true,
-            AutoContracts = true,
-            SubContractMode = "SafeSurplus",
-            AutoResearch = true,
-            AutoMegaproject = true,
-            AutoIPO = true,
-            IPOFloatPct = 0.50,
-            AutoSellEmpire = true,
-            AutoSellEmpireMode = "Fast1",
-            AutoBoardroom = true,
-            KeepDirectorMood = true,
-            DirectorMoodTarget = 80,
-            AutoRepayLoan = false,
-            AutoTakeLoan = true,
-            LoanTargetPct = 1.00,
-            SmartGradualRepay = true,
-            GradualRepayPct = 0.20,
-            GradualRepayEveryTicks = 8,
-            AutoCycleSubs = true,
-            AutoFundSubs = true,
-            SubFundMode = "MaxedOverflow",
-            SubFundPct = 1.00,
-            AutoBuySubs = true,
-            SubBuyMode = "AcquireAndFound",
-            AutoSellSubs = false,
-            AutoPricing = true,
-            PriceMode = "Auto",
-            AutoStocks = false,
-            SubAutoStocks = false,
-            StockAllocPct = 0.20,
-            StockBuyDipPct = 0.90,
-            StockSellMinProfitPct = 0.05,
-            AntiAFK = true,
-            UltraFPS = false,
-            LowMotion = false,
+            ReservePct = 0, LoopDelay = 1.5, AutoDailyGoals = true, AutoFreeRewards = true, AutoAds = false, AutoCloseAd = true,
+            AutoBuild = true, AutoBuildMode = "Smart", AutoReplaceOld = true, AutoUpgrade = true, AutoContracts = true, SubContractMode = "SafeSurplus",
+            AutoResearch = true, AutoMegaproject = true, AutoIPO = true, IPOFloatPct = 0.50, AutoSellEmpire = true, AutoSellEmpireMode = "Fast1",
+            AutoBoardroom = true, KeepDirectorMood = true, DirectorMoodTarget = 80, AutoRepayLoan = false, AutoTakeLoan = true, LoanTargetPct = 1.00,
+            SmartGradualRepay = true, GradualRepayPct = 0.20, GradualRepayEveryTicks = 8, AutoCycleSubs = true, AutoFundSubs = true,
+            SubFundMode = "MaxedOverflow", SubFundPct = 1.00, AutoBuySubs = true, SubBuyMode = "AcquireAndFound", AutoSellSubs = false,
+            AutoPricing = true, PriceMode = "Auto", AutoStocks = false, SubAutoStocks = false, StockAllocPct = 0.20, StockBuyDipPct = 0.90,
+            StockSellMinProfitPct = 0.05, AntiAFK = true, UltraFPS = false, LowMotion = false,
         },
     },
     {
@@ -6459,50 +4228,14 @@ local Presets = {
         short = "100% Bisnis Fisik (Saham NPC OFF) + Utang 100% + Privat (No IPO) + Paralel Sub (HQ ME 15%) + Mood 3 Director + Auto SellEmpire.",
         desc = "Versi murni Non-Saham dari Preset 2! 100% kas fokus ekspansi fisik & 100% Privat tanpa bagi dividen (cycle subsidiari lebih cepat). Langsung buka/akuisisi Subsidiari paralel (HQ ME 15% pajak), tarik Utang Bank 100% (+ cicil berkala), jaga mood 3 Director (VH, MC, AO) di 80%+, transfer 2 arah Main <-> Sub, dan langsung Auto SellEmpire() di +1 Legacy Point.",
         values = {
-            ReservePct = 0,
-            LoopDelay = 1.5,
-            AutoDailyGoals = true,
-            AutoFreeRewards = true,
-            AutoAds = false,
-            AutoCloseAd = true,
-            AutoBuild = true,
-            AutoBuildMode = "Smart",
-            AutoReplaceOld = true,
-            AutoUpgrade = true,
-            AutoContracts = true,
-            SubContractMode = "SafeSurplus",
-            AutoResearch = true,
-            AutoMegaproject = true,
-            AutoIPO = false,
-            IPOFloatPct = 0.50,
-            AutoSellEmpire = true,
-            AutoSellEmpireMode = "Fast1",
-            AutoBoardroom = true,
-            KeepDirectorMood = true,
-            DirectorMoodTarget = 80,
-            AutoRepayLoan = false,
-            AutoTakeLoan = true,
-            LoanTargetPct = 1.00,
-            SmartGradualRepay = true,
-            GradualRepayPct = 0.20,
-            GradualRepayEveryTicks = 8,
-            AutoCycleSubs = true,
-            AutoFundSubs = true,
-            SubFundMode = "MaxedOverflow",
-            SubFundPct = 1.00,
-            AutoBuySubs = true,
-            SubBuyMode = "AcquireAndFound",
-            AutoSellSubs = false,
-            AutoPricing = true,
-            PriceMode = "Auto",
-            AutoStocks = false,
-            SubAutoStocks = false,
-            StockAllocPct = 0.20,
-            StockBuyDipPct = 0.90,
-            StockSellMinProfitPct = 0.05,
-            AntiAFK = true,
-            UltraFPS = false,
-            LowMotion = false,
+            ReservePct = 0, LoopDelay = 1.5, AutoDailyGoals = true, AutoFreeRewards = true, AutoAds = false, AutoCloseAd = true,
+            AutoBuild = true, AutoBuildMode = "Smart", AutoReplaceOld = true, AutoUpgrade = true, AutoContracts = true, SubContractMode = "SafeSurplus",
+            AutoResearch = true, AutoMegaproject = true, AutoIPO = false, IPOFloatPct = 0.50, AutoSellEmpire = true, AutoSellEmpireMode = "Fast1",
+            AutoBoardroom = true, KeepDirectorMood = true, DirectorMoodTarget = 80, AutoRepayLoan = false, AutoTakeLoan = true, LoanTargetPct = 1.00,
+            SmartGradualRepay = true, GradualRepayPct = 0.20, GradualRepayEveryTicks = 8, AutoCycleSubs = true, AutoFundSubs = true,
+            SubFundMode = "MaxedOverflow", SubFundPct = 1.00, AutoBuySubs = true, SubBuyMode = "AcquireAndFound", AutoSellSubs = false,
+            AutoPricing = true, PriceMode = "Auto", AutoStocks = false, SubAutoStocks = false, StockAllocPct = 0.20, StockBuyDipPct = 0.90,
+            StockSellMinProfitPct = 0.05, AntiAFK = true, UltraFPS = false, LowMotion = false,
         },
     },
     {
@@ -6510,55 +4243,19 @@ local Presets = {
         short = "100% Bisnis Fisik (Saham NPC OFF) + Privat + Penuhin Main & semua Sub T6 Lvl 5 + 24/24 Megaprojects + No Auto Sell.",
         desc = "Versi murni Non-Saham dari Preset 3! Ideal untuk 4 akun Proxy IPO (tinggal nyalakan Auto IPO ON) maupun akun Privat yang mau 100% fokus bisnis fisik & 24/24 Megaprojects. Paralel penuh 4-6 Sub HQ ME (15% pajak), Utang 100% auto-lunas saat mentok, funnel kas ke Main (Cheapest-First), dan AutoSellEmpire DIMATIKAN.",
         values = {
-            ReservePct = 0,
-            LoopDelay = 1.5,
-            AutoDailyGoals = true,
-            AutoFreeRewards = true,
-            AutoAds = false,
-            AutoCloseAd = true,
-            AutoBuild = true,
-            AutoBuildMode = "Smart",
-            AutoReplaceOld = true,
-            AutoUpgrade = true,
-            AutoContracts = true,
-            SubContractMode = "SafeSurplus",
-            AutoResearch = true,
-            AutoMegaproject = true,
-            AutoIPO = false,
-            IPOFloatPct = 0.50,
-            AutoSellEmpire = false,
-            AutoSellEmpireMode = "Max24",
-            AutoBoardroom = true,
-            KeepDirectorMood = true,
-            DirectorMoodTarget = 80,
-            AutoRepayLoan = false,
-            AutoTakeLoan = true,
-            LoanTargetPct = 1.00,
-            SmartGradualRepay = true,
-            GradualRepayPct = 0.20,
-            GradualRepayEveryTicks = 8,
-            AutoCycleSubs = true,
-            AutoFundSubs = true,
-            SubFundMode = "MaxedOverflow",
-            SubFundPct = 1.00,
-            AutoBuySubs = true,
-            SubBuyMode = "AcquireAndFound",
-            AutoSellSubs = false,
-            AutoPricing = true,
-            PriceMode = "Auto",
-            AutoStocks = false,
-            SubAutoStocks = false,
-            StockAllocPct = 0.20,
-            StockBuyDipPct = 0.90,
-            StockSellMinProfitPct = 0.05,
-            AntiAFK = true,
-            UltraFPS = false,
-            LowMotion = false,
+            ReservePct = 0, LoopDelay = 1.5, AutoDailyGoals = true, AutoFreeRewards = true, AutoAds = false, AutoCloseAd = true,
+            AutoBuild = true, AutoBuildMode = "Smart", AutoReplaceOld = true, AutoUpgrade = true, AutoContracts = true, SubContractMode = "SafeSurplus",
+            AutoResearch = true, AutoMegaproject = true, AutoIPO = false, IPOFloatPct = 0.50, AutoSellEmpire = false, AutoSellEmpireMode = "Max24",
+            AutoBoardroom = true, KeepDirectorMood = true, DirectorMoodTarget = 80, AutoRepayLoan = false, AutoTakeLoan = true, LoanTargetPct = 1.00,
+            SmartGradualRepay = true, GradualRepayPct = 0.20, GradualRepayEveryTicks = 8, AutoCycleSubs = true, AutoFundSubs = true,
+            SubFundMode = "MaxedOverflow", SubFundPct = 1.00, AutoBuySubs = true, SubBuyMode = "AcquireAndFound", AutoSellSubs = false,
+            AutoPricing = true, PriceMode = "Auto", AutoStocks = false, SubAutoStocks = false, StockAllocPct = 0.20, StockBuyDipPct = 0.90,
+            StockSellMinProfitPct = 0.05, AntiAFK = true, UltraFPS = false, LowMotion = false,
         },
     },
 }
 
-local function syncPostSettingChange()
+function UIKit.syncPostSettingChange()
     if Settings.AutoTakeLoan and Settings.AutoRepayLoan then
         Settings.AutoRepayLoan = false
         if UIControls.AutoRepayLoan then UIControls.AutoRepayLoan.set(false, false) end
@@ -6573,1284 +4270,64 @@ local function syncPostSettingChange()
         Runtime.MainNeedsEmpireCash = false
     end
     if Runtime.LatestState then
-        if refreshDirectorMoodUI then refreshDirectorMoodUI(Runtime.LatestState) end
-        if refreshProjectionUI then refreshProjectionUI(Runtime.LatestState) end
+        if UIKit.refreshDirectorMoodUI then UIKit.refreshDirectorMoodUI(Runtime.LatestState) end
+        if UIKit.refreshProjectionUI then UIKit.refreshProjectionUI(Runtime.LatestState) end
         pcall(Stock.refreshMonitorUI, Runtime.LatestState)
+        U.refreshBotActivity(Runtime.LatestState)
+        if Runtime.VisualizerOpen and type(Vis.refreshAll) == "function" then pcall(Vis.refreshAll, Runtime.LatestState) end
     end
 end
 
-local function applyPreset(preset)
+function UIKit.applyPreset(preset)
     if type(preset) ~= "table" or type(preset.values) ~= "table" then return end
-    local prevUltra = Settings.UltraFPS
-    local prevMotion = Settings.LowMotion
-
+    local prevUltra, prevMotion = Settings.UltraFPS, Settings.LowMotion
     Runtime.IsLoadingConfig = true
     for key, val in pairs(preset.values) do
         local ctrl = UIControls[key]
-        if ctrl and type(ctrl.set) == "function" then
-            ctrl.set(val, false)
-        else
-            Settings[key] = val
-        end
+        if ctrl and type(ctrl.set) == "function" then ctrl.set(val, false) else Settings[key] = val end
     end
     Runtime.IsLoadingConfig = false
-
-    if Settings.UltraFPS ~= prevUltra then
-        applyUltraFPS(Settings.UltraFPS, true)
-    end
-    if Settings.LowMotion ~= prevMotion then
-        task.spawn(applyLowMotion, Settings.LowMotion, true)
-    end
-    syncPostSettingChange()
-
+    if Settings.UltraFPS ~= prevUltra then U.applyUltraFPS(Settings.UltraFPS, true) end
+    if Settings.LowMotion ~= prevMotion then task.spawn(U.applyLowMotion, Settings.LowMotion, true) end
+    UIKit.syncPostSettingChange()
     scheduleConfigSave()
-    pushLog("Preset aktif (1x Klik): " .. tostring(preset.name))
+    U.setBotActivity("Preset aktif: " .. tostring(preset.name))
+    U.pushLog("Preset aktif (1x Klik): " .. tostring(preset.name))
 end
-
--- Build Pages
-local PageAuto = createTab("Auto")
-local PageOps = createTab("Ops")
-local PageMarket = createTab("Market")
-local PageProyeksi = createTab("Proyeksi")
-local PageMisc = createTab("Misc")
-
--- === QUICK 1-CLICK PRESET DROPDOWN CARD (TOP OF AUTO TAB - 6 PRESET FINAL) ===
-do
-    local selectedIdx = 1
-    local dropdownOpen = false
-    local applyFeedbackVer = 0
-    local optionButtons = {}
-
-    local PresetCard = mk("Frame", {
-        Name = "PresetCard",
-        BackgroundColor3 = Theme.Header,
-        BorderSizePixel = 0,
-        Size = UDim2.new(1, 0, 0, 0),
-        AutomaticSize = Enum.AutomaticSize.Y,
-    }, PageAuto)
-    addCorner(PresetCard, 8)
-    addStroke(PresetCard, Theme.Accent, 1.2)
-    mk("UIPadding", {
-        PaddingTop = UDim.new(0, 10),
-        PaddingBottom = UDim.new(0, 10),
-        PaddingLeft = UDim.new(0, 10),
-        PaddingRight = UDim.new(0, 10),
-    }, PresetCard)
-    mk("UIListLayout", {
-        SortOrder = Enum.SortOrder.LayoutOrder,
-        Padding = UDim.new(0, 7),
-    }, PresetCard)
-
-    mk("TextLabel", {
-        LayoutOrder = 1,
-        BackgroundTransparency = 1,
-        Size = UDim2.new(1, 0, 0, 16),
-        Font = Enum.Font.GothamBold,
-        Text = "QUICK SETUP  •  6 PRESET (SWING & NON-SAHAM · 1x KLIK)",
-        TextColor3 = Theme.Gold,
-        TextSize = 12,
-        TextXAlignment = Enum.TextXAlignment.Left,
-        TextTruncate = Enum.TextTruncate.AtEnd,
-    }, PresetCard)
-
-    local DropTrigger = mk("TextButton", {
-        LayoutOrder = 2,
-        AutoButtonColor = false,
-        BackgroundColor3 = Theme.CardDark,
-        BorderSizePixel = 0,
-        Size = UDim2.new(1, 0, 0, 36),
-        Text = "",
-    }, PresetCard)
-    addCorner(DropTrigger, 7)
-    local DropTriggerStroke = addStroke(DropTrigger, Theme.Border, 1)
-
-    local SelectedLbl = mk("TextLabel", {
-        BackgroundTransparency = 1,
-        Position = UDim2.fromOffset(12, 0),
-        Size = UDim2.new(1, -38, 1, 0),
-        Font = Enum.Font.GothamBold,
-        Text = Presets[selectedIdx].name,
-        TextColor3 = Theme.Text,
-        TextSize = 13,
-        TextXAlignment = Enum.TextXAlignment.Left,
-        TextTruncate = Enum.TextTruncate.AtEnd,
-    }, DropTrigger)
-
-    local ArrowLbl = mk("TextLabel", {
-        BackgroundTransparency = 1,
-        AnchorPoint = Vector2.new(1, 0),
-        Position = UDim2.new(1, -10, 0, 0),
-        Size = UDim2.new(0, 22, 1, 0),
-        Font = Enum.Font.GothamBold,
-        Text = "▼",
-        TextColor3 = Theme.Gold,
-        TextSize = 13,
-    }, DropTrigger)
-
-    local DropList = mk("Frame", {
-        LayoutOrder = 3,
-        Visible = false,
-        BackgroundColor3 = Theme.Bg,
-        BorderSizePixel = 0,
-        Size = UDim2.new(1, 0, 0, 0),
-        AutomaticSize = Enum.AutomaticSize.Y,
-    }, PresetCard)
-    addCorner(DropList, 7)
-    addStroke(DropList, Theme.Border, 1)
-    mk("UIPadding", {
-        PaddingTop = UDim.new(0, 6),
-        PaddingBottom = UDim.new(0, 6),
-        PaddingLeft = UDim.new(0, 6),
-        PaddingRight = UDim.new(0, 6),
-    }, DropList)
-    mk("UIListLayout", {
-        SortOrder = Enum.SortOrder.LayoutOrder,
-        Padding = UDim.new(0, 5),
-    }, DropList)
-
-    local DescBox = mk("Frame", {
-        LayoutOrder = 4,
-        BackgroundColor3 = Theme.CardDark,
-        BorderSizePixel = 0,
-        Size = UDim2.new(1, 0, 0, 0),
-        AutomaticSize = Enum.AutomaticSize.Y,
-    }, PresetCard)
-    addCorner(DescBox, 7)
-    addStroke(DescBox, Theme.Border, 1)
-    mk("UIPadding", {
-        PaddingTop = UDim.new(0, 8),
-        PaddingBottom = UDim.new(0, 8),
-        PaddingLeft = UDim.new(0, 10),
-        PaddingRight = UDim.new(0, 10),
-    }, DescBox)
-
-    local DescLbl = mk("TextLabel", {
-        BackgroundTransparency = 1,
-        Size = UDim2.new(1, 0, 0, 0),
-        AutomaticSize = Enum.AutomaticSize.Y,
-        Font = Enum.Font.GothamMedium,
-        Text = "Keterangan: " .. Presets[selectedIdx].desc,
-        TextColor3 = Theme.SubText,
-        TextSize = 12,
-        LineHeight = 1.2,
-        TextWrapped = true,
-        TextXAlignment = Enum.TextXAlignment.Left,
-        TextYAlignment = Enum.TextYAlignment.Top,
-    }, DescBox)
-
-    local ApplyBtn = mk("TextButton", {
-        LayoutOrder = 5,
-        AutoButtonColor = true,
-        BackgroundColor3 = Theme.Green,
-        BorderSizePixel = 0,
-        Size = UDim2.new(1, 0, 0, 38),
-        Font = Enum.Font.GothamBold,
-        Text = "▶ Aktifkan Preset Ini (1x Klik)",
-        TextColor3 = Theme.Text,
-        TextSize = 14,
-    }, PresetCard)
-    addCorner(ApplyBtn, 7)
-
-    local function refreshDropdownVisuals()
-        local cur = Presets[selectedIdx]
-        SelectedLbl.Text = cur.name
-        DescLbl.Text = "Keterangan: " .. cur.desc
-        ArrowLbl.Text = dropdownOpen and "▲" or "▼"
-        DropList.Visible = dropdownOpen
-        DropTriggerStroke.Color = dropdownOpen and Theme.Accent or Theme.Border
-
-        for idx, item in ipairs(optionButtons) do
-            local isSel = (idx == selectedIdx)
-            item.btn.BackgroundColor3 = isSel and Theme.Header or Theme.Card
-            item.stroke.Color = isSel and Theme.Accent or Theme.Border
-            item.title.TextColor3 = isSel and Theme.Gold or Theme.Text
-        end
-    end
-
-    for idx, preset in ipairs(Presets) do
-        local optBtn = mk("TextButton", {
-            LayoutOrder = idx,
-            AutoButtonColor = false,
-            BackgroundColor3 = Theme.Card,
-            BorderSizePixel = 0,
-            Size = UDim2.new(1, 0, 0, 0),
-            AutomaticSize = Enum.AutomaticSize.Y,
-            Text = "",
-        }, DropList)
-        addCorner(optBtn, 6)
-        local optStroke = addStroke(optBtn, Theme.Border, 1)
-        mk("UIPadding", {
-            PaddingTop = UDim.new(0, 7),
-            PaddingBottom = UDim.new(0, 7),
-            PaddingLeft = UDim.new(0, 10),
-            PaddingRight = UDim.new(0, 10),
-        }, optBtn)
-        mk("UIListLayout", {
-            SortOrder = Enum.SortOrder.LayoutOrder,
-            Padding = UDim.new(0, 3),
-        }, optBtn)
-
-        local optTitle = mk("TextLabel", {
-            LayoutOrder = 1,
-            BackgroundTransparency = 1,
-            Size = UDim2.new(1, 0, 0, 17),
-            Font = Enum.Font.GothamBold,
-            Text = preset.name,
-            TextColor3 = Theme.Text,
-            TextSize = 13,
-            TextXAlignment = Enum.TextXAlignment.Left,
-            TextTruncate = Enum.TextTruncate.AtEnd,
-        }, optBtn)
-
-        mk("TextLabel", {
-            LayoutOrder = 2,
-            BackgroundTransparency = 1,
-            Size = UDim2.new(1, 0, 0, 0),
-            AutomaticSize = Enum.AutomaticSize.Y,
-            Font = Enum.Font.GothamMedium,
-            Text = preset.short,
-            TextColor3 = Theme.SubText,
-            TextSize = 12,
-            LineHeight = 1.15,
-            TextWrapped = true,
-            TextXAlignment = Enum.TextXAlignment.Left,
-        }, optBtn)
-
-        optionButtons[idx] = { btn = optBtn, stroke = optStroke, title = optTitle }
-
-        addConn(optBtn.Activated:Connect(function()
-            selectedIdx = idx
-            dropdownOpen = false
-            refreshDropdownVisuals()
-        end))
-    end
-
-    addConn(DropTrigger.Activated:Connect(function()
-        dropdownOpen = not dropdownOpen
-        refreshDropdownVisuals()
-    end))
-
-    addConn(ApplyBtn.Activated:Connect(function()
-        local chosen = Presets[selectedIdx]
-        dropdownOpen = false
-        refreshDropdownVisuals()
-        applyPreset(chosen)
-
-        applyFeedbackVer = applyFeedbackVer + 1
-        local myVer = applyFeedbackVer
-        ApplyBtn.Text = "✓ Aktif: " .. chosen.name
-        ApplyBtn.BackgroundColor3 = Theme.Accent
-        task.delay(1.8, function()
-            if Runtime.Alive and applyFeedbackVer == myVer and ApplyBtn.Parent then
-                ApplyBtn.Text = "▶ Aktifkan Preset Ini (1x Klik)"
-                ApplyBtn.BackgroundColor3 = Theme.Green
-            end
-        end)
-    end))
-
-    refreshDropdownVisuals()
-end
-
--- === LIVE 3-4 DIRECTOR MOOD, CASH-FLOOR, NO-DEBT & RIVAL STATUS BAR ===
-UI.DirectorMoodLabel = mk("TextLabel", {
-    Name = "DirectorMoodMonitor",
-    BackgroundColor3 = Theme.CardDark,
-    BorderSizePixel = 0,
-    Size = UDim2.new(1, 0, 0, 34),
-    Font = Enum.Font.GothamBold,
-    Text = "Boardroom: Menunggu data 3-4 Directors...",
-    TextColor3 = Theme.SubText,
-    TextSize = 12,
-    TextXAlignment = Enum.TextXAlignment.Left,
-    TextTruncate = Enum.TextTruncate.AtEnd,
-}, PageAuto)
-addCorner(UI.DirectorMoodLabel, 7)
-addStroke(UI.DirectorMoodLabel, Theme.Border, 1)
-mk("UIPadding", { PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12) }, UI.DirectorMoodLabel)
-
--- === AUTO TAB ===
-addCycle(PageAuto, "Cash Reserve (Minimum Disimpan)", {
-    { label = "0% (All-in 100%)", value = 0 },
-    { label = "10% (Leverage)", value = 0.10 },
-    { label = "15% (Safe)", value = 0.15 },
-    { label = "30% (Medium)", value = 0.30 },
-    { label = "50% (High)", value = 0.50 },
-}, 1, function(v)
-    Settings.ReservePct = v
-    pcall(Stock.refreshMonitorUI, Runtime.LatestState)
-end, "ReservePct")
-
-addCycle(PageAuto, "Automation Speed", {
-    { label = "1.5s (Fast)", value = 1.5 },
-    { label = "2.0s (Balanced)", value = 2.0 },
-    { label = "4.0s (Eco)", value = 4.0 },
-}, 1, function(v) Settings.LoopDelay = v end, "LoopDelay")
-
-addToggle(PageAuto, "Auto Claim Daily & Goals", Settings.AutoDailyGoals, function(v) Settings.AutoDailyGoals = v end, "AutoDailyGoals")
-addToggle(PageAuto, "Auto Build Units (Multi-Region)", Settings.AutoBuild, function(v) Settings.AutoBuild = v end, "AutoBuild")
-addCycle(PageAuto, "Auto Build Strategy", {
-    { label = "Smart (Fac+Store+Media)", value = "Smart" },
-    { label = "Pair Only (Fac AS+Store)", value = "Pair" },
-    { label = "Custom (Ikut Pilihan Ops)", value = "Custom" },
-}, 1, function(v) Settings.AutoBuildMode = v end, "AutoBuildMode")
-addToggle(PageAuto, "Auto Replace Low-Tier (Anti-Deadlock)", Settings.AutoReplaceOld, function(v) Settings.AutoReplaceOld = v end, "AutoReplaceOld")
-addToggle(PageAuto, "Auto Upgrade Units (Factory-First)", Settings.AutoUpgrade, function(v) Settings.AutoUpgrade = v end, "AutoUpgrade")
-addToggle(PageAuto, "Auto Sync Contracts (Anti-Penalty)", Settings.AutoContracts, function(v) Settings.AutoContracts = v end, "AutoContracts")
-addCycle(PageAuto, "Sub Contract Policy", {
-    { label = "SafeSurplus (Anti-Penalty)", value = "SafeSurplus" },
-    { label = "CancelOnly (No Sub Contract)", value = "CancelOnly" },
-    { label = "Normal (Standard Margin)", value = "Normal" },
-}, 1, function(v) Settings.SubContractMode = v end, "SubContractMode")
-addToggle(PageAuto, "Auto Buy R&D Research (Main Cash)", Settings.AutoResearch, function(v) Settings.AutoResearch = v end, "AutoResearch")
-
--- IPO, 24/24 Megaprojects & Auto Sell Empire Controls
-addToggle(PageAuto, "Auto IPO (GoPublic di $1M)", Settings.AutoIPO, function(v) Settings.AutoIPO = v end, "AutoIPO")
-addCycle(PageAuto, "IPO Float % (GoPublic)", {
-    { label = "10% Float", value = 0.10 },
-    { label = "25% Float", value = 0.25 },
-    { label = "50% Float (Max Modal)", value = 0.50 },
-}, 3, function(v) Settings.IPOFloatPct = v end, "IPOFloatPct")
-addToggle(PageAuto, "Auto Build Megaprojects (24/24 Lv)", Settings.AutoMegaproject, function(v)
-    Settings.AutoMegaproject = v
-    if not v then Runtime.MainNeedsEmpireCash = false end
-end, "AutoMegaproject")
-addToggle(PageAuto, "Auto Sell Empire (Legacy Prestige)", Settings.AutoSellEmpire, function(v)
-    Settings.AutoSellEmpire = v
-    if v and Settings.AutoSellEmpireMode ~= "Max24" then
-        Runtime.MainNeedsEmpireCash = false
-    end
-end, "AutoSellEmpire")
-addCycle(PageAuto, "Target Auto Sell Empire", {
-    { label = "+1 Poin (Tercepat)", value = "Fast1" },
-    { label = "+2 Poin Legacy", value = "Fast2" },
-    { label = "+3 Poin Legacy", value = "Fast3" },
-    { label = "Tunggu 24/24 Megaproject", value = "Max24" },
-}, 1, function(v)
-    Settings.AutoSellEmpireMode = v
-    if Settings.AutoSellEmpire and v ~= "Max24" then
-        Runtime.MainNeedsEmpireCash = false
-    end
-end, "AutoSellEmpireMode")
-
--- Boardroom & 3-4 Director Mood Controls (VH, MC, AO + SL Shareholder Rep)
-addToggle(PageAuto, "Auto Boardroom (CEO Inbox & Rival)", Settings.AutoBoardroom, function(v) Settings.AutoBoardroom = v end, "AutoBoardroom")
-addToggle(PageAuto, "Auto Keep 3-4 Director Mood (VH/MC/AO/SL)", Settings.KeepDirectorMood, function(v)
-    Settings.KeepDirectorMood = v
-    if not v then
-        Runtime.DirectorCashFloor.main = 0
-        Runtime.DirectorNoDebtHold = false
-    elseif Runtime.LatestState then
-        pcall(Auto.syncDirectorCashFloor, Runtime.LatestState)
-    end
-    if Runtime.LatestState and refreshDirectorMoodUI then
-        refreshDirectorMoodUI(Runtime.LatestState)
-    end
-    pcall(Stock.refreshMonitorUI, Runtime.LatestState)
-end, "KeepDirectorMood")
-addCycle(PageAuto, "Target Mood 3-4 Director", {
-    { label = "70+ (Perk Aktif)", value = 70 },
-    { label = "80+ (Ideal / Rek)", value = 80 },
-    { label = "85+ (Tinggi)", value = 85 },
-    { label = "90+ (Maksimal)", value = 90 },
-}, 2, function(v)
-    Settings.DirectorMoodTarget = v
-    if Runtime.LatestState and refreshDirectorMoodUI then
-        refreshDirectorMoodUI(Runtime.LatestState)
-    end
-end, "DirectorMoodTarget")
-
--- Bank & Smart Leverage Controls (Mutual-Exclusion Guarded -> Zero Ping-Pong)
-addToggle(PageAuto, "Auto Repay Bank Loans (Full Repay)", Settings.AutoRepayLoan, function(v)
-    Settings.AutoRepayLoan = v
-    if v then
-        if Settings.AutoTakeLoan and UIControls.AutoTakeLoan then
-            UIControls.AutoTakeLoan.set(false, false)
-        end
-        if Settings.SmartGradualRepay and UIControls.SmartGradualRepay then
-            UIControls.SmartGradualRepay.set(false, false)
-        end
-        pushLog("Full Repay ON (Auto Utang & Cicil Berkala dimatikan)")
-    end
-end, "AutoRepayLoan")
-
-addToggle(PageAuto, "Auto Take Loan (All Companies)", Settings.AutoTakeLoan, function(v)
-    Settings.AutoTakeLoan = v
-    if v and Settings.AutoRepayLoan and UIControls.AutoRepayLoan then
-        UIControls.AutoRepayLoan.set(false, false)
-        pushLog("Auto Take Loan ON (Full Repay otomatis OFF)")
-    end
-end, "AutoTakeLoan")
-
-addCycle(PageAuto, "Target Utang Bank", {
-    { label = "50% Credit Line", value = 0.50 },
-    { label = "75% Credit Line", value = 0.75 },
-    { label = "100% Credit Line (Max)", value = 1.00 },
-}, 3, function(v) Settings.LoanTargetPct = v end, "LoanTargetPct")
-
-addToggle(PageAuto, "Smart Gradual Repay (Cicil Berkala)", Settings.SmartGradualRepay, function(v)
-    Settings.SmartGradualRepay = v
-    if v and Settings.AutoRepayLoan and UIControls.AutoRepayLoan then
-        UIControls.AutoRepayLoan.set(false, false)
-        pushLog("Cicil Berkala ON (Full Repay otomatis OFF)")
-    end
-end, "SmartGradualRepay")
-
-addCycle(PageAuto, "Porsi Cicilan Berkala", {
-    { label = "10% Surplus", value = 0.10 },
-    { label = "15% Surplus", value = 0.15 },
-    { label = "20% Surplus (Rek)", value = 0.20 },
-    { label = "30% Surplus (Cepat)", value = 0.30 },
-}, 3, function(v) Settings.GradualRepayPct = v end, "GradualRepayPct")
-
-addCycle(PageAuto, "Interval Cicilan Berkala", {
-    { label = "Tiap 5 Tick (2.5 mnt)", value = 5 },
-    { label = "Tiap 8 Tick (4 mnt)", value = 8 },
-    { label = "Tiap 12 Tick (6 mnt)", value = 12 },
-    { label = "Tiap 15 Tick (7.5 mnt)", value = 15 },
-}, 2, function(v) Settings.GradualRepayEveryTicks = v end, "GradualRepayEveryTicks")
-
-addToggle(PageAuto, "Auto Free Rewards (Group/Fav/Club)", Settings.AutoFreeRewards, function(v) Settings.AutoFreeRewards = v end, "AutoFreeRewards")
-addToggle(PageAuto, "Auto Watch Ads / Board Boost", Settings.AutoAds, function(v) Settings.AutoAds = v end, "AutoAds")
-addToggle(PageAuto, "Auto Close Ad (Saat Waktu Habis)", Settings.AutoCloseAd, function(v) Settings.AutoCloseAd = v end, "AutoCloseAd")
-addToggle(PageAuto, "Auto Manage Subsidiaries (Cycle All)", Settings.AutoCycleSubs, function(v) Settings.AutoCycleSubs = v end, "AutoCycleSubs")
-addToggle(PageAuto, "Auto Fund Subsidiaries (2-Way Transfer)", Settings.AutoFundSubs, function(v) Settings.AutoFundSubs = v end, "AutoFundSubs")
-addCycle(PageAuto, "Sub Fund Strategy", {
-    { label = "SmartTier (Pair Tier Naik)", value = "SmartTier" },
-    { label = "Aggressive (Boost Max Tier)", value = "Aggressive" },
-    { label = "MaxedOverflow (Kickstart+Overflow)", value = "MaxedOverflow" },
-    { label = "KeepHealthy (Anti-Minus)", value = "KeepHealthy" },
-}, 3, function(v) Settings.SubFundMode = v end, "SubFundMode")
-addCycle(PageAuto, "Sub Fund Budget (Main Cash)", {
-    { label = "15% Spendable", value = 0.15 },
-    { label = "25% Spendable", value = 0.25 },
-    { label = "35% Spendable", value = 0.35 },
-    { label = "50% Spendable", value = 0.50 },
-    { label = "100% Spendable (Overflow)", value = 1.00 },
-}, 5, function(v) Settings.SubFundPct = v end, "SubFundPct")
-addButton(PageAuto, "Kirim & Tarik Overflow Subsidiari Sekarang", Theme.Accent, function()
-    Auto.manualFundAllSubs()
-end)
-addToggle(PageAuto, "Auto Buy / Found Subsidiaries (Paralel)", Settings.AutoBuySubs, function(v) Settings.AutoBuySubs = v end, "AutoBuySubs")
-addCycle(PageAuto, "Sub Buy Mode", {
-    { label = "Found Only (ME 15% Tax)", value = "FoundOnly" },
-    { label = "Acquire + Found (ME 15%)", value = "AcquireAndFound" },
-    { label = "Acquire Best NPC", value = "Acquire" },
-}, 2, function(v) Settings.SubBuyMode = v end, "SubBuyMode")
-addButton(PageAuto, "Found Subsidiary Now (HQ ME 15% Tax)", Theme.Green, function()
-    local st = Runtime.LatestState
-    if type(st) ~= "table" or st.isSub == true then
-        pushLog("Switch ke Main Company dulu untuk bikin Sub!")
-        return
-    end
-    local rawCash = (type(st.group) == "table" and tonumber(st.group.mainCash)) or tonumber(st.cash) or 0
-    local ok, msg = Auto.tryFoundSubsidiary(st, rawCash)
-    if not ok and msg then
-        pushLog("FoundSub: " .. tostring(msg))
-    end
-end)
-addToggle(PageAuto, "Auto Sell Subsidiaries (Jual Otomatis)", Settings.AutoSellSubs, function(v) Settings.AutoSellSubs = v end, "AutoSellSubs")
-addCycle(PageAuto, "Sub Sell Mode", {
-    { label = "Upgrade Slot (Tukar Besar)", value = "UpgradeSlot" },
-    { label = "Losing Only (Rugi/Tick)", value = "Losing" },
-    { label = "Both (Upgrade + Rugi)", value = "Both" },
-}, 1, function(v) Settings.SubSellMode = v end, "SubSellMode")
-
--- === OPS TAB ===
-do
-    addToggle(PageOps, "Auto Optimal Store Pricing", Settings.AutoPricing, function(v) Settings.AutoPricing = v end, "AutoPricing")
-
-    addCycle(PageOps, "Store Pricing Mode", {
-        { label = "Auto Formula (Smooth)", value = "Auto" },
-        { label = "Fixed 1.05x", value = 1.05 },
-        { label = "Fixed 1.15x", value = 1.15 },
-        { label = "Fixed 1.25x", value = 1.25 },
-        { label = "Fixed 1.40x", value = 1.40 },
-    }, 1, function(v) Settings.PriceMode = v end, "PriceMode")
-
-    local kindOpts = {
-        { label = "Factory (AS Best)", value = "factory" },
-        { label = "Store (NA/EU Best)", value = "store" },
-        { label = "Media (Boost +30%)", value = "media" },
-        { label = "Real Estate (Rent)", value = "property" },
-    }
-    local tierOpts = {
-        { label = "Tier 1", value = 1 },
-        { label = "Tier 2", value = 2 },
-        { label = "Tier 3", value = 3 },
-        { label = "Tier 4", value = 4 },
-        { label = "Tier 5", value = 5 },
-        { label = "Tier 6", value = 6 },
-    }
-    local regionOpts = {
-        { label = "AS (Cheap Mat 0.85x)", value = "AS" },
-        { label = "NA (Max Demand 1.15x)", value = "NA" },
-        { label = "EU (High Demand 1.10x)", value = "EU" },
-        { label = "ME (Low Tax 15%)", value = "ME" },
-        { label = "SA (Low Wage 0.70x)", value = "SA" },
-    }
-    local prodOpts = {
-        { label = "Packaged Food", value = "food" },
-        { label = "Clothing", value = "apparel" },
-        { label = "Electronics", value = "electronics" },
-        { label = "Furniture", value = "furniture" },
-        { label = "Luxury ($500K)", value = "luxury" },
-        { label = "Automobiles ($3M)", value = "auto" },
-        { label = "Pharma ($25M)", value = "pharma" },
-        { label = "Clean Energy ($250M)", value = "energy" },
-    }
-
-    addCycle(PageOps, "Unit Type", kindOpts, 1, function(v) Settings.SelKind = v end, "SelKind")
-    addCycle(PageOps, "Unit Tier", tierOpts, 1, function(v) Settings.SelTier = v end, "SelTier")
-    addCycle(PageOps, "Region", regionOpts, 1, function(v) Settings.SelRegion = v end, "SelRegion")
-    addCycle(PageOps, "Product", prodOpts, 1, function(v) Settings.SelProd = v end, "SelProd")
-
-    addButton(PageOps, "Build Selected Unit Now", Theme.Accent, function()
-        local ok, msg = Auto.openUnit(Settings.SelKind, Settings.SelTier, Settings.SelRegion, Settings.SelProd)
-        if ok then
-            pushLog(string.format("Built %s T%d (%s)", Settings.SelKind, Settings.SelTier, Settings.SelRegion))
-        else
-            pushLog("Build failed: " .. tostring(msg or "Check cash/unlock"))
-        end
-    end)
-
-    addButton(PageOps, "Build Optimal Pair: Factory(AS) + Store(Best Region)", Theme.Green, function()
-        local st = Runtime.LatestState
-        local storeReg = "NA"
-        if type(st) == "table" then
-            local snap = LogicHelper.buildCompanySnapshot(st)
-            storeReg = LogicHelper.pickBestStoreRegion(snap, Settings.SelProd)
-        end
-        local ok1, m1 = Auto.openUnit("factory", Settings.SelTier, "AS", Settings.SelProd)
-        task.wait(0.25)
-        local ok2, m2 = Auto.openUnit("store", Settings.SelTier, storeReg, Settings.SelProd)
-        pushLog(string.format("Pair -> Fac(AS):%s | Store(%s):%s", tostring(ok1), storeReg, tostring(ok2)))
-        if not ok1 and m1 then pushLog("Fac err: " .. tostring(m1)) end
-        if not ok2 and m2 then pushLog("Store err: " .. tostring(m2)) end
-    end)
-
-    addButton(PageOps, "Force Upgrade All Units Now", Theme.Header, function()
-        local ok = safeInvoke("UpgradeAll")
-        pushLog(ok == true and "UpgradeAll executed!" or "UpgradeAll: tidak cukup cash / max")
-    end)
-end
-
--- === MARKET TAB (RINGKAS: ONE-SHOT NPC SWING ZERO DCA + PROXY WHITELIST AUTO-BUYER) ===
-do
-    -- 1. Live Monitor Card (NPC Swing)
-    local MarketCard = mk("Frame", {
-        Name = "MarketMonitorCard",
-        BackgroundColor3 = Theme.Header,
-        BorderSizePixel = 0,
-        Size = UDim2.new(1, 0, 0, 56),
-    }, PageMarket)
-    addCorner(MarketCard, 8)
-    addStroke(MarketCard, Theme.Accent, 1.2)
-
-    UI.MarketInfoLabel = mk("TextLabel", {
-        BackgroundTransparency = 1,
-        Position = UDim2.fromOffset(12, 7),
-        Size = UDim2.new(1, -24, 0, 20),
-        Font = Enum.Font.GothamBold,
-        Text = "NPC One-Shot Swing ready (Zero DCA)...",
-        TextColor3 = Theme.Gold,
-        TextSize = 13,
-        TextXAlignment = Enum.TextXAlignment.Left,
-        TextTruncate = Enum.TextTruncate.AtEnd,
-    }, MarketCard)
-
-    UI.MarketSubLabel = mk("TextLabel", {
-        BackgroundTransparency = 1,
-        Position = UDim2.fromOffset(12, 29),
-        Size = UDim2.new(1, -24, 0, 18),
-        Font = Enum.Font.GothamMedium,
-        Text = "Alokasi: --  ·  Main + Subsidiari Siap",
-        TextColor3 = Theme.SubText,
-        TextSize = 11,
-        TextXAlignment = Enum.TextXAlignment.Left,
-        TextTruncate = Enum.TextTruncate.AtEnd,
-    }, MarketCard)
-
-    -- 2. 5 Kontrol Inti One-Shot NPC Swing (Tanpa DCA & Tanpa Tombol Scan)
-    addToggle(PageMarket, "Auto NPC Stock Bot (One-Shot Swing)", Settings.AutoStocks, function(v)
-        Settings.AutoStocks = v
-        pushLog(v and "NPC One-Shot Swing AKTIF (Zero DCA)" or "NPC One-Shot Swing NONAKTIF")
-        pcall(Stock.refreshMonitorUI, Runtime.LatestState)
-    end, "AutoStocks")
-
-    addToggle(PageMarket, "Subsidiaries Auto Trade NPC Stocks (Main+Subs)", Settings.SubAutoStocks, function(v)
-        Settings.SubAutoStocks = v
-        pushLog(v and "Saham NPC Subsidiari AKTIF (ikut cycle)" or "Saham NPC hanya di Main Company")
-        pcall(Stock.refreshMonitorUI, Runtime.LatestState)
-    end, "SubAutoStocks")
-
-    addSlider(
-        PageMarket,
-        "Alokasi Kas Saham NPC (5% - 100%)",
-        0.05, 1.00, 0.05,
-        Settings.StockAllocPct,
-        function(v)
-            local p = math.floor(v * 100 + 0.5)
-            return p >= 100 and "100% (All-in)" or string.format("%d%%", p)
-        end,
-        Theme.Accent,
-        function(v)
-            Settings.StockAllocPct = v
-            pcall(Stock.refreshMonitorUI, Runtime.LatestState)
-        end,
-        "StockAllocPct"
-    )
-
-    addSlider(
-        PageMarket,
-        "Beli 1x Saat Diskon <= (75% - 96% Base)",
-        0.75, 0.96, 0.01,
-        Settings.StockBuyDipPct,
-        function(v) return string.format("%d%% Base", math.floor(v * 100 + 0.5)) end,
-        Theme.Accent,
-        function(v)
-            Settings.StockBuyDipPct = v
-            pcall(Stock.refreshMonitorUI, Runtime.LatestState)
-        end,
-        "StockBuyDipPct"
-    )
-
-    addSlider(
-        PageMarket,
-        "Target Jual All Untung Bersih (+5% - +30%)",
-        0.05, 0.30, 0.05,
-        Settings.StockSellMinProfitPct,
-        function(v) return string.format("+%d%% All", math.floor(v * 100 + 0.5)) end,
-        Theme.Green,
-        function(v)
-            Settings.StockSellMinProfitPct = v
-            pcall(Stock.refreshMonitorUI, Runtime.LatestState)
-        end,
-        "StockSellMinProfitPct"
-    )
-
-    -- 3. Proxy / Player IPO Whitelist Auto-Buyer (Main Only, Hold Permanen / Never Auto-Sell)
-    local ProxyHeader = mk("Frame", {
-        Name = "ProxyBuyerHeader",
-        BackgroundColor3 = Theme.Header,
-        BorderSizePixel = 0,
-        Size = UDim2.new(1, 0, 0, 52),
-    }, PageMarket)
-    addCorner(ProxyHeader, 8)
-    addStroke(ProxyHeader, Theme.Gold, 1.1)
-
-    mk("TextLabel", {
-        BackgroundTransparency = 1,
-        Position = UDim2.fromOffset(12, 6),
-        Size = UDim2.new(1, -24, 0, 18),
-        Font = Enum.Font.GothamBold,
-        Text = "PROXY IPO AUTO-BUYER  •  HOLD PERMANEN (MAIN ONLY)",
-        TextColor3 = Theme.Gold,
-        TextSize = 12,
-        TextXAlignment = Enum.TextXAlignment.Left,
-        TextTruncate = Enum.TextTruncate.AtEnd,
-    }, ProxyHeader)
-
-    UI.ProxyStatusLabel = mk("TextLabel", {
-        BackgroundTransparency = 1,
-        Position = UDim2.fromOffset(12, 26),
-        Size = UDim2.new(1, -24, 0, 18),
-        Font = Enum.Font.GothamMedium,
-        Text = "Proxy Hold [OFF]: 0 target · Never Auto-Sell",
-        TextColor3 = Theme.SubText,
-        TextSize = 11,
-        TextXAlignment = Enum.TextXAlignment.Left,
-        TextTruncate = Enum.TextTruncate.AtEnd,
-    }, ProxyHeader)
-
-    addToggle(PageMarket, "Auto Borong Saham Proxy (Whitelist)", Settings.AutoBuyProxy, function(v)
-        Settings.AutoBuyProxy = v
-        pushLog(v and "Proxy Auto-Buyer AKTIF (Hold Permanen)" or "Proxy Auto-Buyer NONAKTIF")
-        pcall(Stock.refreshMonitorUI, Runtime.LatestState)
-    end, "AutoBuyProxy")
-
-    addTextInput(
-        PageMarket,
-        "Whitelist 4 Akun Proxy (Pisah koma: Nama Company / Ticker / User / ID)",
-        "cth: ProxyA, ProxyB, ProxyC, ProxyD",
-        Settings.ProxyWhitelist,
-        function(val)
-            Settings.ProxyWhitelist = val
-            pcall(Stock.refreshMonitorUI, Runtime.LatestState)
-        end,
-        function(val)
-            local _, cnt = Stock.parseProxyWhitelist(val)
-            pushLog("Proxy Whitelist tersimpan (" .. tostring(cnt) .. " target)")
-        end,
-        "ProxyWhitelist"
-    )
-
-    addSlider(
-        PageMarket,
-        "Alokasi Kas Main Borong Proxy (10% - 100%)",
-        0.10, 1.00, 0.05,
-        Settings.ProxyAllocPct,
-        function(v)
-            local p = math.floor(v * 100 + 0.5)
-            return p >= 100 and "100% (Max)" or string.format("%d%% Kas", p)
-        end,
-        Theme.Gold,
-        function(v) Settings.ProxyAllocPct = v end,
-        "ProxyAllocPct"
-    )
-end
-
--- === PROYEKSI TAB (LIVE NET WORTH PROJECTION MONITOR, 0 FPS DROP) ===
-do
-    local ProjectionHorizons = {
-        { ticks = 5,   title = "+5 Tick",   sub = "2.5 mnt" },
-        { ticks = 10,  title = "+10 Tick",  sub = "5 mnt" },
-        { ticks = 30,  title = "+30 Tick",  sub = "15 mnt · 1 Bln" },
-        { ticks = 60,  title = "+60 Tick",  sub = "30 mnt" },
-        { ticks = 120, title = "+120 Tick", sub = "1 Jam" },
-        { ticks = 240, title = "+240 Tick", sub = "2 Jam" },
-    }
-
-    local SummaryCard = mk("Frame", {
-        Name = "ProjSummary",
-        BackgroundColor3 = Theme.Header,
-        BorderSizePixel = 0,
-        Size = UDim2.new(1, 0, 0, 0),
-        AutomaticSize = Enum.AutomaticSize.Y,
-    }, PageProyeksi)
-    addCorner(SummaryCard, 8)
-    addStroke(SummaryCard, Theme.Accent, 1.2)
-    mk("UIPadding", {
-        PaddingTop = UDim.new(0, 10),
-        PaddingBottom = UDim.new(0, 10),
-        PaddingLeft = UDim.new(0, 12),
-        PaddingRight = UDim.new(0, 12),
-    }, SummaryCard)
-    mk("UIListLayout", {
-        SortOrder = Enum.SortOrder.LayoutOrder,
-        Padding = UDim.new(0, 5),
-    }, SummaryCard)
-
-    mk("TextLabel", {
-        LayoutOrder = 1,
-        BackgroundTransparency = 1,
-        Size = UDim2.new(1, 0, 0, 16),
-        Font = Enum.Font.GothamBold,
-        Text = "MONITOR PROYEKSI NET WORTH  •  1 TICK = 30 DETIK",
-        TextColor3 = Theme.Gold,
-        TextSize = 11,
-        TextXAlignment = Enum.TextXAlignment.Left,
-        TextTruncate = Enum.TextTruncate.AtEnd,
-    }, SummaryCard)
-
-    local TopMetrics = mk("Frame", {
-        LayoutOrder = 2,
-        BackgroundTransparency = 1,
-        Size = UDim2.new(1, 0, 0, 44),
-    }, SummaryCard)
-
-    local LeftBox = mk("Frame", {
-        BackgroundColor3 = Theme.CardDark,
-        BorderSizePixel = 0,
-        Size = UDim2.new(0.5, -4, 1, 0),
-    }, TopMetrics)
-    addCorner(LeftBox, 6)
-    mk("TextLabel", {
-        BackgroundTransparency = 1,
-        Position = UDim2.fromOffset(8, 4),
-        Size = UDim2.new(1, -16, 0, 14),
-        Font = Enum.Font.GothamBold,
-        Text = "NET WORTH SAAT INI",
-        TextColor3 = Theme.Muted,
-        TextSize = 10,
-        TextXAlignment = Enum.TextXAlignment.Left,
-    }, LeftBox)
-    UI.Proj.CurrentWorth = mk("TextLabel", {
-        BackgroundTransparency = 1,
-        Position = UDim2.fromOffset(8, 19),
-        Size = UDim2.new(1, -16, 0, 22),
-        Font = Enum.Font.GothamBold,
-        Text = "--",
-        TextColor3 = Theme.Text,
-        TextSize = 15,
-        TextXAlignment = Enum.TextXAlignment.Left,
-        TextTruncate = Enum.TextTruncate.AtEnd,
-    }, LeftBox)
-
-    local RightBox = mk("Frame", {
-        BackgroundColor3 = Theme.CardDark,
-        BorderSizePixel = 0,
-        Position = UDim2.new(0.5, 4, 0, 0),
-        Size = UDim2.new(0.5, -4, 1, 0),
-    }, TopMetrics)
-    addCorner(RightBox, 6)
-    mk("TextLabel", {
-        BackgroundTransparency = 1,
-        Position = UDim2.fromOffset(8, 4),
-        Size = UDim2.new(1, -16, 0, 14),
-        Font = Enum.Font.GothamBold,
-        Text = "LAJU PERTUMBUHAN / TICK",
-        TextColor3 = Theme.Muted,
-        TextSize = 10,
-        TextXAlignment = Enum.TextXAlignment.Left,
-    }, RightBox)
-    UI.Proj.RatePerTick = mk("TextLabel", {
-        BackgroundTransparency = 1,
-        Position = UDim2.fromOffset(8, 19),
-        Size = UDim2.new(1, -16, 0, 22),
-        Font = Enum.Font.GothamBold,
-        Text = "--",
-        TextColor3 = Theme.Green,
-        TextSize = 15,
-        TextXAlignment = Enum.TextXAlignment.Left,
-        TextTruncate = Enum.TextTruncate.AtEnd,
-    }, RightBox)
-
-    UI.Proj.RateSource = mk("TextLabel", {
-        LayoutOrder = 3,
-        BackgroundTransparency = 1,
-        Size = UDim2.new(1, 0, 0, 0),
-        AutomaticSize = Enum.AutomaticSize.Y,
-        Font = Enum.Font.GothamMedium,
-        Text = "Menghubungkan data perusahaan...",
-        TextColor3 = Theme.SubText,
-        TextSize = 12,
-        TextWrapped = true,
-        TextXAlignment = Enum.TextXAlignment.Left,
-    }, SummaryCard)
-
-    addCycle(PageProyeksi, "Mode Proyeksi", {
-        { label = "Profit Grup (Pasti)", value = "Linear" },
-        { label = "Tren Aktual (Live)", value = "Trend" },
-    }, 1, function(v)
-        Settings.ProjMode = v
-        if Runtime.LatestState and refreshProjectionUI then
-            refreshProjectionUI(Runtime.LatestState)
-        end
-    end, "ProjMode")
-
-    local RankCard = mk("Frame", {
-        Name = "RankCard",
-        BackgroundColor3 = Theme.Card,
-        BorderSizePixel = 0,
-        Size = UDim2.new(1, 0, 0, 0),
-        AutomaticSize = Enum.AutomaticSize.Y,
-    }, PageProyeksi)
-    addCorner(RankCard, 8)
-    addStroke(RankCard, Theme.Border, 1)
-    mk("UIPadding", {
-        PaddingTop = UDim.new(0, 9),
-        PaddingBottom = UDim.new(0, 9),
-        PaddingLeft = UDim.new(0, 12),
-        PaddingRight = UDim.new(0, 12),
-    }, RankCard)
-    mk("UIListLayout", {
-        SortOrder = Enum.SortOrder.LayoutOrder,
-        Padding = UDim.new(0, 6),
-    }, RankCard)
-
-    UI.Proj.RankHeader = mk("TextLabel", {
-        LayoutOrder = 1,
-        BackgroundTransparency = 1,
-        Size = UDim2.new(1, 0, 0, 18),
-        Font = Enum.Font.GothamBold,
-        Text = "TARGET PANGKAT BERIKUTNYA",
-        TextColor3 = Theme.Text,
-        TextSize = 13,
-        TextXAlignment = Enum.TextXAlignment.Left,
-        TextTruncate = Enum.TextTruncate.AtEnd,
-    }, RankCard)
-
-    local BarTrack = mk("Frame", {
-        LayoutOrder = 2,
-        BackgroundColor3 = Theme.Bg,
-        BorderSizePixel = 0,
-        Size = UDim2.new(1, 0, 0, 10),
-        ClipsDescendants = true,
-    }, RankCard)
-    addCorner(BarTrack, 5)
-    UI.Proj.RankBarFill = mk("Frame", {
-        BackgroundColor3 = Theme.Green,
-        BorderSizePixel = 0,
-        Size = UDim2.fromScale(0, 1),
-    }, BarTrack)
-    addCorner(UI.Proj.RankBarFill, 5)
-
-    UI.Proj.RankMeta = mk("TextLabel", {
-        LayoutOrder = 3,
-        BackgroundTransparency = 1,
-        Size = UDim2.new(1, 0, 0, 0),
-        AutomaticSize = Enum.AutomaticSize.Y,
-        Font = Enum.Font.GothamMedium,
-        Text = "Menghitung estimasi waktu tembus target...",
-        TextColor3 = Theme.SubText,
-        TextSize = 12,
-        TextWrapped = true,
-        TextXAlignment = Enum.TextXAlignment.Left,
-    }, RankCard)
-
-    local TableCard = mk("Frame", {
-        Name = "ForecastTable",
-        BackgroundColor3 = Theme.Card,
-        BorderSizePixel = 0,
-        Size = UDim2.new(1, 0, 0, 0),
-        AutomaticSize = Enum.AutomaticSize.Y,
-    }, PageProyeksi)
-    addCorner(TableCard, 8)
-    addStroke(TableCard, Theme.Border, 1)
-    mk("UIPadding", {
-        PaddingTop = UDim.new(0, 9),
-        PaddingBottom = UDim.new(0, 9),
-        PaddingLeft = UDim.new(0, 10),
-        PaddingRight = UDim.new(0, 10),
-    }, TableCard)
-    mk("UIListLayout", {
-        SortOrder = Enum.SortOrder.LayoutOrder,
-        Padding = UDim.new(0, 6),
-    }, TableCard)
-
-    mk("TextLabel", {
-        LayoutOrder = 0,
-        BackgroundTransparency = 1,
-        Size = UDim2.new(1, 0, 0, 16),
-        Font = Enum.Font.GothamBold,
-        Text = "ESTIMASI NET WORTH BEBERAPA TICK KE DEPAN",
-        TextColor3 = Theme.Gold,
-        TextSize = 11,
-        TextXAlignment = Enum.TextXAlignment.Left,
-    }, TableCard)
-
-    for idx, h in ipairs(ProjectionHorizons) do
-        local row = mk("Frame", {
-            LayoutOrder = idx,
-            BackgroundColor3 = Theme.CardDark,
-            BorderSizePixel = 0,
-            Size = UDim2.new(1, 0, 0, 44),
-        }, TableCard)
-        addCorner(row, 6)
-        addStroke(row, Theme.Border, 1)
-
-        mk("TextLabel", {
-            BackgroundTransparency = 1,
-            Position = UDim2.fromOffset(10, 4),
-            Size = UDim2.new(0.36, -10, 0, 18),
-            Font = Enum.Font.GothamBold,
-            Text = h.title,
-            TextColor3 = Theme.Text,
-            TextSize = 13,
-            TextXAlignment = Enum.TextXAlignment.Left,
-        }, row)
-
-        mk("TextLabel", {
-            BackgroundTransparency = 1,
-            Position = UDim2.fromOffset(10, 22),
-            Size = UDim2.new(0.36, -10, 0, 14),
-            Font = Enum.Font.GothamMedium,
-            Text = h.sub,
-            TextColor3 = Theme.Muted,
-            TextSize = 11,
-            TextXAlignment = Enum.TextXAlignment.Left,
-            TextTruncate = Enum.TextTruncate.AtEnd,
-        }, row)
-
-        local worthLbl = mk("TextLabel", {
-            BackgroundTransparency = 1,
-            AnchorPoint = Vector2.new(1, 0),
-            Position = UDim2.new(1, -10, 0, 4),
-            Size = UDim2.new(0.64, -14, 0, 18),
-            Font = Enum.Font.GothamBold,
-            Text = "--",
-            TextColor3 = Theme.Green,
-            TextSize = 14,
-            TextXAlignment = Enum.TextXAlignment.Right,
-            TextTruncate = Enum.TextTruncate.AtEnd,
-        }, row)
-
-        local deltaLbl = mk("TextLabel", {
-            BackgroundTransparency = 1,
-            AnchorPoint = Vector2.new(1, 0),
-            Position = UDim2.new(1, -10, 0, 22),
-            Size = UDim2.new(0.64, -14, 0, 14),
-            Font = Enum.Font.GothamMedium,
-            Text = "--",
-            TextColor3 = Theme.SubText,
-            TextSize = 11,
-            TextXAlignment = Enum.TextXAlignment.Right,
-            TextTruncate = Enum.TextTruncate.AtEnd,
-        }, row)
-
-        local miniTrack = mk("Frame", {
-            BackgroundColor3 = Theme.Bg,
-            BorderSizePixel = 0,
-            AnchorPoint = Vector2.new(0, 1),
-            Position = UDim2.new(0, 8, 1, -3),
-            Size = UDim2.new(1, -16, 0, 3),
-            ClipsDescendants = true,
-        }, row)
-        addCorner(miniTrack, 2)
-        local miniBar = mk("Frame", {
-            BackgroundColor3 = Theme.Accent,
-            BorderSizePixel = 0,
-            Size = UDim2.fromScale(0, 1),
-        }, miniTrack)
-
-        UI.Proj.Rows[idx] = {
-            ticks = h.ticks,
-            worthLbl = worthLbl,
-            deltaLbl = deltaLbl,
-            bar = miniBar,
-        }
-    end
-
-    addCycle(PageProyeksi, "Cek Proyeksi Custom", {
-        { label = "+15 Tick (7.5 mnt)", value = 15 },
-        { label = "+50 Tick (25 mnt)", value = 50 },
-        { label = "+100 Tick (50 mnt)", value = 100 },
-        { label = "+360 Tick (3 Jam)", value = 360 },
-        { label = "+720 Tick (6 Jam)", value = 720 },
-        { label = "+1440 Tick (12 Jam)", value = 1440 },
-    }, 3, function(v)
-        Settings.ProjCustomTicks = v
-        if Runtime.LatestState and refreshProjectionUI then
-            refreshProjectionUI(Runtime.LatestState)
-        end
-    end, "ProjCustomTicks")
-
-    local CustomCard = mk("Frame", {
-        Name = "CustomProjCard",
-        BackgroundColor3 = Theme.Header,
-        BorderSizePixel = 0,
-        Size = UDim2.new(1, 0, 0, 0),
-        AutomaticSize = Enum.AutomaticSize.Y,
-    }, PageProyeksi)
-    addCorner(CustomCard, 8)
-    addStroke(CustomCard, Theme.Gold, 1)
-    mk("UIPadding", {
-        PaddingTop = UDim.new(0, 9),
-        PaddingBottom = UDim.new(0, 9),
-        PaddingLeft = UDim.new(0, 12),
-        PaddingRight = UDim.new(0, 12),
-    }, CustomCard)
-    mk("UIListLayout", {
-        SortOrder = Enum.SortOrder.LayoutOrder,
-        Padding = UDim.new(0, 4),
-    }, CustomCard)
-
-    UI.Proj.CustomTitle = mk("TextLabel", {
-        LayoutOrder = 1,
-        BackgroundTransparency = 1,
-        Size = UDim2.new(1, 0, 0, 16),
-        Font = Enum.Font.GothamBold,
-        Text = "SIMULASI +100 TICK (50 MNT)",
-        TextColor3 = Theme.Gold,
-        TextSize = 11,
-        TextXAlignment = Enum.TextXAlignment.Left,
-    }, CustomCard)
-
-    UI.Proj.CustomWorth = mk("TextLabel", {
-        LayoutOrder = 2,
-        BackgroundTransparency = 1,
-        Size = UDim2.new(1, 0, 0, 22),
-        Font = Enum.Font.GothamBold,
-        Text = "--",
-        TextColor3 = Theme.Green,
-        TextSize = 17,
-        TextXAlignment = Enum.TextXAlignment.Left,
-        TextTruncate = Enum.TextTruncate.AtEnd,
-    }, CustomCard)
-
-    UI.Proj.CustomDetail = mk("TextLabel", {
-        LayoutOrder = 3,
-        BackgroundTransparency = 1,
-        Size = UDim2.new(1, 0, 0, 0),
-        AutomaticSize = Enum.AutomaticSize.Y,
-        Font = Enum.Font.GothamMedium,
-        Text = "Menunggu data state...",
-        TextColor3 = Theme.SubText,
-        TextSize = 12,
-        TextWrapped = true,
-        TextXAlignment = Enum.TextXAlignment.Left,
-    }, CustomCard)
-end
-
--- === MISC TAB (CHECKLIST ANTI-AFK, PER-ACCOUNT SAVE CONFIG & AUTO EXECUTE) ===
-do
-    local ChecklistCard = mk("Frame", {
-        Name = "MiscChecklistCard",
-        BackgroundColor3 = Theme.Header,
-        BorderSizePixel = 0,
-        Size = UDim2.new(1, 0, 0, 0),
-        AutomaticSize = Enum.AutomaticSize.Y,
-    }, PageMisc)
-    addCorner(ChecklistCard, 8)
-    addStroke(ChecklistCard, Theme.Accent, 1.2)
-    mk("UIPadding", {
-        PaddingTop = UDim.new(0, 10),
-        PaddingBottom = UDim.new(0, 10),
-        PaddingLeft = UDim.new(0, 10),
-        PaddingRight = UDim.new(0, 10),
-    }, ChecklistCard)
-    mk("UIListLayout", {
-        SortOrder = Enum.SortOrder.LayoutOrder,
-        Padding = UDim.new(0, 6),
-    }, ChecklistCard)
-
-    mk("TextLabel", {
-        LayoutOrder = 1,
-        BackgroundTransparency = 1,
-        Size = UDim2.new(1, 0, 0, 16),
-        Font = Enum.Font.GothamBold,
-        Text = "CHECKLIST UTAMA  •  AFK, CONFIG PER-AKUN & AUTO EXEC",
-        TextColor3 = Theme.Gold,
-        TextSize = 11,
-        TextXAlignment = Enum.TextXAlignment.Left,
-        TextTruncate = Enum.TextTruncate.AtEnd,
-    }, ChecklistCard)
-
-    local r1 = addChecklist(
-        ChecklistCard,
-        "Anti-AFK (Anti Kick 20 Menit)",
-        "Otomatis cegah idle kick & jaga listing IPO tetap aktif",
-        Settings.AntiAFK,
-        function(v)
-            Settings.AntiAFK = v
-            pushLog(v and "Checklist: Anti-AFK AKTIF" or "Checklist: Anti-AFK NONAKTIF")
-        end,
-        "AntiAFK"
-    )
-    r1.LayoutOrder = 2
-
-    local r2 = addChecklist(
-        ChecklistCard,
-        "Save Config Per-Akun (Anti Bentrok)",
-        "Isolasi per UserId: " .. CONFIG_FILE,
-        Settings.SaveConfig,
-        function(v)
-            Settings.SaveConfig = v
-            if v then
-                ConfigMgr.save(Main, false)
-            else
-                pushLog("Auto Save Config dimatikan")
-            end
-        end,
-        "SaveConfig"
-    )
-    r2.LayoutOrder = 3
-
-    local r3 = addChecklist(
-        ChecklistCard,
-        "Auto Execute (Auto-Load & Rejoin)",
-        "Otomatis muat config akun ini saat masuk & rejoin",
-        Settings.AutoExecute,
-        function(v)
-            Settings.AutoExecute = v
-            if v then
-                ConfigMgr.setupAutoExecute(false)
-            else
-                Runtime.AutoExecQueued = false
-                pushLog("Auto Execute dimatikan")
-            end
-            if Settings.SaveConfig then
-                ConfigMgr.save(Main, true)
-            end
-        end,
-        "AutoExecute"
-    )
-    r3.LayoutOrder = 4
-
-    UI.ConfigStatusLabel = mk("TextLabel", {
-        LayoutOrder = 5,
-        BackgroundTransparency = 1,
-        Size = UDim2.new(1, 0, 0, 0),
-        AutomaticSize = Enum.AutomaticSize.Y,
-        Font = Enum.Font.GothamMedium,
-        Text = "Status: Memeriksa config akun " .. USER_ID_TAG .. "...",
-        TextColor3 = Theme.SubText,
-        TextSize = 11,
-        TextWrapped = true,
-        TextXAlignment = Enum.TextXAlignment.Left,
-    }, ChecklistCard)
-
-    local ActionRow = mk("Frame", {
-        LayoutOrder = 6,
-        BackgroundTransparency = 1,
-        Size = UDim2.new(1, 0, 0, 34),
-    }, ChecklistCard)
-
-    local SaveNowBtn = mk("TextButton", {
-        AutoButtonColor = true,
-        BackgroundColor3 = Theme.Green,
-        BorderSizePixel = 0,
-        Size = UDim2.new(0.5, -4, 1, 0),
-        Font = Enum.Font.GothamBold,
-        Text = "Simpan Config",
-        TextColor3 = Theme.Text,
-        TextSize = 13,
-    }, ActionRow)
-    addCorner(SaveNowBtn, 6)
-    addConn(SaveNowBtn.Activated:Connect(function()
-        ConfigMgr.save(Main, false)
-    end))
-
-    local LoadNowBtn = mk("TextButton", {
-        AutoButtonColor = true,
-        BackgroundColor3 = Theme.Accent,
-        BorderSizePixel = 0,
-        Position = UDim2.new(0.5, 4, 0, 0),
-        Size = UDim2.new(0.5, -4, 1, 0),
-        Font = Enum.Font.GothamBold,
-        Text = "Muat Config",
-        TextColor3 = Theme.Text,
-        TextSize = 13,
-    }, ActionRow)
-    addCorner(LoadNowBtn, 6)
-    addConn(LoadNowBtn.Activated:Connect(function()
-        if ConfigMgr.load(UIControls, Main, updateResponsiveScale, true) then
-            syncPostSettingChange()
-        end
-    end))
-end
-
-addToggle(PageMisc, "Ultra FPS Mode (Disable 3D Render)", Settings.UltraFPS, function(v)
-    applyUltraFPS(v, false)
-end, "UltraFPS")
-
-addToggle(PageMisc, "Game Low-Motion & Hide Ticker", Settings.LowMotion, function(v)
-    applyLowMotion(v, false)
-end, "LowMotion")
-
-addButton(PageMisc, "Reset Ukuran Panel (Default)", Theme.Card, function()
-    Main.Size = UDim2.fromOffset(DEFAULT_W, DEFAULT_H)
-    Main.Position = UDim2.fromScale(0.5, 0.5)
-    updateResponsiveScale()
-    scheduleConfigSave()
-    pushLog("Ukuran panel di-reset ke default")
-end)
-
-addButton(PageMisc, "Dump State, IPO, Proxy, Empire, Legacy & Board (F9)", Theme.Header, function()
-    local st = Runtime.LatestState or safeInvoke("GetState")
+-- === AKHIR PART 3 / 4 (TEMPEL PART 4 / 4 TEPAT DI BAWAH BARIS INI) ===
+-- ==========================================
+-- PART 4 / 4: 5 TAB UI LAWAS UTUH + BLACK-SCREEN INTERACTIVE VISUALIZER + NEXT-TICK LOOP & CLEANUP
+-- (Tempel tepat di bawah Part 3 / 4 — Penutup Skrip Lengkap)
+-- ==========================================
+
+-- Shared Dump F9 Helper (dipakai oleh Tab Misc & Black-Screen Visualizer)
+local function runFullDumpF9()
+    local st = Runtime.LatestState or U.safeInvoke("GetState")
     print("=== [CorporateHub] STATE SNAPSHOT (" .. CONFIG_FILE .. ") ===")
     if type(st) == "table" then
         local snap = LogicHelper.buildCompanySnapshot(st)
         print(string.format(
-            "Active[%s] isSub=%s hq=%s listed=%s units=%d/%d minT=%d maxT=%d upgLeft=%d needMax=%s maxed=%s | MainMax=%s EmpireNeed=%s Public=%s",
-            tostring(st.name or getCid(st)), tostring(st.isSub == true), tostring(st.hq),
+            "Active[%s] isSub=%s hq=%s listed=%s units=%d/%d minT=%d maxT=%d upgLeft=%d needMax=%s maxed=%s | MainMax=%s EmpireNeed=%s Public=%s NextTick=%ds",
+            tostring(st.name or U.getCid(st)), tostring(st.isSub == true), tostring(st.hq),
             tostring(LogicHelper.isCompanyListed(st)),
             snap.totalUnits, snap.maxUnits, snap.minOwnedTier, snap.maxOwnedTier,
-            snap.upgradableCount, formatMoney(snap.estMaxOutCost), tostring(snap.isFullyMaxed),
-            tostring(Runtime.MainIsMaxed), tostring(Runtime.MainNeedsEmpireCash), tostring(st.ipo ~= nil and st.ipo ~= false)
+            snap.upgradableCount, U.formatMoney(snap.estMaxOutCost), tostring(snap.isFullyMaxed),
+            tostring(Runtime.MainIsMaxed), tostring(Runtime.MainNeedsEmpireCash),
+            tostring(st.ipo ~= nil and st.ipo ~= false), math.floor(U.getSecondsToNextTick(st) + 0.5)
         ))
+        print("Activity:", Runtime.BotActivity.phaseText, "->", Runtime.BotActivity.actionText)
         local grp = type(st.group) == "table" and st.group or nil
         if grp then
             print(string.format(
                 "=== [CorporateHub] GROUP === slots=%d/%d (max=%d) | mainCash=%s | nextSlotAt=%s",
                 tonumber(grp.used) or 0, tonumber(grp.slots) or 0, tonumber(grp.maxSlots) or (GameConfig.SUB_MAX or 6),
-                formatMoney(tonumber(grp.mainCash) or 0), formatMoney(tonumber(grp.nextSlotAt) or 0)
+                U.formatMoney(tonumber(grp.mainCash) or 0), U.formatMoney(tonumber(grp.nextSlotAt) or 0)
             ))
         end
         local debt, limit, avail, effRate, isEst = LogicHelper.getLoanMetrics(st)
         print(string.format(
             "=== [CorporateHub] LOAN === debt=%s | limit=%s | avail=%s | rate=%.4f | est=%s | noDebtHold=%s",
-            formatMoney(debt), formatMoney(limit), formatMoney(avail), effRate, tostring(isEst), tostring(Runtime.DirectorNoDebtHold)
+            U.formatMoney(debt), U.formatMoney(limit), U.formatMoney(avail), effRate, tostring(isEst), tostring(Runtime.DirectorNoDebtHold)
         ))
         if type(st.endgame) == "table" then
             local eg = st.endgame
@@ -7865,140 +4342,990 @@ addButton(PageMisc, "Dump State, IPO, Proxy, Empire, Legacy & Board (F9)", Theme
             end
             local leg = type(eg.legacy) == "table" and eg.legacy or {}
             print(string.format(
-                "=== [CorporateHub] EMPIRE & LEGACY === unlocked=%s | megaprojects=%d/%d | building=%s | pts=%d | earn=+%d | canSell=%s | maxed=%s | min=%s | nextAt=%s",
-                tostring(eg.unlocked), lvSum, lvMax,
-                type(eg.building) == "table" and tostring(eg.building.id) or "nil",
-                tonumber(leg.points) or 0, tonumber(leg.earn) or 0,
-                tostring(leg.canSell), tostring(leg.maxed),
-                formatMoney(tonumber(leg.min) or 0), formatMoney(tonumber(leg.nextAt) or 0)
+                "=== [CorporateHub] EMPIRE & LEGACY === unlocked=%s | megaprojects=%d/%d | building=%s | pts=%d | earn=+%d | canSell=%s | maxed=%s",
+                tostring(eg.unlocked), lvSum, lvMax, type(eg.building) == "table" and tostring(eg.building.id) or "nil",
+                tonumber(leg.points) or 0, tonumber(leg.earn) or 0, tostring(leg.canSell), tostring(leg.maxed)
             ))
         end
         if type(st.board) == "table" then
-            print("=== [CorporateHub] BOARD SNAPSHOT (3-4 DIRECTORS) ===")
+            print("=== [CorporateHub] BOARD (3-4 DIRECTORS) ===")
             print("formed=", st.board.formed, "perk=", st.board.perk, "perkAt=", st.board.perkAt, "nextIn=", st.board.nextIn, "cashFloor=", Runtime.DirectorCashFloor.main)
-            if type(st.board.directors) == "table" then
-                for _, d in ipairs(st.board.directors) do
-                    if type(d) == "table" then
-                        local req = type(d.req) == "table" and d.req or nil
-                        print(string.format(
-                            "Dir[%s] seated=%s mood=%s reqSt=%s keep=%s prog=%s text=%s",
-                            tostring(d.id), tostring(d.seated), tostring(d.mood),
-                            req and tostring(req.st) or "nil",
-                            req and tostring(req.keep) or "nil",
-                            req and tostring(req.prog) or "nil",
-                            req and tostring(req.text) or ""
-                        ))
-                    end
-                end
-            end
             if type(st.board.rival) == "table" then
                 local r = st.board.rival
-                print(string.format(
-                    "Rival: %s | prod=%s reg=%s str=%s war=%s adCost=%s buyCost=%s",
-                    tostring(r.name), tostring(r.product), tostring(r.region),
-                    tostring(r.strength), tostring(r.war), tostring(r.adCost), tostring(r.buyCost)
-                ))
+                print(string.format("Rival: %s | prod=%s reg=%s str=%s adCost=%s buyCost=%s", tostring(r.name), tostring(r.product), tostring(r.region), tostring(r.strength), U.formatMoney(r.adCost), U.formatMoney(r.buyCost)))
             end
         end
-        print("=== [CorporateHub] NPC HOLDINGS (ONE-SHOT SWING) ===")
+        print("=== [CorporateHub] NPC HOLDINGS ===")
         local fee = tonumber(GameConfig.SHARE_FEE) or 0.0025
         for sym, h in pairs(Stock.extractHoldings(st.holdings)) do
             local netPct = (h.cost > 0) and ((((h.value * (1 - fee)) / h.cost) - 1) * 100) or 0
-            print(string.format(
-                "Hold[%s] key=%s shares=%d avg=%s now=%s val=%s cost=%s net=%.2f%%",
-                sym, tostring(h.key), h.shares, formatSharePrice(h.avgPrice), formatSharePrice(h.price), formatMoney(h.value), formatMoney(h.cost), netPct
-            ))
+            print(string.format("Hold[%s] shares=%d avg=%s now=%s val=%s net=%.2f%%", sym, h.shares, U.formatSharePrice(h.avgPrice), U.formatSharePrice(h.price), U.formatMoney(h.value), netPct))
         end
-        print("=== [CorporateHub] PROXY / PLAYER HOLDINGS (PERMANENT HOLD) ===")
+        print("=== [CorporateHub] PROXY HOLDINGS (PERMANENT HOLD) ===")
         local proxyHeld, proxyCnt, proxyVal = Stock.extractProxyHoldings(st.holdings)
-        print(string.format("AutoBuyProxy=%s | Whitelist=%q | Held=%d (%s)", tostring(Settings.AutoBuyProxy), tostring(Settings.ProxyWhitelist), proxyCnt, formatMoney(proxyVal)))
+        print(string.format("AutoBuyProxy=%s | Whitelist=%q | Held=%d (%s)", tostring(Settings.AutoBuyProxy), tostring(Settings.ProxyWhitelist), proxyCnt, U.formatMoney(proxyVal)))
         for key, ph in pairs(proxyHeld) do
-            print(string.format("ProxyHold[%s] sym=%s name=%s shares=%d val=%s", key, ph.sym, ph.name, ph.shares, formatMoney(ph.value)))
+            print(string.format("ProxyHold[%s] sym=%s name=%s shares=%d val=%s", key, ph.sym, ph.name, ph.shares, U.formatMoney(ph.value)))
         end
     end
     print("=== [CorporateHub] SUB TELEMETRY ===")
     for cid, t in pairs(Runtime.SubTelemetry) do
-        print(string.format(
-            "Sub[%s] %s | cash=%s needMax=%s debt=%s stock=%s pen=%s units=%d/%d minT=%d maxT=%d upg=%d maxed=%s",
-            tostring(cid), tostring(t.name), formatMoney(t.cash), formatMoney(t.estMaxOutCost or 0),
-            formatMoney(t.debt), formatMoney(t.npcStockVal or 0), formatMoney(t.penalty),
-            tonumber(t.totalUnits) or 0, tonumber(t.maxUnits) or 80,
-            tonumber(t.minOwnedTier) or 0, tonumber(t.maxOwnedTier) or 0,
-            tonumber(t.upgradableCount) or 0, tostring(t.isFullyMaxed)
-        ))
+        print(string.format("Sub[%s] %s | cash=%s needMax=%s debt=%s units=%d/%d minT=%d maxT=%d maxed=%s",
+            tostring(cid), tostring(t.name), U.formatMoney(t.cash), U.formatMoney(t.estMaxOutCost or 0),
+            U.formatMoney(t.debt), tonumber(t.totalUnits) or 0, tonumber(t.maxUnits) or 80,
+            tonumber(t.minOwnedTier) or 0, tonumber(t.maxOwnedTier) or 0, tostring(t.isFullyMaxed)))
     end
-    local npcPrices = Stock.getMarketPrices(true)
-    print("=== [CorporateHub] NPC MARKET SNAPSHOT ===")
+    local npcPrices, rawMarket = Stock.getMarketData(true)
+    print("=== [CorporateHub] MARKET SNAPSHOT ===")
     if type(npcPrices) == "table" then
         for sym, info in pairs(npcPrices) do
-            print(string.format("NPC[%s] key=%s price=%s base=%s ratio=%.0f%% chg=%.2f%%", sym, info.key, formatSharePrice(info.price), formatSharePrice(info.base), info.ratio * 100, info.change * 100))
+            print(string.format("NPC[%s] price=%s base=%s ratio=%.0f%% vol=%.2f chg=%.2f%%", sym, U.formatSharePrice(info.price), U.formatSharePrice(info.base), info.ratio * 100, info.vol, info.change * 100))
         end
     end
-    print("=== [CorporateHub] ALL REMOTES ===")
-    for _, rName in ipairs(Auto.getAllRemoteNames()) do
-        print("Remote:", rName)
+    if type(rawMarket) == "table" then
+        for _, e in ipairs(rawMarket) do
+            if type(e) == "table" and e.kind ~= "npc" then
+                print(string.format("Player/Proxy: key=%s sym=%s name=%s owner=%s price=%s avail=%s",
+                    tostring(e.key), tostring(e.sym), tostring(e.name), tostring(e.owner or e.ownerName or e.userId),
+                    U.formatSharePrice(e.price), tostring(e.available or e.floatShares or e.sharesLeft or e.float)))
+            end
+        end
     end
-    pushLog("Dumped State, IPO, Proxy, Empire, Legacy & Board ke F9")
-end)
-
-do
-    local LogBox = mk("Frame", {
-        BackgroundColor3 = Theme.CardDark,
-        BorderSizePixel = 0,
-        ClipsDescendants = true,
-        Size = UDim2.new(1, 0, 0, 155),
-    }, PageMisc)
-    addCorner(LogBox, 7)
-    addStroke(LogBox, Theme.Border, 1)
-
-    UI.LogLabel = mk("TextLabel", {
-        BackgroundTransparency = 1,
-        Position = UDim2.fromOffset(10, 8),
-        Size = UDim2.new(1, -20, 1, -16),
-        Font = Enum.Font.Code,
-        Text = "[Ready] Corporate Hub initialized (" .. USER_ID_TAG .. ").",
-        TextColor3 = Theme.SubText,
-        TextSize = 12,
-        LineHeight = 1.15,
-        TextXAlignment = Enum.TextXAlignment.Left,
-        TextYAlignment = Enum.TextYAlignment.Top,
-        TextWrapped = true,
-    }, LogBox)
+    print("=== [CorporateHub] REMOTES ===")
+    print(table.concat(Auto.getAllRemoteNames(), ", "))
+    U.pushLog("Dumped State, IPO, Proxy, Empire & Board ke F9")
 end
 
-selectTab("Auto")
+-- ==========================================
+-- UI LAWAS BAGIAN B: 5 TAB ASLI 100% UTUH
+-- ==========================================
+do
+    local PageAuto     = UIKit.Pages.Auto
+    local PageOps      = UIKit.Pages.Ops
+    local PageMarket   = UIKit.Pages.Market
+    local PageProyeksi = UIKit.Pages.Proyeksi
+    local PageMisc     = UIKit.Pages.Misc
+    local mk, addCorner, addStroke = UIKit.mk, UIKit.addCorner, UIKit.addStroke
+
+    -- === QUICK 1-CLICK PRESET DROPDOWN CARD (TOP OF AUTO TAB - 6 PRESET ASLI UTUH) ===
+    do
+        local selectedIdx, dropdownOpen, applyVer = 1, false, 0
+        local optionButtons = {}
+
+        local PresetCard = mk("Frame", { Name = "PresetCard", BackgroundColor3 = Theme.Header, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y }, PageAuto)
+        addCorner(PresetCard, 8); addStroke(PresetCard, Theme.Accent, 1.2)
+        mk("UIPadding", { PaddingTop = UDim.new(0, 10), PaddingBottom = UDim.new(0, 10), PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10) }, PresetCard)
+        mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 7) }, PresetCard)
+
+        mk("TextLabel", { LayoutOrder = 1, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 16), Font = Enum.Font.GothamBold, Text = "QUICK SETUP  •  6 PRESET (SWING & NON-SAHAM · 1x KLIK)", TextColor3 = Theme.Gold, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, PresetCard)
+
+        local DropTrigger = mk("TextButton", { LayoutOrder = 2, AutoButtonColor = false, BackgroundColor3 = Theme.CardDark, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 36), Text = "" }, PresetCard)
+        addCorner(DropTrigger, 7); local DropTriggerStroke = addStroke(DropTrigger, Theme.Border, 1)
+
+        local SelectedLbl = mk("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(12, 0), Size = UDim2.new(1, -38, 1, 0), Font = Enum.Font.GothamBold, Text = Presets[1].name, TextColor3 = Theme.Text, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, DropTrigger)
+        local ArrowLbl = mk("TextLabel", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -10, 0, 0), Size = UDim2.new(0, 22, 1, 0), Font = Enum.Font.GothamBold, Text = "▼", TextColor3 = Theme.Gold, TextSize = 13 }, DropTrigger)
+
+        local DropList = mk("Frame", { LayoutOrder = 3, Visible = false, BackgroundColor3 = Theme.Bg, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y }, PresetCard)
+        addCorner(DropList, 7); addStroke(DropList, Theme.Border, 1)
+        mk("UIPadding", { PaddingTop = UDim.new(0, 6), PaddingBottom = UDim.new(0, 6), PaddingLeft = UDim.new(0, 6), PaddingRight = UDim.new(0, 6) }, DropList)
+        mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 5) }, DropList)
+
+        local DescBox = mk("Frame", { LayoutOrder = 4, BackgroundColor3 = Theme.CardDark, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y }, PresetCard)
+        addCorner(DescBox, 7); addStroke(DescBox, Theme.Border, 1)
+        mk("UIPadding", { PaddingTop = UDim.new(0, 8), PaddingBottom = UDim.new(0, 8), PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10) }, DescBox)
+        local DescLbl = mk("TextLabel", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, Font = Enum.Font.GothamMedium, Text = "Keterangan: " .. Presets[1].desc, TextColor3 = Theme.SubText, TextSize = 12, LineHeight = 1.2, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top }, DescBox)
+
+        local ApplyBtn = mk("TextButton", { LayoutOrder = 5, AutoButtonColor = true, BackgroundColor3 = Theme.Green, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 38), Font = Enum.Font.GothamBold, Text = "▶ Aktifkan Preset Ini (1x Klik)", TextColor3 = Theme.Text, TextSize = 14 }, PresetCard)
+        addCorner(ApplyBtn, 7)
+
+        local function refreshDropdown()
+            local cur = Presets[selectedIdx]
+            SelectedLbl.Text, DescLbl.Text = cur.name, "Keterangan: " .. cur.desc
+            ArrowLbl.Text = dropdownOpen and "▲" or "▼"
+            DropList.Visible = dropdownOpen
+            DropTriggerStroke.Color = dropdownOpen and Theme.Accent or Theme.Border
+            for idx, it in ipairs(optionButtons) do
+                local sel = (idx == selectedIdx)
+                it.btn.BackgroundColor3 = sel and Theme.Header or Theme.Card
+                it.stroke.Color = sel and Theme.Accent or Theme.Border
+                it.title.TextColor3 = sel and Theme.Gold or Theme.Text
+            end
+        end
+
+        for idx, preset in ipairs(Presets) do
+            local optBtn = mk("TextButton", { LayoutOrder = idx, AutoButtonColor = false, BackgroundColor3 = Theme.Card, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, Text = "" }, DropList)
+            addCorner(optBtn, 6); local optStroke = addStroke(optBtn, Theme.Border, 1)
+            mk("UIPadding", { PaddingTop = UDim.new(0, 7), PaddingBottom = UDim.new(0, 7), PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10) }, optBtn)
+            mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 3) }, optBtn)
+            local optTitle = mk("TextLabel", { LayoutOrder = 1, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 17), Font = Enum.Font.GothamBold, Text = preset.name, TextColor3 = Theme.Text, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, optBtn)
+            mk("TextLabel", { LayoutOrder = 2, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, Font = Enum.Font.GothamMedium, Text = preset.short, TextColor3 = Theme.SubText, TextSize = 12, LineHeight = 1.15, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left }, optBtn)
+            optionButtons[idx] = { btn = optBtn, stroke = optStroke, title = optTitle }
+            U.addConn(optBtn.Activated:Connect(function() selectedIdx, dropdownOpen = idx, false; refreshDropdown() end))
+        end
+
+        U.addConn(DropTrigger.Activated:Connect(function() dropdownOpen = not dropdownOpen; refreshDropdown() end))
+        U.addConn(ApplyBtn.Activated:Connect(function()
+            local chosen = Presets[selectedIdx]
+            dropdownOpen = false; refreshDropdown()
+            UIKit.applyPreset(chosen)
+            applyVer = applyVer + 1; local myVer = applyVer
+            ApplyBtn.Text, ApplyBtn.BackgroundColor3 = "✓ Aktif: " .. chosen.name, Theme.Accent
+            task.delay(1.8, function()
+                if Runtime.Alive and applyVer == myVer and ApplyBtn.Parent then
+                    ApplyBtn.Text, ApplyBtn.BackgroundColor3 = "▶ Aktifkan Preset Ini (1x Klik)", Theme.Green
+                end
+            end)
+        end))
+        refreshDropdown()
+    end
+
+    -- Director Mood Bar
+    UI.DirectorMoodLabel = mk("TextLabel", {
+        Name = "DirectorMoodMonitor", BackgroundColor3 = Theme.CardDark, BorderSizePixel = 0,
+        Size = UDim2.new(1, 0, 0, 34), Font = Enum.Font.GothamBold,
+        Text = "Boardroom: Menunggu data 3-4 Directors...", TextColor3 = Theme.SubText,
+        TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+    }, PageAuto)
+    addCorner(UI.DirectorMoodLabel, 7); addStroke(UI.DirectorMoodLabel, Theme.Border, 1)
+    mk("UIPadding", { PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12) }, UI.DirectorMoodLabel)
+
+    -- === AUTO TAB CONTROLS ===
+    UIKit.addCycle(PageAuto, "Cash Reserve (Minimum Disimpan)", {
+        { label = "0% (All-in 100%)", value = 0 }, { label = "10% (Leverage)", value = 0.10 },
+        { label = "15% (Safe)", value = 0.15 }, { label = "30% (Medium)", value = 0.30 }, { label = "50% (High)", value = 0.50 },
+    }, 1, function(v) Settings.ReservePct = v; pcall(Stock.refreshMonitorUI, Runtime.LatestState) end, "ReservePct")
+
+    UIKit.addCycle(PageAuto, "Automation Speed", {
+        { label = "1.5s (Fast)", value = 1.5 }, { label = "2.0s (Balanced)", value = 2.0 }, { label = "4.0s (Eco)", value = 4.0 },
+    }, 1, function(v) Settings.LoopDelay = v end, "LoopDelay")
+
+    UIKit.addToggle(PageAuto, "Auto Claim Daily & Goals", Settings.AutoDailyGoals, function(v) Settings.AutoDailyGoals = v end, "AutoDailyGoals")
+    UIKit.addToggle(PageAuto, "Auto Build Units (Multi-Region)", Settings.AutoBuild, function(v) Settings.AutoBuild = v end, "AutoBuild")
+    UIKit.addCycle(PageAuto, "Auto Build Strategy", {
+        { label = "Smart (Fac+Store+Media)", value = "Smart" },
+        { label = "Pair Only (Fac AS+Store)", value = "Pair" },
+        { label = "Custom (Ikut Pilihan Ops)", value = "Custom" },
+    }, 1, function(v) Settings.AutoBuildMode = v end, "AutoBuildMode")
+    UIKit.addToggle(PageAuto, "Auto Replace Low-Tier (Anti-Deadlock)", Settings.AutoReplaceOld, function(v) Settings.AutoReplaceOld = v end, "AutoReplaceOld")
+    UIKit.addToggle(PageAuto, "Auto Upgrade Units (Wave Lvl 2->5)", Settings.AutoUpgrade, function(v) Settings.AutoUpgrade = v end, "AutoUpgrade")
+    UIKit.addToggle(PageAuto, "Auto Sync Contracts (Anti-Penalty)", Settings.AutoContracts, function(v) Settings.AutoContracts = v end, "AutoContracts")
+    UIKit.addCycle(PageAuto, "Sub Contract Policy", {
+        { label = "SafeSurplus (Anti-Penalty)", value = "SafeSurplus" },
+        { label = "CancelOnly (No Sub Contract)", value = "CancelOnly" },
+        { label = "Normal (Standard Margin)", value = "Normal" },
+    }, 1, function(v) Settings.SubContractMode = v end, "SubContractMode")
+    UIKit.addToggle(PageAuto, "Auto Buy R&D Research (ROI Priority)", Settings.AutoResearch, function(v) Settings.AutoResearch = v end, "AutoResearch")
+
+    UIKit.addToggle(PageAuto, "Auto IPO (GoPublic di $1M)", Settings.AutoIPO, function(v) Settings.AutoIPO = v end, "AutoIPO")
+    UIKit.addCycle(PageAuto, "IPO Float % (GoPublic)", {
+        { label = "10% Float", value = 0.10 }, { label = "25% Float", value = 0.25 }, { label = "50% Float (Max Modal)", value = 0.50 },
+    }, 3, function(v) Settings.IPOFloatPct = v end, "IPOFloatPct")
+    UIKit.addToggle(PageAuto, "Auto Build Megaprojects ($1.2T Gate)", Settings.AutoMegaproject, function(v)
+        Settings.AutoMegaproject = v; if not v then Runtime.MainNeedsEmpireCash = false end
+    end, "AutoMegaproject")
+    UIKit.addToggle(PageAuto, "Auto Sell Empire (Legacy Prestige)", Settings.AutoSellEmpire, function(v)
+        Settings.AutoSellEmpire = v; if v and Settings.AutoSellEmpireMode ~= "Max24" then Runtime.MainNeedsEmpireCash = false end
+    end, "AutoSellEmpire")
+    UIKit.addCycle(PageAuto, "Target Auto Sell Empire", {
+        { label = "+1 Poin (Tercepat)", value = "Fast1" }, { label = "+2 Poin Legacy", value = "Fast2" },
+        { label = "+3 Poin Legacy", value = "Fast3" }, { label = "Tunggu 24/24 Megaproject", value = "Max24" },
+    }, 1, function(v)
+        Settings.AutoSellEmpireMode = v; if Settings.AutoSellEmpire and v ~= "Max24" then Runtime.MainNeedsEmpireCash = false end
+    end, "AutoSellEmpireMode")
+
+    UIKit.addToggle(PageAuto, "Auto Boardroom (CEO Inbox & Rival)", Settings.AutoBoardroom, function(v) Settings.AutoBoardroom = v end, "AutoBoardroom")
+    UIKit.addToggle(PageAuto, "Auto Keep 3-4 Director Mood (VH/MC/AO/SL)", Settings.KeepDirectorMood, function(v)
+        Settings.KeepDirectorMood = v
+        if not v then Runtime.DirectorCashFloor.main, Runtime.DirectorNoDebtHold = 0, false
+        elseif Runtime.LatestState then pcall(Auto.syncDirectorCashFloor, Runtime.LatestState) end
+        if Runtime.LatestState and UIKit.refreshDirectorMoodUI then UIKit.refreshDirectorMoodUI(Runtime.LatestState) end
+        pcall(Stock.refreshMonitorUI, Runtime.LatestState)
+    end, "KeepDirectorMood")
+    UIKit.addCycle(PageAuto, "Target Mood 3-4 Director", {
+        { label = "70+ (Perk Aktif)", value = 70 }, { label = "80+ (Ideal / Rek)", value = 80 },
+        { label = "85+ (Tinggi)", value = 85 }, { label = "90+ (Maksimal)", value = 90 },
+    }, 2, function(v)
+        Settings.DirectorMoodTarget = v
+        if Runtime.LatestState and UIKit.refreshDirectorMoodUI then UIKit.refreshDirectorMoodUI(Runtime.LatestState) end
+    end, "DirectorMoodTarget")
+
+    UIKit.addToggle(PageAuto, "Auto Repay Bank Loans (Full Repay)", Settings.AutoRepayLoan, function(v)
+        Settings.AutoRepayLoan = v
+        if v then
+            if Settings.AutoTakeLoan and UIControls.AutoTakeLoan then UIControls.AutoTakeLoan.set(false, false) end
+            if Settings.SmartGradualRepay and UIControls.SmartGradualRepay then UIControls.SmartGradualRepay.set(false, false) end
+            U.pushLog("Full Repay ON (Auto Utang & Cicil Berkala dimatikan)")
+        end
+    end, "AutoRepayLoan")
+    UIKit.addToggle(PageAuto, "Auto Take Loan (Credit Surfing +3%)", Settings.AutoTakeLoan, function(v)
+        Settings.AutoTakeLoan = v
+        if v and Settings.AutoRepayLoan and UIControls.AutoRepayLoan then
+            UIControls.AutoRepayLoan.set(false, false); U.pushLog("Auto Take Loan ON (Full Repay OFF)")
+        end
+    end, "AutoTakeLoan")
+    UIKit.addCycle(PageAuto, "Target Utang Bank", {
+        { label = "50% Credit Line", value = 0.50 }, { label = "75% Credit Line", value = 0.75 }, { label = "100% Credit Line (Max)", value = 1.00 },
+    }, 3, function(v) Settings.LoanTargetPct = v end, "LoanTargetPct")
+    UIKit.addToggle(PageAuto, "Smart Gradual Repay (Tahan s/d Maxed)", Settings.SmartGradualRepay, function(v)
+        Settings.SmartGradualRepay = v
+        if v and Settings.AutoRepayLoan and UIControls.AutoRepayLoan then
+            UIControls.AutoRepayLoan.set(false, false); U.pushLog("Cicil Berkala ON (Full Repay OFF)")
+        end
+    end, "SmartGradualRepay")
+    UIKit.addCycle(PageAuto, "Porsi Cicilan Berkala", {
+        { label = "10% Surplus", value = 0.10 }, { label = "15% Surplus", value = 0.15 },
+        { label = "20% Surplus (Rek)", value = 0.20 }, { label = "30% Surplus (Cepat)", value = 0.30 },
+    }, 3, function(v) Settings.GradualRepayPct = v end, "GradualRepayPct")
+    UIKit.addCycle(PageAuto, "Interval Cicilan Berkala", {
+        { label = "Tiap 5 Tick (2.5 mnt)", value = 5 }, { label = "Tiap 8 Tick (4 mnt)", value = 8 },
+        { label = "Tiap 12 Tick (6 mnt)", value = 12 }, { label = "Tiap 15 Tick (7.5 mnt)", value = 15 },
+    }, 2, function(v) Settings.GradualRepayEveryTicks = v end, "GradualRepayEveryTicks")
+
+    UIKit.addToggle(PageAuto, "Auto Free Rewards (Group/Fav/Club)", Settings.AutoFreeRewards, function(v) Settings.AutoFreeRewards = v end, "AutoFreeRewards")
+    UIKit.addToggle(PageAuto, "Auto Watch Ads / Board Boost", Settings.AutoAds, function(v) Settings.AutoAds = v end, "AutoAds")
+    UIKit.addToggle(PageAuto, "Auto Close Ad (Saat Waktu Habis)", Settings.AutoCloseAd, function(v) Settings.AutoCloseAd = v end, "AutoCloseAd")
+    UIKit.addToggle(PageAuto, "Auto Manage Subsidiaries (Cycle All)", Settings.AutoCycleSubs, function(v) Settings.AutoCycleSubs = v end, "AutoCycleSubs")
+    UIKit.addToggle(PageAuto, "Auto Fund Subsidiaries (2-Way Transfer)", Settings.AutoFundSubs, function(v) Settings.AutoFundSubs = v end, "AutoFundSubs")
+    UIKit.addCycle(PageAuto, "Sub Fund Strategy", {
+        { label = "SmartTier (Pair Tier Naik)", value = "SmartTier" }, { label = "Aggressive (Boost Max Tier)", value = "Aggressive" },
+        { label = "MaxedOverflow (Kickstart+Overflow)", value = "MaxedOverflow" }, { label = "KeepHealthy (Anti-Minus)", value = "KeepHealthy" },
+    }, 3, function(v) Settings.SubFundMode = v end, "SubFundMode")
+    UIKit.addCycle(PageAuto, "Sub Fund Budget (Main Cash)", {
+        { label = "15% Spendable", value = 0.15 }, { label = "25% Spendable", value = 0.25 }, { label = "35% Spendable", value = 0.35 },
+        { label = "50% Spendable", value = 0.50 }, { label = "100% Spendable (Overflow)", value = 1.00 },
+    }, 5, function(v) Settings.SubFundPct = v end, "SubFundPct")
+    UIKit.addButton(PageAuto, "Kirim & Tarik Overflow Subsidiari Sekarang", Theme.Accent, Auto.manualFundAllSubs)
+    UIKit.addToggle(PageAuto, "Auto Buy / Found Subsidiaries (Paralel)", Settings.AutoBuySubs, function(v) Settings.AutoBuySubs = v end, "AutoBuySubs")
+    UIKit.addCycle(PageAuto, "Sub Buy Mode", {
+        { label = "Found Only (ME 15% Tax)", value = "FoundOnly" },
+        { label = "Acquire + Found (ME 15%)", value = "AcquireAndFound" },
+        { label = "Acquire Best NPC", value = "Acquire" },
+    }, 2, function(v) Settings.SubBuyMode = v end, "SubBuyMode")
+    UIKit.addButton(PageAuto, "Found Subsidiary Now (HQ ME 15% Tax)", Theme.Green, function()
+        local st = Runtime.LatestState
+        if type(st) ~= "table" or st.isSub == true then U.pushLog("Switch ke Main Company dulu untuk bikin Sub!"); return end
+        local rawCash = (type(st.group) == "table" and tonumber(st.group.mainCash)) or tonumber(st.cash) or 0
+        local ok, msg = Auto.tryFoundSubsidiary(st, rawCash)
+        if not ok and msg then U.pushLog("FoundSub: " .. tostring(msg)) end
+    end)
+    UIKit.addToggle(PageAuto, "Auto Sell Subsidiaries (Jual Otomatis)", Settings.AutoSellSubs, function(v) Settings.AutoSellSubs = v end, "AutoSellSubs")
+    UIKit.addCycle(PageAuto, "Sub Sell Mode", {
+        { label = "Upgrade Slot (Tukar Besar)", value = "UpgradeSlot" },
+        { label = "Losing Only (Rugi/Tick)", value = "Losing" },
+        { label = "Both (Upgrade + Rugi)", value = "Both" },
+    }, 1, function(v) Settings.SubSellMode = v end, "SubSellMode")
+
+    -- === OPS TAB ===
+    UIKit.addToggle(PageOps, "Auto Optimal Store Pricing (P* Monopoli)", Settings.AutoPricing, function(v) Settings.AutoPricing = v end, "AutoPricing")
+    UIKit.addCycle(PageOps, "Store Pricing Mode", {
+        { label = "Auto Formula (P* Cap 2.25x)", value = "Auto" }, { label = "Fixed 1.05x", value = 1.05 },
+        { label = "Fixed 1.15x", value = 1.15 }, { label = "Fixed 1.25x", value = 1.25 }, { label = "Fixed 1.40x", value = 1.40 },
+    }, 1, function(v) Settings.PriceMode = v end, "PriceMode")
+    UIKit.addCycle(PageOps, "Unit Type", {
+        { label = "Factory (AS Best)", value = "factory" }, { label = "Store (NA/EU Best)", value = "store" },
+        { label = "Media (Boost +30%)", value = "media" }, { label = "Real Estate (Rent)", value = "property" },
+    }, 1, function(v) Settings.SelKind = v end, "SelKind")
+    UIKit.addCycle(PageOps, "Unit Tier", {
+        { label = "Tier 1", value = 1 }, { label = "Tier 2", value = 2 }, { label = "Tier 3", value = 3 },
+        { label = "Tier 4", value = 4 }, { label = "Tier 5", value = 5 }, { label = "Tier 6", value = 6 },
+    }, 1, function(v) Settings.SelTier = v end, "SelTier")
+    UIKit.addCycle(PageOps, "Region", {
+        { label = "AS (Cheap Mat 0.85x)", value = "AS" }, { label = "NA (Max Demand 1.15x)", value = "NA" },
+        { label = "EU (High Demand 1.10x)", value = "EU" }, { label = "ME (Low Tax 15%)", value = "ME" }, { label = "SA (Low Wage 0.70x)", value = "SA" },
+    }, 1, function(v) Settings.SelRegion = v end, "SelRegion")
+    UIKit.addCycle(PageOps, "Product", {
+        { label = "Packaged Food", value = "food" }, { label = "Clothing", value = "apparel" }, { label = "Electronics", value = "electronics" },
+        { label = "Furniture", value = "furniture" }, { label = "Luxury ($500K)", value = "luxury" }, { label = "Automobiles ($3M)", value = "auto" },
+        { label = "Pharma ($25M)", value = "pharma" }, { label = "Clean Energy ($250M)", value = "energy" },
+    }, 1, function(v) Settings.SelProd = v end, "SelProd")
+    UIKit.addButton(PageOps, "Build Selected Unit Now", Theme.Accent, function()
+        local ok, msg = Auto.openUnit(Settings.SelKind, Settings.SelTier, Settings.SelRegion, Settings.SelProd)
+        U.pushLog(ok and string.format("Built %s T%d (%s)", Settings.SelKind, Settings.SelTier, Settings.SelRegion) or ("Build failed: " .. tostring(msg or "Check cash/unlock")))
+    end)
+    UIKit.addButton(PageOps, "Build Optimal Pair: Factory(AS) + Store(Best Region)", Theme.Green, function()
+        local st = Runtime.LatestState
+        local storeReg = (type(st) == "table") and LogicHelper.pickBestStoreRegion(LogicHelper.buildCompanySnapshot(st), Settings.SelProd) or "NA"
+        local ok1, m1 = Auto.openUnit("factory", Settings.SelTier, "AS", Settings.SelProd)
+        task.wait(0.25)
+        local ok2, m2 = Auto.openUnit("store", Settings.SelTier, storeReg, Settings.SelProd)
+        U.pushLog(string.format("Pair -> Fac(AS):%s | Store(%s):%s", tostring(ok1), storeReg, tostring(ok2)))
+        if not ok1 and m1 then U.pushLog("Fac err: " .. tostring(m1)) end
+        if not ok2 and m2 then U.pushLog("Store err: " .. tostring(m2)) end
+    end)
+    UIKit.addButton(PageOps, "Force Upgrade All Units Now", Theme.Header, function()
+        U.pushLog(U.safeInvoke("UpgradeAll") == true and "UpgradeAll executed!" or "UpgradeAll: tidak cukup cash / max")
+    end)
+
+    -- === MARKET TAB ===
+    do
+        local MarketCard = mk("Frame", { Name = "MarketMonitorCard", BackgroundColor3 = Theme.Header, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 56) }, PageMarket)
+        addCorner(MarketCard, 8); addStroke(MarketCard, Theme.Accent, 1.2)
+        UI.MarketInfoLabel = mk("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(12, 7), Size = UDim2.new(1, -24, 0, 20), Font = Enum.Font.GothamBold, Text = "NPC High-Vol Swing ready (Zero DCA)...", TextColor3 = Theme.Gold, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, MarketCard)
+        UI.MarketSubLabel = mk("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(12, 29), Size = UDim2.new(1, -24, 0, 18), Font = Enum.Font.GothamMedium, Text = "Alokasi: -- · Main + Subsidiari Siap", TextColor3 = Theme.SubText, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, MarketCard)
+
+        UIKit.addToggle(PageMarket, "Auto NPC Stock Bot (High-Vol Swing)", Settings.AutoStocks, function(v)
+            Settings.AutoStocks = v
+            U.pushLog(v and "NPC High-Vol Swing AKTIF (Zero DCA)" or "NPC High-Vol Swing NONAKTIF")
+            pcall(Stock.refreshMonitorUI, Runtime.LatestState)
+            if Runtime.VisualizerOpen and type(Vis.syncButtons) == "function" then pcall(Vis.syncButtons) end
+        end, "AutoStocks")
+        UIKit.addToggle(PageMarket, "Subsidiaries Auto Trade NPC Stocks (Main+Subs)", Settings.SubAutoStocks, function(v)
+            Settings.SubAutoStocks = v
+            U.pushLog(v and "Saham NPC Subsidiari AKTIF (ikut cycle)" or "Saham NPC hanya di Main Company")
+            pcall(Stock.refreshMonitorUI, Runtime.LatestState)
+        end, "SubAutoStocks")
+        UIKit.addSlider(PageMarket, "Alokasi Kas Saham NPC (5% - 100%)", 0.05, 1.00, 0.05, Settings.StockAllocPct,
+            function(v) local p = math.floor(v * 100 + 0.5); return p >= 100 and "100% (All-in)" or string.format("%d%%", p) end,
+            Theme.Accent, function(v) Settings.StockAllocPct = v; pcall(Stock.refreshMonitorUI, Runtime.LatestState) end, "StockAllocPct")
+        UIKit.addSlider(PageMarket, "Beli 1x Saat Diskon <= (75% - 96% Base)", 0.75, 0.96, 0.01, Settings.StockBuyDipPct,
+            function(v) return string.format("%d%% Base", math.floor(v * 100 + 0.5)) end,
+            Theme.Accent, function(v) Settings.StockBuyDipPct = v; pcall(Stock.refreshMonitorUI, Runtime.LatestState) end, "StockBuyDipPct")
+        UIKit.addSlider(PageMarket, "Target Jual All Untung Bersih (+5% - +30%)", 0.05, 0.30, 0.05, Settings.StockSellMinProfitPct,
+            function(v) return string.format("+%d%% All", math.floor(v * 100 + 0.5)) end,
+            Theme.Green, function(v) Settings.StockSellMinProfitPct = v; pcall(Stock.refreshMonitorUI, Runtime.LatestState) end, "StockSellMinProfitPct")
+
+        local ProxyHeader = mk("Frame", { Name = "ProxyBuyerHeader", BackgroundColor3 = Theme.Header, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 52) }, PageMarket)
+        addCorner(ProxyHeader, 8); addStroke(ProxyHeader, Theme.Gold, 1.1)
+        mk("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(12, 6), Size = UDim2.new(1, -24, 0, 18), Font = Enum.Font.GothamBold, Text = "PROXY IPO AUTO-BUYER (1.5s SNIPE) • HOLD PERMANEN", TextColor3 = Theme.Gold, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, ProxyHeader)
+        UI.ProxyStatusLabel = mk("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(12, 26), Size = UDim2.new(1, -24, 0, 18), Font = Enum.Font.GothamMedium, Text = "Proxy Hold [OFF]: 0 target · Never Auto-Sell", TextColor3 = Theme.SubText, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, ProxyHeader)
+
+        UIKit.addToggle(PageMarket, "Auto Borong Saham Proxy (Whitelist 1.5s)", Settings.AutoBuyProxy, function(v)
+            Settings.AutoBuyProxy = v
+            if v then Stock.resetProxyRetryCooldowns() end
+            U.pushLog(v and "Proxy Snipe 1.5s AKTIF (Hold Permanen)" or "Proxy Auto-Buyer NONAKTIF")
+            pcall(Stock.refreshMonitorUI, Runtime.LatestState)
+            if Runtime.VisualizerOpen and type(Vis.syncButtons) == "function" then pcall(Vis.syncButtons) end
+        end, "AutoBuyProxy")
+
+        -- Fix Audit: Otomatis reset cooldown ProxyBuyRetry_* saat whitelist diubah!
+        UIKit.addTextInput(PageMarket, "Whitelist 4 Akun Proxy (Pisah koma: Nama / Ticker / User / ID)", "cth: ProxyA, ProxyB, ProxyC, ProxyD", Settings.ProxyWhitelist,
+            function(val)
+                Settings.ProxyWhitelist = val
+                Stock.resetProxyRetryCooldowns()
+                pcall(Stock.refreshMonitorUI, Runtime.LatestState)
+            end,
+            function(val)
+                Stock.resetProxyRetryCooldowns()
+                local _, cnt = Stock.parseProxyWhitelist(val)
+                U.pushLog("Proxy Whitelist tersimpan (" .. tostring(cnt) .. " target · cooldown reset)")
+            end, "ProxyWhitelist")
+
+        UIKit.addSlider(PageMarket, "Alokasi Kas Main Borong Proxy (10% - 100%)", 0.10, 1.00, 0.05, Settings.ProxyAllocPct,
+            function(v) local p = math.floor(v * 100 + 0.5); return p >= 100 and "100% (Max)" or string.format("%d%% Kas", p) end,
+            Theme.Gold, function(v) Settings.ProxyAllocPct = v end, "ProxyAllocPct")
+    end
+
+    -- === PROYEKSI TAB (LIVE ACTIVITY CARD + MONITOR PROYEKSI ASLI) ===
+    do
+        local ActCard = mk("Frame", { Name = "000_LiveActivityCard", BackgroundColor3 = Theme.Header, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y }, PageProyeksi)
+        addCorner(ActCard, 8); addStroke(ActCard, Theme.Green, 1.2)
+        mk("UIPadding", { PaddingTop = UDim.new(0, 8), PaddingBottom = UDim.new(0, 8), PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12) }, ActCard)
+        mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 3) }, ActCard)
+        UI.Proj.ActivityPhase = mk("TextLabel", { LayoutOrder = 1, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 17), Font = Enum.Font.GothamBold, Text = Runtime.BotActivity.phaseText, TextColor3 = Runtime.BotActivity.phaseColor, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, ActCard)
+        UI.Proj.ActivityAction = mk("TextLabel", { LayoutOrder = 2, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, Font = Enum.Font.GothamMedium, Text = Runtime.BotActivity.actionText, TextColor3 = Theme.Text, TextSize = 12, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left }, ActCard)
+        UI.Proj.ActivityProgress = mk("TextLabel", { LayoutOrder = 3, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 15), Font = Enum.Font.GothamMedium, Text = Runtime.BotActivity.progressText, TextColor3 = Theme.Muted, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, ActCard)
+
+        local ProjectionHorizons = {
+            { ticks = 5, title = "+5 Tick", sub = "2.5 mnt" }, { ticks = 10, title = "+10 Tick", sub = "5 mnt" },
+            { ticks = 30, title = "+30 Tick", sub = "15 mnt · 1 Bln" }, { ticks = 60, title = "+60 Tick", sub = "30 mnt" },
+            { ticks = 120, title = "+120 Tick", sub = "1 Jam" }, { ticks = 240, title = "+240 Tick", sub = "2 Jam" },
+        }
+
+        local SummaryCard = mk("Frame", { Name = "ProjSummary", BackgroundColor3 = Theme.Header, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y }, PageProyeksi)
+        addCorner(SummaryCard, 8); addStroke(SummaryCard, Theme.Accent, 1.2)
+        mk("UIPadding", { PaddingTop = UDim.new(0, 10), PaddingBottom = UDim.new(0, 10), PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12) }, SummaryCard)
+        mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 5) }, SummaryCard)
+        mk("TextLabel", { LayoutOrder = 1, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 16), Font = Enum.Font.GothamBold, Text = "MONITOR PROYEKSI NET WORTH  •  1 TICK = 30 DETIK", TextColor3 = Theme.Gold, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, SummaryCard)
+
+        local TopMetrics = mk("Frame", { LayoutOrder = 2, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 44) }, SummaryCard)
+        local LeftBox = mk("Frame", { BackgroundColor3 = Theme.CardDark, BorderSizePixel = 0, Size = UDim2.new(0.5, -4, 1, 0) }, TopMetrics)
+        addCorner(LeftBox, 6)
+        mk("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(8, 4), Size = UDim2.new(1, -16, 0, 14), Font = Enum.Font.GothamBold, Text = "NET WORTH SAAT INI", TextColor3 = Theme.Muted, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left }, LeftBox)
+        UI.Proj.CurrentWorth = mk("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(8, 19), Size = UDim2.new(1, -16, 0, 22), Font = Enum.Font.GothamBold, Text = "--", TextColor3 = Theme.Text, TextSize = 15, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, LeftBox)
+
+        local RightBox = mk("Frame", { BackgroundColor3 = Theme.CardDark, BorderSizePixel = 0, Position = UDim2.new(0.5, 4, 0, 0), Size = UDim2.new(0.5, -4, 1, 0) }, TopMetrics)
+        addCorner(RightBox, 6)
+        mk("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(8, 4), Size = UDim2.new(1, -16, 0, 14), Font = Enum.Font.GothamBold, Text = "LAJU PERTUMBUHAN / TICK", TextColor3 = Theme.Muted, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left }, RightBox)
+        UI.Proj.RatePerTick = mk("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(8, 19), Size = UDim2.new(1, -16, 0, 22), Font = Enum.Font.GothamBold, Text = "--", TextColor3 = Theme.Green, TextSize = 15, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, RightBox)
+
+        UI.Proj.RateSource = mk("TextLabel", { LayoutOrder = 3, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, Font = Enum.Font.GothamMedium, Text = "Menghubungkan data perusahaan...", TextColor3 = Theme.SubText, TextSize = 12, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left }, SummaryCard)
+
+        UIKit.addCycle(PageProyeksi, "Mode Proyeksi", {
+            { label = "Profit Grup (Pasti)", value = "Linear" }, { label = "Tren Aktual (Live)", value = "Trend" },
+        }, 1, function(v)
+            Settings.ProjMode = v
+            if Runtime.LatestState and UIKit.refreshProjectionUI then UIKit.refreshProjectionUI(Runtime.LatestState) end
+            if Runtime.VisualizerOpen and type(Vis.refreshAll) == "function" then pcall(Vis.refreshAll, Runtime.LatestState) end
+        end, "ProjMode")
+
+        local RankCard = mk("Frame", { Name = "RankCard", BackgroundColor3 = Theme.Card, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y }, PageProyeksi)
+        addCorner(RankCard, 8); addStroke(RankCard, Theme.Border, 1)
+        mk("UIPadding", { PaddingTop = UDim.new(0, 9), PaddingBottom = UDim.new(0, 9), PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12) }, RankCard)
+        mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 6) }, RankCard)
+        UI.Proj.RankHeader = mk("TextLabel", { LayoutOrder = 1, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 18), Font = Enum.Font.GothamBold, Text = "TARGET PANGKAT BERIKUTNYA", TextColor3 = Theme.Text, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, RankCard)
+        local BarTrack = mk("Frame", { LayoutOrder = 2, BackgroundColor3 = Theme.Bg, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 10), ClipsDescendants = true }, RankCard)
+        addCorner(BarTrack, 5)
+        UI.Proj.RankBarFill = mk("Frame", { BackgroundColor3 = Theme.Green, BorderSizePixel = 0, Size = UDim2.fromScale(0, 1) }, BarTrack)
+        addCorner(UI.Proj.RankBarFill, 5)
+        UI.Proj.RankMeta = mk("TextLabel", { LayoutOrder = 3, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, Font = Enum.Font.GothamMedium, Text = "Menghitung estimasi...", TextColor3 = Theme.SubText, TextSize = 12, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left }, RankCard)
+
+        local TableCard = mk("Frame", { Name = "ForecastTable", BackgroundColor3 = Theme.Card, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y }, PageProyeksi)
+        addCorner(TableCard, 8); addStroke(TableCard, Theme.Border, 1)
+        mk("UIPadding", { PaddingTop = UDim.new(0, 9), PaddingBottom = UDim.new(0, 9), PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10) }, TableCard)
+        mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 6) }, TableCard)
+        mk("TextLabel", { LayoutOrder = 0, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 16), Font = Enum.Font.GothamBold, Text = "ESTIMASI NET WORTH BEBERAPA TICK KE DEPAN", TextColor3 = Theme.Gold, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left }, TableCard)
+
+        for idx, h in ipairs(ProjectionHorizons) do
+            local row = mk("Frame", { LayoutOrder = idx, BackgroundColor3 = Theme.CardDark, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 44) }, TableCard)
+            addCorner(row, 6); addStroke(row, Theme.Border, 1)
+            mk("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(10, 4), Size = UDim2.new(0.36, -10, 0, 18), Font = Enum.Font.GothamBold, Text = h.title, TextColor3 = Theme.Text, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left }, row)
+            mk("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(10, 22), Size = UDim2.new(0.36, -10, 0, 14), Font = Enum.Font.GothamMedium, Text = h.sub, TextColor3 = Theme.Muted, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, row)
+            local wLbl = mk("TextLabel", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -10, 0, 4), Size = UDim2.new(0.64, -14, 0, 18), Font = Enum.Font.GothamBold, Text = "--", TextColor3 = Theme.Green, TextSize = 14, TextXAlignment = Enum.TextXAlignment.Right, TextTruncate = Enum.TextTruncate.AtEnd }, row)
+            local dLbl = mk("TextLabel", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -10, 0, 22), Size = UDim2.new(0.64, -14, 0, 14), Font = Enum.Font.GothamMedium, Text = "--", TextColor3 = Theme.SubText, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Right, TextTruncate = Enum.TextTruncate.AtEnd }, row)
+            local mTrack = mk("Frame", { BackgroundColor3 = Theme.Bg, BorderSizePixel = 0, AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 8, 1, -3), Size = UDim2.new(1, -16, 0, 3), ClipsDescendants = true }, row)
+            addCorner(mTrack, 2)
+            local mBar = mk("Frame", { BackgroundColor3 = Theme.Accent, BorderSizePixel = 0, Size = UDim2.fromScale(0, 1) }, mTrack)
+            UI.Proj.Rows[idx] = { ticks = h.ticks, worthLbl = wLbl, deltaLbl = dLbl, bar = mBar }
+        end
+
+        UIKit.addCycle(PageProyeksi, "Cek Proyeksi Custom", {
+            { label = "+15 Tick (7.5 mnt)", value = 15 }, { label = "+50 Tick (25 mnt)", value = 50 },
+            { label = "+100 Tick (50 mnt)", value = 100 }, { label = "+360 Tick (3 Jam)", value = 360 },
+            { label = "+720 Tick (6 Jam)", value = 720 }, { label = "+1440 Tick (12 Jam)", value = 1440 },
+        }, 3, function(v)
+            Settings.ProjCustomTicks = v
+            if Runtime.LatestState and UIKit.refreshProjectionUI then UIKit.refreshProjectionUI(Runtime.LatestState) end
+        end, "ProjCustomTicks")
+
+        local CustomCard = mk("Frame", { Name = "CustomProjCard", BackgroundColor3 = Theme.Header, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y }, PageProyeksi)
+        addCorner(CustomCard, 8); addStroke(CustomCard, Theme.Gold, 1)
+        mk("UIPadding", { PaddingTop = UDim.new(0, 9), PaddingBottom = UDim.new(0, 9), PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12) }, CustomCard)
+        mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 4) }, CustomCard)
+        UI.Proj.CustomTitle = mk("TextLabel", { LayoutOrder = 1, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 16), Font = Enum.Font.GothamBold, Text = "SIMULASI +100 TICK (50 MNT)", TextColor3 = Theme.Gold, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left }, CustomCard)
+        UI.Proj.CustomWorth = mk("TextLabel", { LayoutOrder = 2, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 22), Font = Enum.Font.GothamBold, Text = "--", TextColor3 = Theme.Green, TextSize = 17, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, CustomCard)
+        UI.Proj.CustomDetail = mk("TextLabel", { LayoutOrder = 3, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, Font = Enum.Font.GothamMedium, Text = "Menunggu data state...", TextColor3 = Theme.SubText, TextSize = 12, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left }, CustomCard)
+    end
+
+    -- === MISC TAB ===
+    do
+        local ChecklistCard = mk("Frame", { Name = "MiscChecklistCard", BackgroundColor3 = Theme.Header, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y }, PageMisc)
+        addCorner(ChecklistCard, 8); addStroke(ChecklistCard, Theme.Accent, 1.2)
+        mk("UIPadding", { PaddingTop = UDim.new(0, 10), PaddingBottom = UDim.new(0, 10), PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10) }, ChecklistCard)
+        mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 6) }, ChecklistCard)
+        mk("TextLabel", { LayoutOrder = 1, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 16), Font = Enum.Font.GothamBold, Text = "CHECKLIST UTAMA  •  AFK, CONFIG PER-AKUN & AUTO EXEC", TextColor3 = Theme.Gold, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, ChecklistCard)
+
+        local r1 = UIKit.addChecklist(ChecklistCard, "Anti-AFK (Anti Kick 20 Menit)", "Otomatis cegah idle kick & jaga listing IPO tetap aktif", Settings.AntiAFK, function(v) Settings.AntiAFK = v; U.pushLog(v and "Checklist: Anti-AFK AKTIF" or "Checklist: Anti-AFK NONAKTIF") end, "AntiAFK")
+        r1.LayoutOrder = 2
+        local r2 = UIKit.addChecklist(ChecklistCard, "Save Config Per-Akun (Anti Bentrok)", "Isolasi per UserId: " .. CONFIG_FILE, Settings.SaveConfig, function(v) Settings.SaveConfig = v; if v then ConfigMgr.save(UIKit.Main, false) else U.pushLog("Auto Save Config dimatikan") end end, "SaveConfig")
+        r2.LayoutOrder = 3
+        local r3 = UIKit.addChecklist(ChecklistCard, "Auto Execute (Auto-Load & Rejoin)", "Otomatis muat config akun ini saat masuk & rejoin", Settings.AutoExecute, function(v) Settings.AutoExecute = v; if v then ConfigMgr.setupAutoExecute(false) else Runtime.AutoExecQueued = false; U.pushLog("Auto Execute dimatikan") end; if Settings.SaveConfig then ConfigMgr.save(UIKit.Main, true) end end, "AutoExecute")
+        r3.LayoutOrder = 4
+
+        UI.ConfigStatusLabel = mk("TextLabel", { LayoutOrder = 5, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, Font = Enum.Font.GothamMedium, Text = "Status: Memeriksa config akun " .. USER_ID_TAG .. "...", TextColor3 = Theme.SubText, TextSize = 11, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left }, ChecklistCard)
+
+        local ActionRow = mk("Frame", { LayoutOrder = 6, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 34) }, ChecklistCard)
+        local SaveNowBtn = mk("TextButton", { AutoButtonColor = true, BackgroundColor3 = Theme.Green, BorderSizePixel = 0, Size = UDim2.new(0.5, -4, 1, 0), Font = Enum.Font.GothamBold, Text = "Simpan Config", TextColor3 = Theme.Text, TextSize = 13 }, ActionRow)
+        addCorner(SaveNowBtn, 6); U.addConn(SaveNowBtn.Activated:Connect(function() ConfigMgr.save(UIKit.Main, false) end))
+        local LoadNowBtn = mk("TextButton", { AutoButtonColor = true, BackgroundColor3 = Theme.Accent, BorderSizePixel = 0, Position = UDim2.new(0.5, 4, 0, 0), Size = UDim2.new(0.5, -4, 1, 0), Font = Enum.Font.GothamBold, Text = "Muat Config", TextColor3 = Theme.Text, TextSize = 13 }, ActionRow)
+        addCorner(LoadNowBtn, 6); U.addConn(LoadNowBtn.Activated:Connect(function() if ConfigMgr.load(UIControls, UIKit.Main, UIKit.updateResponsiveScale, true) then UIKit.syncPostSettingChange() end end))
+
+        UIKit.addButton(PageMisc, "⬛ Buka Black-Screen Interactive Visualizer", Theme.Accent, function() if type(Vis.toggle) == "function" then Vis.toggle() end end)
+        UIKit.addToggle(PageMisc, "Ultra FPS Mode (Disable 3D Render)", Settings.UltraFPS, function(v) U.applyUltraFPS(v, false) end, "UltraFPS")
+        UIKit.addToggle(PageMisc, "Game Low-Motion & Hide Ticker", Settings.LowMotion, function(v) U.applyLowMotion(v, false) end, "LowMotion")
+        UIKit.addButton(PageMisc, "Reset Ukuran Panel (Default)", Theme.Card, function()
+            UIKit.Main.Size, UIKit.Main.Position = UDim2.fromOffset(UIKit.DEFAULT_W, UIKit.DEFAULT_H), UDim2.fromScale(0.5, 0.5)
+            UIKit.updateResponsiveScale(); scheduleConfigSave(); U.pushLog("Ukuran panel di-reset ke default")
+        end)
+        UIKit.addButton(PageMisc, "Dump State, IPO, Proxy, Empire, Legacy & Board (F9)", Theme.Header, runFullDumpF9)
+
+        local LogBox = mk("Frame", { BackgroundColor3 = Theme.CardDark, BorderSizePixel = 0, ClipsDescendants = true, Size = UDim2.new(1, 0, 0, 155) }, PageMisc)
+        addCorner(LogBox, 7); addStroke(LogBox, Theme.Border, 1)
+        UI.LogLabel = mk("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(10, 8), Size = UDim2.new(1, -20, 1, -16), Font = Enum.Font.Code, Text = "[Ready] Corporate Hub initialized (" .. USER_ID_TAG .. ").", TextColor3 = Theme.SubText, TextSize = 12, LineHeight = 1.15, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, TextWrapped = true }, LogBox)
+    end
+
+    UIKit.selectTab("Auto")
+end
 
 -- ==========================================
--- LIVE 3-4 DIRECTOR MOOD, CASH-FLOOR, NO-DEBT & RIVAL UI REFRESHER (ANTI-FLICKER)
+-- BLACK-SCREEN INTERACTIVE VISUALIZER (FULLSCREEN, HIGH-CONTRAST, 0 FPS DROP)
 -- ==========================================
-refreshDirectorMoodUI = function(state)
-    if Runtime.IsCyclingSubs then return end
-    if type(state) ~= "table" or not UI.DirectorMoodLabel or not UI.DirectorMoodLabel.Parent then return end
+do
+    local mk, addCorner, addStroke = UIKit.mk, UIKit.addCorner, UIKit.addStroke
+    local VC = {
+        Black   = Color3.fromRGB(4, 6, 10),
+        Bar     = Color3.fromRGB(12, 16, 26),
+        Card    = Color3.fromRGB(15, 20, 32),
+        SubCard = Color3.fromRGB(20, 27, 42),
+        Stroke  = Color3.fromRGB(44, 58, 84),
+        Blue    = Color3.fromRGB(56, 130, 255),
+        Green   = Color3.fromRGB(24, 195, 130),
+        Red     = Color3.fromRGB(239, 72, 78),
+        Gold    = Color3.fromRGB(251, 191, 36),
+        Purple  = Color3.fromRGB(180, 120, 255),
+        Text    = Color3.fromRGB(248, 250, 252),
+        SubText = Color3.fromRGB(190, 204, 224),
+        Muted   = Color3.fromRGB(140, 158, 184),
+    }
+
+    -- DisplayOrder 110 (< Hub 120) agar tombol "Buka Hub" memunculkan UI lawas tepat di atas layar hitam!
+    local VisGui = mk("ScreenGui", {
+        Name = "CorporateHub_Vis", ResetOnSpawn = false, DisplayOrder = 110,
+        IgnoreGuiInset = true, Enabled = false, ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+    }, UIKit.getGuiParent())
+    Vis.ScreenGui = VisGui
+
+    local BlackBg = mk("Frame", { Name = "BlackBg", BackgroundColor3 = VC.Black, BorderSizePixel = 0, Size = UDim2.fromScale(1, 1), Active = true }, VisGui)
+    local Root = mk("Frame", { Name = "VisRoot", BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromScale(1, 1) }, BlackBg)
+    local VisScale = mk("UIScale", { Scale = 1 }, Root)
+
+    local function updateVisScale()
+        local cam = workspace.CurrentCamera
+        if not cam then return end
+        local vp = cam.ViewportSize
+        if vp.X < 2 or vp.Y < 2 then return end
+        local sc = math.clamp(vp.X / 880, 0.52, 1.05)
+        VisScale.Scale = sc
+        Root.Size = UDim2.fromOffset(math.floor(vp.X / sc), math.floor(vp.Y / sc))
+    end
+    updateVisScale()
+    U.addConn(workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
+        local c = workspace.CurrentCamera
+        if c then U.addConn(c:GetPropertyChangedSignal("ViewportSize"):Connect(updateVisScale)) end
+        updateVisScale()
+    end))
+    if workspace.CurrentCamera then
+        U.addConn(workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(updateVisScale))
+    end
+
+    local visHorizonTicks = 60
+    local V = {}
+
+    local function mkBtn(parent, txt, col, w, h, cb)
+        local b = mk("TextButton", { AutoButtonColor = true, BackgroundColor3 = col or VC.Blue, BorderSizePixel = 0, Size = UDim2.fromOffset(w, h or 28), Font = Enum.Font.GothamBold, Text = txt, TextColor3 = VC.Text, TextSize = 11, TextTruncate = Enum.TextTruncate.AtEnd }, parent)
+        addCorner(b, 6)
+        U.addConn(b.Activated:Connect(function() if cb then task.spawn(cb) end end))
+        return b
+    end
+
+    local function mkCard(parent, title, strokeCol, order)
+        local c = mk("Frame", { LayoutOrder = order or 1, BackgroundColor3 = VC.Card, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y }, parent)
+        addCorner(c, 8); addStroke(c, strokeCol or VC.Stroke, 1.1)
+        mk("UIPadding", { PaddingTop = UDim.new(0, 10), PaddingBottom = UDim.new(0, 10), PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12) }, c)
+        mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 6) }, c)
+        if title then
+            mk("TextLabel", { LayoutOrder = 0, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 16), Font = Enum.Font.GothamBold, Text = title, TextColor3 = VC.Gold, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, c)
+        end
+        return c
+    end
+
+    local function mkBar(parent, order, fillCol, h)
+        local tr = mk("Frame", { LayoutOrder = order, BackgroundColor3 = VC.Black, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, h or 8), ClipsDescendants = true }, parent)
+        addCorner(tr, 4); addStroke(tr, VC.Stroke, 1)
+        local fl = mk("Frame", { BackgroundColor3 = fillCol or VC.Green, BorderSizePixel = 0, Size = UDim2.fromScale(0, 1) }, tr)
+        addCorner(fl, 4)
+        return tr, fl
+    end
+
+    -- Top Header Bar
+    local TopBar = mk("Frame", { BackgroundColor3 = VC.Bar, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 48) }, Root)
+    addStroke(TopBar, VC.Stroke, 1)
+    V.HeaderTitle = mk("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(16, 4), Size = UDim2.new(1, -395, 0, 22), Font = Enum.Font.GothamBold, Text = "CORPORATE VISUALIZER · Menunggu State...", TextColor3 = VC.Text, TextSize = 15, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, TopBar)
+    V.HeaderSub = mk("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(16, 26), Size = UDim2.new(1, -395, 0, 16), Font = Enum.Font.GothamMedium, Text = "UserId: " .. USER_ID_TAG .. " · 0 FPS Drop Mode", TextColor3 = VC.Muted, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, TopBar)
+
+    local TopBtns = mk("Frame", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -14, 0.5, 0), Size = UDim2.fromOffset(374, 30) }, TopBar)
+    mk("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, HorizontalAlignment = Enum.HorizontalAlignment.Right, VerticalAlignment = Enum.VerticalAlignment.Center, Padding = UDim.new(0, 6) }, TopBtns)
+
+    V.BtnPause = mkBtn(TopBtns, "⏸ PAUSE", VC.Gold, 84, 28, function()
+        Runtime.BotPaused = not Runtime.BotPaused
+        U.refreshBotActivity()
+        Vis.syncButtons()
+        U.pushLog(Runtime.BotPaused and "Bot DIJEDA dari Visualizer" or "Bot DILANJUTKAN dari Visualizer")
+    end)
+    V.Btn3D = mkBtn(TopBtns, "3D: ON", VC.SubCard, 82, 28, function()
+        local nxt = not Settings.UltraFPS
+        if UIControls.UltraFPS then UIControls.UltraFPS.set(nxt, true) else U.applyUltraFPS(nxt, false) end
+        Vis.syncButtons()
+    end)
+    V.BtnHub = mkBtn(TopBtns, "BUKA HUB", VC.Blue, 90, 28, function()
+        local show = not UIKit.Main.Visible
+        UIKit.Main.Visible = show
+        UIKit.FloatBtn.Visible = false
+        Vis.syncButtons()
+    end)
+    V.BtnExit = mkBtn(TopBtns, "✕ EXIT", VC.Red, 76, 28, function() Vis.setOpen(false) end)
+
+    -- Scrollable Content Body
+    local Body = mk("ScrollingFrame", {
+        BackgroundTransparency = 1, BorderSizePixel = 0,
+        Position = UDim2.fromOffset(14, 56), Size = UDim2.new(1, -28, 1, -64),
+        CanvasSize = UDim2.new(0, 0, 0, 0), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+        ScrollBarThickness = 5, ScrollBarImageColor3 = VC.Stroke,
+    }, Root)
+    mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 10) }, Body)
+    mk("UIPadding", { PaddingRight = UDim.new(0, 6), PaddingBottom = UDim.new(0, 14) }, Body)
+
+    -- ROW 1: 4 Hero Metrics + Tick Progress Bar
+    local HeroRow = mk("Frame", { LayoutOrder = 1, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 64) }, Body)
+    mk("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 8) }, HeroRow)
+    local function mkHero(title, accent)
+        local f = mk("Frame", { BackgroundColor3 = VC.Card, BorderSizePixel = 0, Size = UDim2.new(0.25, -6, 1, 0) }, HeroRow)
+        addCorner(f, 8); addStroke(f, accent or VC.Stroke, 1.1)
+        mk("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(10, 6), Size = UDim2.new(1, -20, 0, 14), Font = Enum.Font.GothamBold, Text = title, TextColor3 = VC.Muted, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left }, f)
+        local val = mk("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(10, 22), Size = UDim2.new(1, -20, 0, 24), Font = Enum.Font.GothamBold, Text = "--", TextColor3 = VC.Text, TextSize = 18, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, f)
+        local sub = mk("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(10, 46), Size = UDim2.new(1, -20, 0, 14), Font = Enum.Font.GothamMedium, Text = "", TextColor3 = VC.SubText, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, f)
+        return f, val, sub
+    end
+    _, V.CashVal, V.CashSub     = mkHero("CASH AKTIF", VC.Green)
+    _, V.WorthVal, V.WorthSub   = mkHero("GROUP NET WORTH", VC.Blue)
+    _, V.ProfitVal, V.ProfitSub = mkHero("PROFIT / TICK (GRUP)", VC.Gold)
+    local tickCard, tickV, tickS = mkHero("NEXT TICK (30s SYNC)", VC.Purple)
+    V.TickVal, V.TickSub = tickV, tickS
+    local tTrack = mk("Frame", { BackgroundColor3 = VC.Black, BorderSizePixel = 0, AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 10, 1, -5), Size = UDim2.new(1, -20, 0, 4), ClipsDescendants = true }, tickCard)
+    addCorner(tTrack, 2)
+    V.TickBar = mk("Frame", { BackgroundColor3 = VC.Green, BorderSizePixel = 0, Size = UDim2.fromScale(0, 1) }, tTrack)
+
+    -- ROW 2: Live Bot Activity Banner
+    local ActCard = mkCard(Body, nil, VC.Blue, 2)
+    V.ActPhase = mk("TextLabel", { LayoutOrder = 1, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 18), Font = Enum.Font.GothamBold, Text = Runtime.BotActivity.phaseText, TextColor3 = Runtime.BotActivity.phaseColor, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, ActCard)
+    V.ActAction = mk("TextLabel", { LayoutOrder = 2, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 18), Font = Enum.Font.GothamSemibold, Text = Runtime.BotActivity.actionText, TextColor3 = VC.Text, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, ActCard)
+    V.ActProgress = mk("TextLabel", { LayoutOrder = 3, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 15), Font = Enum.Font.GothamMedium, Text = Runtime.BotActivity.progressText, TextColor3 = VC.Muted, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, ActCard)
+
+    -- ROW 3: Two-Column Interactive Workspace
+    local Grid = mk("Frame", { LayoutOrder = 3, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y }, Body)
+    local LeftCol = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(0.5, -5, 0, 0), AutomaticSize = Enum.AutomaticSize.Y }, Grid)
+    mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 10) }, LeftCol)
+    local RightCol = mk("Frame", { BackgroundTransparency = 1, Position = UDim2.new(0.5, 5, 0, 0), Size = UDim2.new(0.5, -5, 0, 0), AutomaticSize = Enum.AutomaticSize.Y }, Grid)
+    mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 10) }, RightCol)
+
+    -- LEFT 1: Group & Subsidiaries (Interactive Switch + Fund/Found)
+    local SubCard = mkCard(LeftCol, "GRUP & SUBSIDIARI (KLIK BARIS UNTUK SWITCH)", VC.Stroke, 1)
+    V.SubRows = {}
+    for i = 1, 7 do
+        local rowBtn = mk("TextButton", { LayoutOrder = i, Visible = false, AutoButtonColor = true, BackgroundColor3 = VC.SubCard, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 32), Text = "" }, SubCard)
+        addCorner(rowBtn, 6); local st = addStroke(rowBtn, VC.Stroke, 1)
+        local lName = mk("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(8, 0), Size = UDim2.new(0.46, -8, 1, 0), Font = Enum.Font.GothamBold, Text = "", TextColor3 = VC.Text, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, rowBtn)
+        local lMeta = mk("TextLabel", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -8, 0, 0), Size = UDim2.new(0.54, -8, 1, 0), Font = Enum.Font.GothamMedium, Text = "", TextColor3 = VC.SubText, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Right, TextTruncate = Enum.TextTruncate.AtEnd }, rowBtn)
+        local entry = { btn = rowBtn, stroke = st, nameLbl = lName, metaLbl = lMeta, targetId = nil }
+        V.SubRows[i] = entry
+        U.addConn(rowBtn.Activated:Connect(function()
+            if entry.targetId and not Runtime.IsCyclingSubs then
+                U.setBotActivity("Switch manual ke " .. tostring(lName.Text) .. "...")
+                if U.safeInvoke("SwitchCompany", entry.targetId) == true then
+                    task.delay(0.25, function()
+                        local stNew = U.safeInvoke("GetState")
+                        if type(stNew) == "table" and type(Runtime.OnStateRefreshed) == "function" then Runtime.OnStateRefreshed(stNew) end
+                    end)
+                end
+            end
+        end))
+    end
+    local SubActRow = mk("Frame", { LayoutOrder = 10, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 28) }, SubCard)
+    mk("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6) }, SubActRow)
+    mkBtn(SubActRow, "💸 Fund / Sweep Subs", VC.Blue, 185, 28, Auto.manualFundAllSubs)
+    mkBtn(SubActRow, "🏗️ Found Sub (ME 15%)", VC.Green, 185, 28, function()
+        local st = Runtime.LatestState
+        if type(st) ~= "table" or st.isSub == true then U.pushLog("Switch ke Main dulu untuk Found Sub!"); return end
+        local ok, msg = Auto.tryFoundSubsidiary(st, (type(st.group) == "table" and tonumber(st.group.mainCash)) or tonumber(st.cash) or 0)
+        if not ok and msg then U.pushLog("FoundSub: " .. tostring(msg)) end
+    end)
+
+    -- LEFT 2: Boardroom, Rival & Market/Proxy Interactive Controls
+    local BrdCard = mkCard(LeftCol, "BOARDROOM, MARKET & PROXY (INTERAKTIF)", VC.Stroke, 2)
+    V.BoardText = mk("TextLabel", { LayoutOrder = 1, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, Font = Enum.Font.GothamBold, Text = "Directors: --", TextColor3 = VC.SubText, TextSize = 12, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left }, BrdCard)
+    V.RivalRow = mk("Frame", { LayoutOrder = 2, Visible = false, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 28) }, BrdCard)
+    mk("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6) }, V.RivalRow)
+    V.BtnRivalBuy = mkBtn(V.RivalRow, "🦈 Buyout Rival", VC.Red, 185, 28, function()
+        local st = Runtime.LatestState
+        if type(st) == "table" and U.safeInvoke("RivalAction", "buy") == true then U.pushLog("Visualizer: Rival Buyout sukses!") end
+    end)
+    V.BtnRivalAd = mkBtn(V.RivalRow, "📢 Rival Ads", VC.Gold, 185, 28, function()
+        local st = Runtime.LatestState
+        if type(st) == "table" and U.safeInvoke("RivalAction", "ads") == true then U.pushLog("Visualizer: Rival Ad Campaign sukses!") end
+    end)
+
+    V.MarketText = mk("TextLabel", { LayoutOrder = 3, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, Font = Enum.Font.GothamMedium, Text = "NPC Swing: --", TextColor3 = VC.SubText, TextSize = 11, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left }, BrdCard)
+    V.ProxyText = mk("TextLabel", { LayoutOrder = 4, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, Font = Enum.Font.GothamMedium, Text = "Proxy Hold: --", TextColor3 = VC.Gold, TextSize = 11, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left }, BrdCard)
+    local MktBtnRow = mk("Frame", { LayoutOrder = 5, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 28) }, BrdCard)
+    mk("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6) }, MktBtnRow)
+    V.BtnStocks = mkBtn(MktBtnRow, "NPC Swing: OFF", VC.SubCard, 185, 28, function()
+        local nxt = not Settings.AutoStocks
+        if UIControls.AutoStocks then UIControls.AutoStocks.set(nxt, true) else Settings.AutoStocks = nxt end
+        Vis.syncButtons()
+    end)
+    V.BtnProxy = mkBtn(MktBtnRow, "Proxy Snipe: OFF", VC.SubCard, 185, 28, function()
+        local nxt = not Settings.AutoBuyProxy
+        if UIControls.AutoBuyProxy then UIControls.AutoBuyProxy.set(nxt, true) else Settings.AutoBuyProxy = nxt end
+        Vis.syncButtons()
+    end)
+
+    -- RIGHT 1: Empire $1.2T Gate, Loan & Interactive Projection
+    local EmpCard = mkCard(RightCol, "EMPIRE $1.2T GATE, UTANG & PROYEKSI", VC.Stroke, 1)
+    V.GateLbl = mk("TextLabel", { LayoutOrder = 1, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 16), Font = Enum.Font.GothamBold, Text = "Gate $1.2T: --", TextColor3 = VC.Purple, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, EmpCard)
+    _, V.GateBar = mkBar(EmpCard, 2, VC.Purple, 8)
+    V.MegaLbl = mk("TextLabel", { LayoutOrder = 3, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 16), Font = Enum.Font.GothamMedium, Text = "Megaprojects: 0/24 · Legacy: --", TextColor3 = VC.SubText, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, EmpCard)
+    V.LoanLbl = mk("TextLabel", { LayoutOrder = 4, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 16), Font = Enum.Font.GothamMedium, Text = "Utang Bank: -- / --", TextColor3 = VC.SubText, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, EmpCard)
+    _, V.LoanBar = mkBar(EmpCard, 5, VC.Gold, 7)
+    V.RankLbl = mk("TextLabel", { LayoutOrder = 6, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 16), Font = Enum.Font.GothamBold, Text = "Rank: --", TextColor3 = VC.Green, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, EmpCard)
+    _, V.RankBar = mkBar(EmpCard, 7, VC.Green, 7)
+    V.ProjOut = mk("TextLabel", { LayoutOrder = 8, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, Font = Enum.Font.GothamBold, Text = "Proyeksi +60 Tick: --", TextColor3 = VC.Text, TextSize = 13, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left }, EmpCard)
+
+    local ProjBtnRow = mk("Frame", { LayoutOrder = 9, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 26) }, EmpCard)
+    mk("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 5) }, ProjBtnRow)
+    V.ProjModeBtn = mkBtn(ProjBtnRow, "Mode: Linear", VC.Blue, 96, 26, function()
+        local nxt = (Settings.ProjMode == "Linear") and "Trend" or "Linear"
+        if UIControls.ProjMode then UIControls.ProjMode.set(nxt, true) else Settings.ProjMode = nxt end
+        Vis.refreshAll(Runtime.LatestState)
+    end)
+    V.HorizonBtns = {}
+    for _, tVal in ipairs({ 10, 60, 120, 240 }) do
+        V.HorizonBtns[tVal] = mkBtn(ProjBtnRow, "+" .. tostring(tVal) .. "t", (tVal == visHorizonTicks) and VC.Green or VC.SubCard, 64, 26, function()
+            visHorizonTicks = tVal
+            for k, b in pairs(V.HorizonBtns) do b.BackgroundColor3 = (k == visHorizonTicks) and VC.Green or VC.SubCard end
+            Vis.refreshAll(Runtime.LatestState)
+        end)
+    end
+
+    -- RIGHT 2: Live Log Feed + Quick Actions
+    local LogCard = mkCard(RightCol, "LIVE ACTIVITY LOGS", VC.Stroke, 2)
+    V.LogText = mk("TextLabel", { LayoutOrder = 1, BackgroundColor3 = VC.Black, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 134), Font = Enum.Font.Code, Text = "[Ready] Menunggu aktivitas...", TextColor3 = VC.SubText, TextSize = 11, LineHeight = 1.15, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top }, LogCard)
+    addCorner(V.LogText, 6); addStroke(V.LogText, VC.Stroke, 1)
+    mk("UIPadding", { PaddingTop = UDim.new(0, 6), PaddingBottom = UDim.new(0, 6), PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8) }, V.LogText)
+
+    local LogBtnRow = mk("Frame", { LayoutOrder = 2, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 28) }, LogCard)
+    mk("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6) }, LogBtnRow)
+    mkBtn(LogBtnRow, "🔄 Refresh State", VC.Blue, 185, 28, function()
+        local st = U.safeInvoke("GetState")
+        if type(st) == "table" and type(Runtime.OnStateRefreshed) == "function" then Runtime.OnStateRefreshed(st) end
+        U.pushLog("State refreshed manual")
+    end)
+    mkBtn(LogBtnRow, "🔍 Dump F9", VC.SubCard, 185, 28, runFullDumpF9)
+
+    -- Visualizer Updaters (Zero Allocation, Zero Idle Cost)
+    function Vis.syncButtons()
+        if not VisGui or not VisGui.Parent then return end
+        V.BtnPause.Text = Runtime.BotPaused and "▶ RESUME" or "⏸ PAUSE"
+        V.BtnPause.BackgroundColor3 = Runtime.BotPaused and VC.Green or VC.Gold
+        V.Btn3D.Text = Settings.UltraFPS and "3D: OFF" or "3D: ON"
+        V.Btn3D.BackgroundColor3 = Settings.UltraFPS and VC.Red or VC.SubCard
+        V.BtnHub.Text = UIKit.Main.Visible and "TUTUP HUB" or "BUKA HUB"
+        V.BtnStocks.Text = Settings.AutoStocks and "NPC Swing: ON" or "NPC Swing: OFF"
+        V.BtnStocks.BackgroundColor3 = Settings.AutoStocks and VC.Green or VC.SubCard
+        V.BtnProxy.Text = Settings.AutoBuyProxy and "Proxy Snipe: ON" or "Proxy Snipe: OFF"
+        V.BtnProxy.BackgroundColor3 = Settings.AutoBuyProxy and VC.Gold or VC.SubCard
+        V.ProjModeBtn.Text = "Mode: " .. tostring(Settings.ProjMode or "Linear")
+    end
+
+    function Vis.updateActivityOnly()
+        if not Runtime.VisualizerOpen or not VisGui.Enabled then return end
+        local a = Runtime.BotActivity
+        V.ActPhase.Text, V.ActPhase.TextColor3 = a.phaseText, a.phaseColor
+        V.ActAction.Text = a.actionText
+        V.ActProgress.Text = a.progressText
+    end
+
+    function Vis.updateTickOnly(secLeft)
+        if not Runtime.VisualizerOpen or not VisGui.Enabled then return end
+        local maxS = tonumber(GameConfig.TICK_SECONDS) or 30
+        local left = math.clamp(math.ceil(secLeft or 0), 0, maxS)
+        V.TickVal.Text = tostring(left) .. "s"
+        V.TickVal.TextColor3 = left <= 4 and VC.Gold or VC.Green
+        V.TickSub.Text = left <= 4 and "Guard Window (Hold Belanja)" or (left >= 25 and "Fast-Build Window!" or "Siklus Normal")
+        V.TickBar.Size = UDim2.fromScale(math.clamp(left / maxS, 0, 1), 1)
+        V.TickBar.BackgroundColor3 = left <= 4 and VC.Gold or VC.Green
+    end
+
+    function Vis.updateLogs()
+        if not VisGui or not VisGui.Parent then return end
+        local lines = {}
+        for i = 1, math.min(8, #Runtime.Logs) do lines[i] = Runtime.Logs[i] end
+        V.LogText.Text = (#lines > 0) and table.concat(lines, "\n") or "[Ready] Menunggu aktivitas..."
+    end
+
+    function Vis.refreshAll(state)
+        if not Runtime.VisualizerOpen or not VisGui.Enabled or Runtime.IsCyclingSubs then return end
+        state = state or Runtime.LatestState
+        if type(state) ~= "table" or state.hasCompany ~= true then return end
+
+        local activeName = tostring(state.name or U.getCid(state))
+        local hq = tostring(state.hq or "--")
+        local pubTag = (state.ipo and state.ipo ~= false) and "PUBLIC IPO" or "PRIVAT"
+        V.HeaderTitle.Text = string.format("%s  [%s · HQ %s]", activeName, pubTag, hq)
+        V.HeaderSub.Text = string.format("UserId: %s  ·  Tick #%d  ·  Loop %.1fs", USER_ID_TAG, tonumber(state.tick) or 0, tonumber(Settings.LoopDelay) or 1.5)
+
+        local cash = tonumber(state.cash) or 0
+        local grpWorth = math.max(tonumber(state.groupWorth) or 0, tonumber(state.netWorth) or 0)
+        local activeProf = (type(state.pnl) == "table" and tonumber(state.pnl.net)) or 0
+        local grpProf, compCnt = activeProf, 1
+        local grp = type(state.group) == "table" and state.group or nil
+        if grp and type(grp.companies) == "table" and #grp.companies > 0 then
+            local sp, vc = 0, 0
+            for _, c in ipairs(grp.companies) do
+                if type(c) == "table" then vc = vc + 1; sp = sp + (tonumber(c.profit) or 0) end
+            end
+            if vc > 0 then compCnt = vc; if vc > 1 or sp ~= 0 then grpProf = sp end end
+        end
+
+        V.CashVal.Text = U.formatMoney(cash)
+        V.CashVal.TextColor3 = cash < 0 and VC.Red or VC.Green
+        V.CashSub.Text = "Spendable: " .. U.formatMoney(U.getSpendableCash(state, false))
+        V.WorthVal.Text = U.formatMoney(grpWorth)
+        V.WorthSub.Text = string.format("%d Perusahaan · Active Worth: %s", compCnt, U.formatMoney(tonumber(state.netWorth) or 0))
+        V.ProfitVal.Text = (grpProf >= 0 and "+" or "") .. U.formatMoney(grpProf)
+        V.ProfitVal.TextColor3 = grpProf >= 0 and VC.Green or VC.Red
+        V.ProfitSub.Text = string.format("Per Jam: %s%s", grpProf >= 0 and "+" or "", U.formatMoney(grpProf * 120))
+
+        -- Group & Subsidiaries Rows (Zero GC)
+        local activeCid = U.getCid(state)
+        local comps = (grp and type(grp.companies) == "table" and #grp.companies > 0) and grp.companies
+            or { { id = activeCid, name = activeName, isMain = (state.isSub ~= true), cash = cash, profit = activeProf, units = type(state.units) == "table" and U.countEntries(state.units) or 0 } }
+        for i = 1, 7 do
+            local row = V.SubRows[i]
+            local c = comps[i]
+            if c and type(c) == "table" then
+                local cid = tostring(c.id or activeCid)
+                local isAct = (cid == activeCid)
+                local telem = (c.isMain ~= true) and Runtime.SubTelemetry[cid] or nil
+                local uCnt = tonumber(c.units) or (telem and telem.totalUnits) or (c.isMain == true and Runtime.MainSnapshot and Runtime.MainSnapshot.totalUnits) or 0
+                local isMax = (c.isMain == true and Runtime.MainIsMaxed) or (telem and telem.isFullyMaxed == true)
+                local badge = isMax and "MAX" or ((tonumber(c.building) or 0) > 0 and "BLD" or (c.isMain == true and "MAIN" or "SUB"))
+                row.targetId = cid
+                row.btn.Visible = true
+                row.stroke.Color = isAct and VC.Blue or (isMax and VC.Green or VC.Stroke)
+                row.nameLbl.Text = string.format("[%s] %s", badge, tostring(c.name or cid))
+                row.nameLbl.TextColor3 = isAct and VC.Gold or VC.Text
+                local cProf = tonumber(c.profit) or (telem and telem.profit) or 0
+                row.metaLbl.Text = string.format("%d/80 · %s · %s%s/t", uCnt, U.formatMoney(tonumber(c.cash) or 0), cProf >= 0 and "+" or "", U.formatMoney(cProf))
+            else
+                row.targetId = nil; row.btn.Visible = false
+            end
+        end
+
+        -- Empire $1.2T Gate, Loan & Projection
+        local gatePct = math.clamp(grpWorth / EMPIRE_START_WORTH, 0, 1)
+        local remGate = math.max(0, EMPIRE_START_WORTH - grpWorth)
+        local rate = (Settings.ProjMode == "Trend" and Runtime.EmaDeltaPerTick and Runtime.SampleCount >= 1) and Runtime.EmaDeltaPerTick or grpProf
+        local gateEta = (remGate <= 0) and "TERBUKA!" or ((rate > 0) and U.formatDurationFromTicks(math.ceil(remGate / rate)) or "--")
+        V.GateLbl.Text = string.format("Gate $1.2T: %.1f%% · ETA %s", gatePct * 100, gateEta)
+        V.GateBar.Size = UDim2.fromScale(gatePct, 1)
+
+        local eg = type(state.endgame) == "table" and state.endgame or nil
+        local lvSum, lvMax = 0, 24
+        if eg and type(eg.projects) == "table" then
+            lvMax = 0
+            for _, pr in ipairs(eg.projects) do
+                if type(pr) == "table" then lvSum = lvSum + math.clamp(math.floor(tonumber(pr.level) or 0), 0, 3); lvMax = lvMax + 3 end
+            end
+            if lvMax == 0 then lvMax = 24 end
+        end
+        local leg = (eg and type(eg.legacy) == "table") and eg.legacy or {}
+        local bStr = (eg and type(eg.building) == "table") and (" · Build: " .. tostring(eg.building.name or eg.building.id)) or ""
+        V.MegaLbl.Text = string.format("Megaprojects: %d/%d%s · Legacy: %d (+%d)", lvSum, lvMax, bStr, tonumber(leg.points) or 0, tonumber(leg.earn) or 0)
+
+        local debt, limit = LogicHelper.getLoanMetrics(state)
+        local lRatio = (limit > 0) and math.clamp(debt / limit, 0, 1) or 0
+        V.LoanLbl.Text = string.format("Utang: %s / %s (%.0f%%)", U.formatMoney(debt), U.formatMoney(limit), lRatio * 100)
+        V.LoanBar.Size = UDim2.fromScale(lRatio, 1)
+
+        local curR, nxtR = U.getRankInfo(grpWorth)
+        if nxtR then
+            local rp = math.clamp((grpWorth - curR.worth) / math.max(1, nxtR.worth - curR.worth), 0, 1)
+            local rEta = (rate > 0) and U.formatDurationFromTicks(math.ceil(math.max(0, nxtR.worth - grpWorth) / rate)) or "--"
+            V.RankLbl.Text = string.format("%s -> %s (%.1f%% · %s)", curR.name, nxtR.name, rp * 100, rEta)
+            V.RankBar.Size = UDim2.fromScale(rp, 1)
+        else
+            V.RankLbl.Text = curR.name .. " (MAX RANK)"
+            V.RankBar.Size = UDim2.fromScale(1, 1)
+        end
+
+        local pDelta = rate * visHorizonTicks
+        V.ProjOut.Text = string.format(
+            "Proyeksi +%d Tick (%s): %s (%s%s)",
+            visHorizonTicks, U.formatDurationFromTicks(visHorizonTicks),
+            U.formatMoney(grpWorth + pDelta), pDelta >= 0 and "+" or "", U.formatMoney(pDelta)
+        )
+
+        -- Boardroom, Rival, Market & Proxy
+        local dirInfo = LogicHelper.extractDirectors(state)
+        local holdF = Settings.KeepDirectorMood and (tonumber(Runtime.DirectorCashFloor.main) or 0) or 0
+        local extraB = (holdF > 0 and (" · Hold " .. U.formatMoney(holdF)) or "") .. ((Settings.KeepDirectorMood and Runtime.DirectorNoDebtHold) and " · NoDebt" or "")
+        V.BoardText.Text = (#dirInfo.list > 0)
+            and string.format("Board %dD: %s%s", dirInfo.seatedCount, dirInfo.summary, extraB)
+            or "Boardroom: Belum terbentuk / di Subsidiari"
+
+        local riv = (type(state.board) == "table" and type(state.board.rival) == "table") and state.board.rival or nil
+        V.RivalRow.Visible = (riv ~= nil and state.isSub ~= true)
+        if riv then
+            V.BtnRivalBuy.Text = "🦈 Buyout " .. U.formatMoney(riv.buyCost)
+            V.BtnRivalAd.Text = "📢 Ads " .. U.formatMoney(riv.adCost)
+        end
+
+        local sm = Stock.getSummarySnapshot(state, Runtime.CachedMarket)
+        if sm then
+            local topStr = sm.topSym and string.format(" · Top %s (%s%.1f%%)", sm.topSym, sm.topPct >= 0 and "+" or "", sm.topPct * 100) or ""
+            local dipStr = sm.bestDip and string.format(" · Dip %s %.0f%%", sm.bestDip.sym, sm.bestDip.ratio * 100) or ""
+            V.MarketText.Text = string.format("NPC Swing (%.0f%%): Held %d/%d · Port %s%s%s", sm.allocPct * 100, sm.heldCnt, sm.npcCount, U.formatMoney(sm.portVal), topStr, dipStr)
+            V.ProxyText.Text = string.format("Proxy Hold [%s]: %d target · Pegang %d saham (%s)", Settings.AutoBuyProxy and "SNIPE 1.5s" or "OFF", sm.wlCount, sm.proxyHeldCnt, U.formatMoney(sm.proxyHeldVal))
+        end
+
+        Vis.updateActivityOnly()
+        Vis.updateLogs()
+        Vis.syncButtons()
+    end
+
+    function Vis.setOpen(open)
+        Runtime.VisualizerOpen = (open == true)
+        VisGui.Enabled = Runtime.VisualizerOpen
+        if Runtime.VisualizerOpen then
+            UIKit.Main.Visible = false
+            UIKit.FloatBtn.Visible = false
+            updateVisScale()
+            Vis.refreshAll(Runtime.LatestState)
+            Vis.updateTickOnly((U.getSecondsToNextTick(Runtime.LatestState)))
+        else
+            UIKit.Main.Visible = true
+            UIKit.FloatBtn.Visible = false
+        end
+    end
+
+    function Vis.toggle() Vis.setOpen(not Runtime.VisualizerOpen) end
+    Runtime.OnLogUpdated = Vis.updateLogs
+    Runtime.OnVisualizerRefresh = Vis.refreshAll
+end
+
+-- ==========================================
+-- LIVE UI REFRESHERS, PROJECTION ENGINE & STATE SYNC
+-- ==========================================
+local function getGroupTotals(state)
+    local totalWorth = tonumber(state.groupWorth) or tonumber(state.netWorth) or 0
+    local activeProfit = (type(state.pnl) == "table" and tonumber(state.pnl.net)) or 0
+    local totalProfit, companyCount = activeProfit, 1
+    local grp = type(state.group) == "table" and state.group or nil
+    if grp and type(grp.companies) == "table" and #grp.companies > 0 then
+        local sumP, valid = 0, 0
+        for _, comp in ipairs(grp.companies) do
+            if type(comp) == "table" then valid = valid + 1; sumP = sumP + (tonumber(comp.profit) or 0) end
+        end
+        if valid > 0 then companyCount = valid; if valid > 1 or sumP ~= 0 then totalProfit = sumP end end
+    end
+    return totalWorth, totalProfit, companyCount
+end
+
+UIKit.refreshDirectorMoodUI = function(state)
+    if Runtime.IsCyclingSubs or type(state) ~= "table" or not UI.DirectorMoodLabel or not UI.DirectorMoodLabel.Parent then return end
     local dirInfo = LogicHelper.extractDirectors(state)
-    local hasRival = (type(state.board) == "table" and type(state.board.rival) == "table")
-    local rivalSuffix = hasRival and " · 🦈Rival" or ""
+    local rivalSuffix = (type(state.board) == "table" and type(state.board.rival) == "table") and " · 🦈Rival" or ""
     local holdFloor = Settings.KeepDirectorMood and (tonumber(Runtime.DirectorCashFloor.main) or 0) or 0
-    local holdSuffix = (holdFloor > 0) and (" · Hold " .. formatMoney(holdFloor)) or ""
+    local holdSuffix = (holdFloor > 0) and (" · Hold " .. U.formatMoney(holdFloor)) or ""
     local noDebtSuffix = (Settings.KeepDirectorMood and Runtime.DirectorNoDebtHold) and " · NoDebt" or ""
 
     if #dirInfo.list > 0 then
-        local color = Theme.Green
-        local tag = dirInfo.perk and "PERK +5%" or "BAGUS"
-        if dirInfo.lowestMood < 40 then
-            color = Theme.Red
-            tag = "BAHAYA"
-        elseif dirInfo.lowestMood < dirInfo.perkAt then
-            color = Theme.Gold
-            tag = "NAIKKAN"
-        end
-        UI.DirectorMoodLabel.Text = string.format(
-            "Board %dD [%s]: %s%s%s%s",
-            dirInfo.seatedCount, tag, dirInfo.summary, holdSuffix, noDebtSuffix, rivalSuffix
-        )
+        local color, tag = Theme.Green, dirInfo.perk and "PERK +5%" or "BAGUS"
+        if dirInfo.lowestMood < 40 then color, tag = Theme.Red, "BAHAYA"
+        elseif dirInfo.lowestMood < dirInfo.perkAt then color, tag = Theme.Gold, "NAIKKAN" end
+        UI.DirectorMoodLabel.Text = string.format("Board %dD [%s]: %s%s%s%s", dirInfo.seatedCount, tag, dirInfo.summary, holdSuffix, noDebtSuffix, rivalSuffix)
         UI.DirectorMoodLabel.TextColor3 = color
     elseif type(state.board) == "table" and state.board.formed ~= true then
-        local startsIn = math.max(0, math.floor(tonumber(state.board.startsIn) or 0))
-        UI.DirectorMoodLabel.Text = string.format("Boardroom: Terbentuk dalam %d tick", startsIn)
+        UI.DirectorMoodLabel.Text = string.format("Boardroom: Terbentuk dalam %d tick", math.max(0, math.floor(tonumber(state.board.startsIn) or 0)))
         UI.DirectorMoodLabel.TextColor3 = Theme.Muted
     elseif state.isSub ~= true then
         UI.DirectorMoodLabel.Text = "Boardroom: Menunggu data 3-4 Directors..."
@@ -8006,259 +5333,133 @@ refreshDirectorMoodUI = function(state)
     end
 end
 
--- ==========================================
--- PROJECTION ENGINE (EVENT-DRIVEN, PRESTIGE-SAFE, ZERO FPS DROP)
--- ==========================================
-local function getGroupTotals(state)
-    local totalWorth = tonumber(state.groupWorth) or tonumber(state.netWorth) or 0
-    local activeProfit = (type(state.pnl) == "table" and tonumber(state.pnl.net)) or 0
-    local totalProfit = activeProfit
-    local companyCount = 1
-
-    local grp = type(state.group) == "table" and state.group or nil
-    if grp and type(grp.companies) == "table" and #grp.companies > 0 then
-        local sumP = 0
-        local validCount = 0
-        for _, comp in ipairs(grp.companies) do
-            if type(comp) == "table" then
-                validCount = validCount + 1
-                sumP = sumP + (tonumber(comp.profit) or 0)
-            end
-        end
-        if validCount > 0 then
-            companyCount = validCount
-            if validCount > 1 or sumP ~= 0 then
-                totalProfit = sumP
-            end
-        end
-    end
-
-    return totalWorth, totalProfit, companyCount
-end
-
 local function recordWorthSample(state)
-    if type(state) ~= "table" or state.hasCompany ~= true then return end
-    if Runtime.IsCyclingSubs or state.isSub == true then return end
-
+    if type(state) ~= "table" or state.hasCompany ~= true or Runtime.IsCyclingSubs or state.isSub == true then return end
     local tickVal = tonumber(state.tick)
     local curWorth = tonumber(state.groupWorth) or tonumber(state.netWorth) or 0
     local now = os.clock()
-
     if Runtime.LastProjTick == nil or (tickVal and tickVal < Runtime.LastProjTick) then
-        Runtime.LastProjTick = tickVal
-        Runtime.LastProjWorth = curWorth
-        Runtime.LastProjTime = now
-        Runtime.EmaDeltaPerTick = nil
-        Runtime.SampleCount = 0
+        Runtime.LastProjTick, Runtime.LastProjWorth, Runtime.LastProjTime = tickVal, curWorth, now
+        Runtime.EmaDeltaPerTick, Runtime.SampleCount = nil, 0
         return
     end
-
     if tickVal and tickVal > Runtime.LastProjTick and (now - Runtime.LastProjTime) >= 15 then
-        local dticks = math.max(1, tickVal - Runtime.LastProjTick)
-        local rawDelta = (curWorth - (Runtime.LastProjWorth or curWorth)) / dticks
-        local _, groupProfit = getGroupTotals(state)
-
-        local baseRef = math.max(math.abs(groupProfit) * 5, math.abs(curWorth) * 0.25, 10000)
-        local deltaPerTick = math.clamp(rawDelta, -baseRef, baseRef)
-
-        if Runtime.EmaDeltaPerTick == nil then
-            Runtime.EmaDeltaPerTick = deltaPerTick
-        else
-            Runtime.EmaDeltaPerTick = (Runtime.EmaDeltaPerTick * 0.6) + (deltaPerTick * 0.4)
-        end
+        local rawDelta = (curWorth - (Runtime.LastProjWorth or curWorth)) / math.max(1, tickVal - Runtime.LastProjTick)
+        local _, gp = getGroupTotals(state)
+        local baseRef = math.max(math.abs(gp) * 5, math.abs(curWorth) * 0.25, 10000)
+        local dpt = math.clamp(rawDelta, -baseRef, baseRef)
+        Runtime.EmaDeltaPerTick = (Runtime.EmaDeltaPerTick == nil) and dpt or (Runtime.EmaDeltaPerTick * 0.6 + dpt * 0.4)
         Runtime.SampleCount = Runtime.SampleCount + 1
-        Runtime.LastProjTick = tickVal
-        Runtime.LastProjWorth = curWorth
-        Runtime.LastProjTime = now
+        Runtime.LastProjTick, Runtime.LastProjWorth, Runtime.LastProjTime = tickVal, curWorth, now
     end
 end
 
-refreshProjectionUI = function(state)
-    if Runtime.IsCyclingSubs then return end
-    if type(state) ~= "table" or not UI.Proj.CurrentWorth then return end
-
+UIKit.refreshProjectionUI = function(state)
+    if Runtime.IsCyclingSubs or type(state) ~= "table" or not UI.Proj.CurrentWorth then return end
     local curWorth, groupProfit, companyCount = getGroupTotals(state)
-    local ratePerTick = groupProfit
-    local modeNote = ""
-
+    local ratePerTick, modeNote = groupProfit, ""
     if Settings.ProjMode == "Trend" then
         if Runtime.EmaDeltaPerTick ~= nil and Runtime.SampleCount >= 1 then
             ratePerTick = Runtime.EmaDeltaPerTick
-            modeNote = string.format(
-                "Basis: Tren aktual rata-rata (%d tick tercatat) · Profit grup: %s%s/tick (%d prsh)",
-                Runtime.SampleCount,
-                groupProfit >= 0 and "+" or "",
-                formatMoney(groupProfit),
-                companyCount
-            )
+            modeNote = string.format("Basis: Tren aktual (%d tick) · Profit grup: %s%s/tick (%d prsh)", Runtime.SampleCount, groupProfit >= 0 and "+" or "", U.formatMoney(groupProfit), companyCount)
         else
-            modeNote = string.format(
-                "Basis: Profit grup (%d prsh) · Menunggu tick berikutnya untuk tren aktual...",
-                companyCount
-            )
+            modeNote = string.format("Basis: Profit grup (%d prsh) · Menunggu tick berikutnya...", companyCount)
         end
     else
-        modeNote = string.format(
-            "Basis: Total profit %d perusahaan saat ini (stabil tanpa asumsi tambahan unit).",
-            companyCount
-        )
+        modeNote = string.format("Basis: Total profit %d perusahaan saat ini (stabil).", companyCount)
     end
 
-    UI.Proj.CurrentWorth.Text = formatMoney(curWorth)
-    UI.Proj.RatePerTick.Text = (ratePerTick >= 0 and "+" or "") .. formatMoney(ratePerTick)
+    UI.Proj.CurrentWorth.Text = U.formatMoney(curWorth)
+    UI.Proj.RatePerTick.Text = (ratePerTick >= 0 and "+" or "") .. U.formatMoney(ratePerTick)
     UI.Proj.RatePerTick.TextColor3 = ratePerTick > 0 and Theme.Green or (ratePerTick < 0 and Theme.Red or Theme.Muted)
     UI.Proj.RateSource.Text = modeNote
 
-    local curRank, nextRank = getRankInfo(curWorth)
+    local curRank, nextRank = U.getRankInfo(curWorth)
     if nextRank then
-        local span = math.max(1, nextRank.worth - curRank.worth)
-        local pct = math.clamp((curWorth - curRank.worth) / span, 0, 1)
-        local remaining = math.max(0, nextRank.worth - curWorth)
-
-        UI.Proj.RankHeader.Text = string.format("%s  →  %s (%s)", curRank.name, nextRank.name, formatMoney(nextRank.worth))
+        local pct = math.clamp((curWorth - curRank.worth) / math.max(1, nextRank.worth - curRank.worth), 0, 1)
+        local rem = math.max(0, nextRank.worth - curWorth)
+        UI.Proj.RankHeader.Text = string.format("%s  →  %s (%s)", curRank.name, nextRank.name, U.formatMoney(nextRank.worth))
         UI.Proj.RankBarFill.Size = UDim2.fromScale(pct, 1)
         UI.Proj.RankBarFill.BackgroundColor3 = pct >= 0.8 and Theme.Gold or Theme.Green
-
-        if ratePerTick > 0 then
-            local ticksNeeded = math.ceil(remaining / ratePerTick)
-            UI.Proj.RankMeta.Text = string.format(
-                "Progres: %.1f%%  ·  Kurang %s  ·  Est. tembus: ~%d tick (%s)",
-                pct * 100,
-                formatMoney(remaining),
-                ticksNeeded,
-                formatDurationFromTicks(ticksNeeded)
-            )
-        else
-            UI.Proj.RankMeta.Text = string.format(
-                "Progres: %.1f%%  ·  Kurang %s  ·  Naikkan profit agar bisa dihitung ETA",
-                pct * 100,
-                formatMoney(remaining)
-            )
-        end
+        UI.Proj.RankMeta.Text = (ratePerTick > 0)
+            and string.format("Progres: %.1f%% · Kurang %s · ETA ~%d tick (%s)", pct * 100, U.formatMoney(rem), math.ceil(rem / ratePerTick), U.formatDurationFromTicks(math.ceil(rem / ratePerTick)))
+            or string.format("Progres: %.1f%% · Kurang %s · Naikkan profit untuk ETA", pct * 100, U.formatMoney(rem))
     else
-        UI.Proj.RankHeader.Text = curRank.name .. "  (RANK MAKSIMAL!)"
+        UI.Proj.RankHeader.Text = curRank.name .. " (RANK MAKSIMAL!)"
         UI.Proj.RankBarFill.Size = UDim2.fromScale(1, 1)
         UI.Proj.RankBarFill.BackgroundColor3 = Theme.Gold
-        UI.Proj.RankMeta.Text = "Selamat! Kamu sudah mencapai pangkat tertinggi di game."
+        UI.Proj.RankMeta.Text = "Selamat! Pangkat tertinggi tercapai."
     end
 
-    local maxAbsDelta = math.max(1, math.abs(ratePerTick * 240))
+    local maxAbs = math.max(1, math.abs(ratePerTick * 240))
     for _, row in ipairs(UI.Proj.Rows) do
         local delta = ratePerTick * row.ticks
-        local projected = curWorth + delta
-        local pctGain = (curWorth > 0) and ((delta / curWorth) * 100) or 0
-
-        row.worthLbl.Text = formatMoney(projected)
-        row.worthLbl.TextColor3 = delta >= 0 and Theme.Green or Theme.Red
-
         local sign = delta >= 0 and "+" or ""
-        if curWorth > 0 then
-            row.deltaLbl.Text = string.format("%s%s  (%s%.1f%%)", sign, formatMoney(delta), sign, pctGain)
-        else
-            row.deltaLbl.Text = string.format("%s%s", sign, formatMoney(delta))
-        end
-
-        local barRatio = math.clamp(math.abs(delta) / maxAbsDelta, 0.04, 1)
-        row.bar.Size = UDim2.fromScale(barRatio, 1)
+        row.worthLbl.Text = U.formatMoney(curWorth + delta)
+        row.worthLbl.TextColor3 = delta >= 0 and Theme.Green or Theme.Red
+        row.deltaLbl.Text = (curWorth > 0)
+            and string.format("%s%s  (%s%.1f%%)", sign, U.formatMoney(delta), sign, (delta / curWorth) * 100)
+            or string.format("%s%s", sign, U.formatMoney(delta))
+        row.bar.Size = UDim2.fromScale(math.clamp(math.abs(delta) / maxAbs, 0.04, 1), 1)
         row.bar.BackgroundColor3 = delta >= 0 and Theme.Accent or Theme.Red
     end
 
-    local customTicks = tonumber(Settings.ProjCustomTicks) or 100
-    local customDelta = ratePerTick * customTicks
-    local customProj = curWorth + customDelta
-    local customRank = getRankInfo(customProj)
-    local cSign = customDelta >= 0 and "+" or ""
-
-    UI.Proj.CustomTitle.Text = string.format(
-        "SIMULASI +%d TICK  (%s)",
-        customTicks,
-        string.upper(formatDurationFromTicks(customTicks))
-    )
-    UI.Proj.CustomWorth.Text = formatMoney(customProj)
-    UI.Proj.CustomWorth.TextColor3 = customDelta >= 0 and Theme.Green or Theme.Red
-    UI.Proj.CustomDetail.Text = string.format(
-        "Tambahan: %s%s  ·  Perkiraan Pangkat: %s",
-        cSign,
-        formatMoney(customDelta),
-        customRank.name
-    )
-end
-
--- ==========================================
--- AUTO-LOAD PER-ACCOUNT SAVED CONFIG ON STARTUP
--- ==========================================
-pcall(ConfigMgr.load, UIControls, Main, updateResponsiveScale, false)
-if Settings.AutoTakeLoan and Settings.AutoRepayLoan then
-    Settings.AutoRepayLoan = false
-    if UIControls.AutoRepayLoan then UIControls.AutoRepayLoan.set(false, false) end
-end
-if not Settings.KeepDirectorMood then
-    Runtime.DirectorCashFloor.main = 0
-    Runtime.DirectorNoDebtHold = false
-end
-if not Settings.AutoMegaproject or (Settings.AutoSellEmpire and Settings.AutoSellEmpireMode ~= "Max24") then
-    Runtime.MainNeedsEmpireCash = false
-end
-
--- ==========================================
--- STATE SYNC, TICK CLOCK & ANTI-AFK (DUAL FALLBACK)
--- ==========================================
-local function refreshStatsUI(state)
-    if Runtime.IsCyclingSubs then return end
-    if type(state) ~= "table" then return end
-    local cash = tonumber(state.cash) or 0
-    local worth = tonumber(state.groupWorth) or tonumber(state.netWorth) or 0
-    local profit = (type(state.pnl) == "table" and tonumber(state.pnl.net)) or 0
-
-    if UI.CashLabel then
-        UI.CashLabel.Text = formatMoney(cash)
-        UI.CashLabel.TextColor3 = cash < 0 and Theme.Red or Theme.Green
-    end
-    if UI.WorthLabel then
-        UI.WorthLabel.Text = formatMoney(worth)
-    end
-    if UI.ProfitLabel then
-        UI.ProfitLabel.Text = (profit >= 0 and "+" or "") .. formatMoney(profit)
-        UI.ProfitLabel.TextColor3 = profit >= 0 and Theme.Green or Theme.Red
-    end
+    local cTicks = tonumber(Settings.ProjCustomTicks) or 100
+    local cDelta = ratePerTick * cTicks
+    local cSign = cDelta >= 0 and "+" or ""
+    UI.Proj.CustomTitle.Text = string.format("SIMULASI +%d TICK  (%s)", cTicks, string.upper(U.formatDurationFromTicks(cTicks)))
+    UI.Proj.CustomWorth.Text = U.formatMoney(curWorth + cDelta)
+    UI.Proj.CustomWorth.TextColor3 = cDelta >= 0 and Theme.Green or Theme.Red
+    UI.Proj.CustomDetail.Text = string.format("Tambahan: %s%s · Perkiraan Pangkat: %s", cSign, U.formatMoney(cDelta), U.getRankInfo(curWorth + cDelta).name)
 end
 
 local function acceptNewState(newState)
     if type(newState) ~= "table" then return end
     Runtime.LatestState = newState
     Runtime.LastStateTime = os.clock()
-    Runtime.LocalSpentCash = 0
-    Runtime.LocalSpentMain = 0
-    Runtime.LocalSpentCid = getCid(newState)
+    Runtime.LocalSpentCash, Runtime.LocalSpentMain = 0, 0
+    Runtime.LocalSpentCid = U.getCid(newState)
+
     if newState.isSub == true then
         LogicHelper.recordSubTelemetry(newState)
     elseif not Runtime.IsCyclingSubs then
+        LogicHelper.buildCompanySnapshot(newState)
         pcall(Auto.syncDirectorCashFloor, newState)
     end
+
     recordWorthSample(newState)
-    refreshStatsUI(newState)
-    refreshDirectorMoodUI(newState)
-    refreshProjectionUI(newState)
     if not Runtime.IsCyclingSubs then
+        local cash = tonumber(newState.cash) or 0
+        local worth = tonumber(newState.groupWorth) or tonumber(newState.netWorth) or 0
+        local profit = (type(newState.pnl) == "table" and tonumber(newState.pnl.net)) or 0
+        if UI.CashLabel then UI.CashLabel.Text = U.formatMoney(cash); UI.CashLabel.TextColor3 = cash < 0 and Theme.Red or Theme.Green end
+        if UI.WorthLabel then UI.WorthLabel.Text = U.formatMoney(worth) end
+        if UI.ProfitLabel then UI.ProfitLabel.Text = (profit >= 0 and "+" or "") .. U.formatMoney(profit); UI.ProfitLabel.TextColor3 = profit >= 0 and Theme.Green or Theme.Red end
+
+        UIKit.refreshDirectorMoodUI(newState)
+        UIKit.refreshProjectionUI(newState)
         pcall(Stock.refreshMonitorUI, newState)
+        U.refreshBotActivity(newState)
+        if Runtime.VisualizerOpen then pcall(Vis.refreshAll, newState) end
     end
 end
-
 Runtime.OnStateRefreshed = acceptNewState
 
-local StateEvent = getRemote("State")
+-- Auto-Load Per-Account Config on Startup
+pcall(ConfigMgr.load, UIControls, UIKit.Main, UIKit.updateResponsiveScale, false)
+UIKit.syncPostSettingChange()
+
+-- Bind State RemoteEvent + Anti-AFK + Initial Pull
+local StateEvent = U.getRemote("State")
 if StateEvent and StateEvent:IsA("RemoteEvent") then
-    addConn(StateEvent.OnClientEvent:Connect(acceptNewState))
+    U.addConn(StateEvent.OnClientEvent:Connect(acceptNewState))
 end
 
-addConn(LocalPlayer.Idled:Connect(function()
+U.addConn(LocalPlayer.Idled:Connect(function()
     if not Settings.AntiAFK then return end
     local okVU = false
     if S.VirtualUser then
-        okVU = pcall(function()
-            S.VirtualUser:CaptureController()
-            S.VirtualUser:ClickButton2(Vector2.new())
-        end)
+        okVU = pcall(function() S.VirtualUser:CaptureController(); S.VirtualUser:ClickButton2(Vector2.new()) end)
     end
     if not okVU and S.VirtualInputManager then
         pcall(function()
@@ -8270,141 +5471,161 @@ addConn(LocalPlayer.Idled:Connect(function()
 end))
 
 task.spawn(function()
-    local st = safeInvoke("GetState")
+    local st = U.safeInvoke("GetState")
     if type(st) == "table" then
         acceptNewState(st)
-        pushLog("Connected: " .. tostring(st.name or "Company"))
+        U.pushLog("Connected: " .. tostring(st.name or "Company"))
         task.delay(0.5, function()
             if Runtime.Alive and Runtime.LatestState then
                 local prices = Stock.getMarketData(true)
                 pcall(Stock.refreshMonitorUI, Runtime.LatestState, prices)
+                if Runtime.VisualizerOpen then pcall(Vis.refreshAll, Runtime.LatestState) end
             end
         end)
     end
 end)
 
--- Lightweight 1s Tick Countdown + Smart Ad Closer Loop
+-- Lightweight 1s Tick Countdown + Ad Closer Loop (Synced to both Hub & Visualizer)
 task.spawn(function()
     while Runtime.Alive do
-        local nextTick = S.ReplicatedStorage:GetAttribute("NextTick")
-        if type(nextTick) == "number" and UI.TickLabel then
-            local left = math.clamp(math.ceil(nextTick - workspace:GetServerTimeNow()), 0, GameConfig.TICK_SECONDS or 30)
-            UI.TickLabel.Text = tostring(left) .. "s"
-            UI.TickLabel.TextColor3 = left <= 3 and Theme.Green or Theme.Gold
+        local secLeft, isValid = U.getSecondsToNextTick(Runtime.LatestState)
+        if isValid then
+            local left = math.clamp(math.ceil(secLeft), 0, GameConfig.TICK_SECONDS or 30)
+            if UI.TickLabel then
+                UI.TickLabel.Text = tostring(left) .. "s"
+                UI.TickLabel.TextColor3 = left <= 4 and Theme.Green or Theme.Gold
+            end
+            if Runtime.VisualizerOpen then pcall(Vis.updateTickOnly, secLeft) end
         end
-        if Settings.AutoCloseAd then
-            pcall(Auto.closeFinishedAds)
-        else
-            Runtime.AdCurrentlyOpen = false
-        end
+        if Settings.AutoCloseAd then pcall(Auto.closeFinishedAds) else Runtime.AdCurrentlyOpen = false end
         task.wait(1)
     end
 end)
 
--- Main Automation Loop (Fix #3: SellEmpire Prioritas Sebelum Belanja + Fix #10: Pengingat Mode Sub Manual)
+-- ==========================================
+-- NEXT-TICK SYNCED MAIN AUTOMATION LOOP (AUDITED EXECUTION ORDER)
+-- ==========================================
 task.spawn(function()
     while Runtime.Alive do
         if type(Runtime.LatestState) ~= "table" or (os.clock() - Runtime.LastStateTime) > 45 then
-            local fetched = safeInvoke("GetState")
-            if type(fetched) == "table" then
-                acceptNewState(fetched)
+            local fetched = U.safeInvoke("GetState")
+            if type(fetched) == "table" then acceptNewState(fetched) end
+        end
+
+        if Runtime.BotPaused then
+            U.refreshBotActivity(Runtime.LatestState)
+            task.wait(0.8)
+        else
+            if not Settings.AutoBuild then table.clear(Runtime.SavingForTier) end
+            if not Settings.KeepDirectorMood then Runtime.DirectorCashFloor.main, Runtime.DirectorNoDebtHold = 0, false end
+            if not Settings.AutoMegaproject or (Settings.AutoSellEmpire and Settings.AutoSellEmpireMode ~= "Max24") then
+                Runtime.MainNeedsEmpireCash = false
             end
-        end
 
-        if not Settings.AutoBuild then
-            table.clear(Runtime.SavingForTier)
-        end
-        if not Settings.KeepDirectorMood then
-            Runtime.DirectorCashFloor.main = 0
-            Runtime.DirectorNoDebtHold = false
-        end
-        if not Settings.AutoMegaproject or (Settings.AutoSellEmpire and Settings.AutoSellEmpireMode ~= "Max24") then
-            Runtime.MainNeedsEmpireCash = false
-        end
-
-        -- Fix #10: Pengingat ringan (1x/60s) jika user sedang membuka Sub secara manual saat AutoCycleSubs OFF
-        local curSt = getFreshState()
-        if curSt and curSt.isSub == true and not Settings.AutoCycleSubs then
-            local hasMainFeature = Settings.AutoIPO or Settings.AutoBoardroom or Settings.KeepDirectorMood
-                or Settings.AutoMegaproject or Settings.AutoSellEmpire or Settings.AutoBuyProxy
-                or Settings.AutoBuySubs or Settings.AutoFundSubs or Settings.AutoSellSubs
-            if hasMainFeature and not onCooldown("SubManualWarn", 60) then
-                pushLog("Info: Kamu di Sub (AutoCycleSubs OFF) - fitur Main jeda sementara.")
-            end
-        end
-
-        local function runStep(enabled, fn)
-            if not enabled or not Runtime.Alive then return end
-            local st = getFreshState()
-            if st then
-                pcall(fn, st)
-            end
-        end
-
-        -- 1. Cek Auto SellEmpire() PALING AWAL sebelum belanja (Fix #3: 0 buang kas ke Megaproject/Build saat sudah siap Prestige)
-        local soldEmpire = false
-        if Settings.AutoSellEmpire and Runtime.Alive then
-            local st = getFreshState()
-            if st then
-                local okSell, didSell = pcall(Auto.checkAndSellEmpire, st)
-                if okSell and didSell == true then
-                    soldEmpire = true
+            local curSt = U.getFreshState()
+            if curSt and curSt.isSub == true and not Settings.AutoCycleSubs then
+                local hasMain = Settings.AutoIPO or Settings.AutoBoardroom or Settings.KeepDirectorMood
+                    or Settings.AutoMegaproject or Settings.AutoSellEmpire or Settings.AutoBuyProxy
+                    or Settings.AutoBuySubs or Settings.AutoFundSubs or Settings.AutoSellSubs
+                if hasMain and not U.onCooldown("SubManualWarn", 60) then
+                    U.pushLog("Info: Kamu di Sub (AutoCycleSubs OFF) - fitur Main jeda sementara.")
                 end
             end
-        end
 
-        if not soldEmpire then
-            -- 2. Sinkronkan Cash Floor & No-Debt Hold Finance Director
-            runStep(Settings.KeepDirectorMood, Auto.syncDirectorCashFloor)
-
-            -- 3. Klaim gratis, iklan & Auto IPO ($1M GoPublic)
-            runStep(Settings.AutoDailyGoals, Auto.claimDailyAndGoals)
-            runStep(Settings.AutoFreeRewards, Auto.claimFreeRewards)
-            runStep(Settings.AutoAds, Auto.watchAds)
-            runStep(Settings.AutoIPO, Auto.goPublic)
-
-            -- 4. Manajemen Utang Bank (Full Repay ATAU Cicil Berkala + Auto Utang 100% Zero Ping-Pong)
-            if Settings.AutoRepayLoan then
-                runStep(true, Auto.repayLoan)
-            else
-                runStep(Settings.SmartGradualRepay, Auto.smartGradualRepay)
-                runStep(Settings.AutoTakeLoan, Auto.autoTakeLoan)
+            local function runStep(enabled, fn)
+                if not enabled or not Runtime.Alive or Runtime.BotPaused then return end
+                local st = U.getFreshState()
+                if st then pcall(fn, st) end
             end
 
-            -- 5. Kontrak anti-penalty & harga smooth
-            runStep(Settings.AutoContracts, Auto.acceptContracts)
-            runStep(Settings.AutoPricing, Auto.optimizeStorePrices)
+            -- 1. Auto SellEmpire PALING AWAL sebelum belanja
+            local soldEmpire = false
+            if Settings.AutoSellEmpire and Runtime.Alive then
+                local st = U.getFreshState()
+                if st then
+                    local okS, didSell = pcall(Auto.checkAndSellEmpire, st)
+                    if okS and didSell == true then soldEmpire = true end
+                end
+            end
 
-            -- 6. Boardroom (CEO Inbox, Rival & Request 3-4 Director termasuk SL Shareholder Rep)
-            runStep(Settings.AutoBoardroom, Auto.handleBoardroom)
-            runStep(Settings.KeepDirectorMood, Auto.maintainDirectorMoods)
+            if not soldEmpire then
+                -- 2. Sinkronkan Cash Floor & cek Guard Window NextTick <= 4s (anti overdraft 0.5%)
+                runStep(Settings.KeepDirectorMood, Auto.syncDirectorCashFloor)
+                local preTickGuard, secLeft = U.isPreTickGuardWindow(U.getFreshState())
 
-            -- 7. Proxy IPO Auto-Buyer (Prioritas sebelum NPC/Build) & One-Shot NPC Swing (Zero DCA)
-            runStep(Settings.AutoBuyProxy, Stock.runProxyBuyer)
-            runStep(Settings.AutoStocks, Stock.runTrader)
+                if preTickGuard then
+                    U.setBotActivity(string.format("NextTick <= 4s (%ds): Guard anti-overdraft & Cash Floor Director", math.ceil(secLeft)))
+                    local st = U.getFreshState()
+                    if st and (tonumber(st.cash) or 0) < 0 and Settings.AutoTakeLoan and not Settings.AutoRepayLoan then
+                        pcall(Auto.autoTakeLoan, st)
+                    end
+                    runStep(Settings.AutoBuyProxy, Stock.runProxyBuyer)
+                    U.refreshBotActivity(U.getFreshState())
+                else
+                    -- 3. Klaim gratis, iklan & Auto IPO ($1M)
+                    runStep(Settings.AutoDailyGoals, Auto.claimDailyAndGoals)
+                    runStep(Settings.AutoFreeRewards, Auto.claimFreeRewards)
+                    runStep(Settings.AutoAds, Auto.watchAds)
+                    runStep(Settings.AutoIPO, Auto.goPublic)
 
-            -- 8. Ekspansi Multi-Region (3x burst), Upgrade, R&D & Megaprojects (24/24)
-            runStep(Settings.AutoBuild, Auto.autoBuild)
-            runStep(Settings.AutoUpgrade, Auto.upgradeUnits)
-            runStep(Settings.AutoResearch, Auto.buyResearch)
-            runStep(Settings.AutoMegaproject, Auto.buildMegaprojects)
+                    -- 4. Proxy Snipe 1.5s (Prioritas sebelum belanja lain!)
+                    runStep(Settings.AutoBuyProxy, Stock.runProxyBuyer)
 
-            -- 9. Subsidiari Paralel (HQ ME 15%): jual/beli -> cycle (utang + kontrak + pricing + One-Shot Swing + build/upgrade + sweep maxed) -> transfer 2 arah
-            runStep(Settings.AutoSellSubs, Auto.autoSellSubsidiary)
-            runStep(Settings.AutoBuySubs, Auto.autoBuySubsidiary)
-            runStep(Settings.AutoCycleSubs, Auto.cycleCompanies)
-            runStep(Settings.AutoFundSubs, Auto.autoFundSubsidiaries)
+                    -- 5. Utang Bank (Full Repay ATAU Credit Surfing +3% + Tahan Cicil s/d Maxed)
+                    if Settings.AutoRepayLoan then
+                        runStep(true, Auto.repayLoan)
+                    else
+                        runStep(Settings.SmartGradualRepay, Auto.smartGradualRepay)
+                        runStep(Settings.AutoTakeLoan, Auto.autoTakeLoan)
+                    end
+
+                    -- 6. Boardroom (Inbox, Rival 60% Buyout & Request 3-4 Directors)
+                    runStep(Settings.AutoBoardroom, Auto.handleBoardroom)
+                    runStep(Settings.KeepDirectorMood, Auto.maintainDirectorMoods)
+
+                    -- 7. AUDIT FIX: Megaproject ($1.2T Gate) SEBELUM Build/Upgrade/R&D/Stock agar MainNeedsEmpireCash langsung kunci kas!
+                    runStep(Settings.AutoMegaproject, Auto.buildMegaprojects)
+
+                    -- 8. Kontrak (+10% Bonus), Pricing Monopoli P* & High-Vol NPC Swing
+                    runStep(Settings.AutoContracts, Auto.acceptContracts)
+                    runStep(Settings.AutoPricing, Auto.optimizeStorePrices)
+                    runStep(Settings.AutoStocks, Stock.runTrader)
+
+                    -- 9. Ekspansi (10x Burst Build), Fixed Wave Upgrade & ROI R&D
+                    runStep(Settings.AutoBuild, Auto.autoBuild)
+                    runStep(Settings.AutoUpgrade, Auto.upgradeUnits)
+                    runStep(Settings.AutoResearch, Auto.buyResearch)
+
+                    -- 10. Subsidiari Paralel (Sell -> Buy/Found -> 6s Cycle -> 2-Way Fund/Sweep)
+                    runStep(Settings.AutoSellSubs, Auto.autoSellSubsidiary)
+                    runStep(Settings.AutoBuySubs, Auto.autoBuySubsidiary)
+                    runStep(Settings.AutoCycleSubs, Auto.cycleCompanies)
+                    runStep(Settings.AutoFundSubs, Auto.autoFundSubsidiaries)
+
+                    U.refreshBotActivity(U.getFreshState())
+                end
+            end
+
+            -- Percepat loop tepat setelah tick baru (25-30s) agar konstruksi langsung potong 1 tick
+            local secNow, validTick = U.getSecondsToNextTick(Runtime.LatestState)
+            local waitDelay = (validTick and secNow >= 25 and secNow <= 30)
+                and math.min(0.65, tonumber(Settings.LoopDelay) or 1.5)
+                or math.clamp(tonumber(Settings.LoopDelay) or 1.5, 0.5, 5.0)
+            task.wait(waitDelay)
         end
-
-        task.wait(Settings.LoopDelay)
     end
 end)
 
--- Full Zero-Leak Cleanup Function
+-- ==========================================
+-- ZERO-LEAK CLEANUP (RE-EXECUTE SAFE)
+-- ==========================================
 local function cleanup()
     if not Runtime.Alive then return end
     Runtime.Alive = false
+    Runtime.VisualizerOpen = false
     Runtime.OnStateRefreshed = nil
+    Runtime.OnVisualizerRefresh = nil
+    Runtime.OnLogUpdated = nil
     Runtime.DirectorCashFloor.main = 0
     Runtime.DirectorNoDebtHold = false
     Runtime.MainIsMaxed = false
@@ -8412,41 +5633,19 @@ local function cleanup()
     Runtime.CachedRawMarket = nil
     Runtime.CachedMarket = nil
 
-    for conn in pairs(ActiveDragConns) do
-        pcall(function() conn:Disconnect() end)
+    UIKit.dropAllTempConns()
+    UIKit.disconnectViewport()
+    for _, page in pairs(UIKit.TabPages) do
+        if page and page.Parent then page.ScrollingEnabled = true end
     end
-    table.clear(ActiveDragConns)
-
-    for _, page in pairs(TabPages) do
-        if page and page.Parent then
-            page.ScrollingEnabled = true
-        end
-    end
-
-    if Settings.SaveConfig then
-        pcall(ConfigMgr.save, Main, true)
-    end
-
-    if Runtime.RenderingDisabled then
-        pcall(function()
-            S.RunService:Set3dRenderingEnabled(true)
-        end)
-    end
-
-    if vpConn then
-        pcall(function() vpConn:Disconnect() end)
-        vpConn = nil
-    end
-
-    for _, conn in ipairs(Runtime.Connections) do
-        pcall(function() conn:Disconnect() end)
-    end
+    if Settings.SaveConfig then pcall(ConfigMgr.save, UIKit.Main, true) end
+    if Runtime.RenderingDisabled then pcall(function() S.RunService:Set3dRenderingEnabled(true) end) end
+    for _, conn in ipairs(Runtime.Connections) do pcall(function() conn:Disconnect() end) end
     table.clear(Runtime.Connections)
-
-    if ScreenGui and ScreenGui.Parent then
-        ScreenGui:Destroy()
-    end
+    if Vis.ScreenGui and Vis.ScreenGui.Parent then Vis.ScreenGui:Destroy() end
+    if UIKit.ScreenGui and UIKit.ScreenGui.Parent then UIKit.ScreenGui:Destroy() end
 end
 
 Env.__CorporateHubCleanup = cleanup
-addConn(CloseBtn.Activated:Connect(cleanup))
+U.addConn(UIKit.CloseBtn.Activated:Connect(cleanup))
+-- === SELESAI: GABUNGKAN PART 1/4 -> PART 2/4 -> PART 3/4 -> PART 4/4 ===
