@@ -4458,10 +4458,9 @@ function UIKit.applyPreset(preset)
     U.setBotActivity("Preset aktif: " .. Runtime.ActivePresetName)
     U.pushLog("Preset aktif (1x Klik): " .. Runtime.ActivePresetName)
 end
--- === AKHIR PART 3 / 4 (COMPLETE FINAL — TEMPEL PART 4 / 4 TEPAT DI BAWAH BARIS INI) ===
--- ==========================================
--- PART 4 / 4 (COMPLETE FINAL): 5 TAB UI LAWAS + 100% INTERACTIVE VISUALIZER (PATCH 2 & 3) + AUDITED MAIN LOOP
--- (Tempel tepat di bawah Part 3 / 4 — Penutup Skrip Lengkap)
+-- === AKHIR PART 3 / 4 (COMPLETE FINAL — TEMPEL PART 4 / 4 TEPAT DI BAWAH BARIS INI) ===-- ==========================================
+-- PART 4 / 4 (FULL-FIT VISUALIZER EDITION): 5 TAB UI LAWAS + FULL-FIT ZERO-SCROLL VISUALIZER + AUDITED MAIN LOOP
+-- (Tempel tepat di bawah Part 3 / 4 Complete Final — Penutup Skrip Lengkap)
 -- ==========================================
 
 -- Shared Dump F9 Helper (dipakai oleh Tab Misc & Black-Screen Visualizer)
@@ -4561,7 +4560,7 @@ local function runFullDumpF9()
 end
 
 -- ==========================================
--- UI LAWAS BAGIAN B: 5 TAB ASLI 100% UTUH (TERMASUK PRESET "GEMINI PRO" + PATCH 3 SYNC DROPDOWN)
+-- UI LAWAS BAGIAN B: 5 TAB ASLI 100% UTUH (TERMASUK PRESET "GEMINI PRO" + SYNC DROPDOWN)
 -- ==========================================
 do
     local PageAuto     = UIKit.Pages.Auto
@@ -4642,7 +4641,6 @@ do
         end))
         refreshDropdown()
 
-        -- PATCH 3: Sinkronkan teks dropdown Tab Auto saat ganti preset dari Layar Hitam / Auto-Load Config
         UIKit.syncPresetDropdown = function(presetName)
             for idx, p in ipairs(Presets) do
                 if p.name == presetName then
@@ -5008,7 +5006,7 @@ do
             end
         end))
 
-        UIKit.addButton(PageMisc, "⬛ Buka Black-Screen Interactive Visualizer", Theme.Accent, function() if type(Vis.toggle) == "function" then Vis.toggle() end end)
+        UIKit.addButton(PageMisc, "⬛ Buka Black-Screen Visualizer (Full-Fit)", Theme.Accent, function() if type(Vis.toggle) == "function" then Vis.toggle() end end)
         UIKit.addToggle(PageMisc, "Ultra FPS Mode (Disable 3D Render)", Settings.UltraFPS, function(v) U.applyUltraFPS(v, false) end, "UltraFPS")
         UIKit.addToggle(PageMisc, "Game Low-Motion & Hide Ticker", Settings.LowMotion, function(v) U.applyLowMotion(v, false) end, "LowMotion")
         UIKit.addButton(PageMisc, "Reset Ukuran Panel (Default)", Theme.Card, function()
@@ -5026,7 +5024,7 @@ do
 end
 
 -- ==========================================
--- 100% INTERACTIVE BLACK-SCREEN VISUALIZER (COMPLETE FINAL: PROPORTIONAL WIDTHS, 2x SELL CONFIRM & PRESET SWITCHER)
+-- FULL-FIT ZERO-SCROLL INTERACTIVE BLACK-SCREEN VISUALIZER (100% FIT WIDTH & HEIGHT)
 -- ==========================================
 do
     local mk, addCorner, addStroke = UIKit.mk, UIKit.addCorner, UIKit.addStroke
@@ -5053,30 +5051,34 @@ do
     Vis.ScreenGui = VisGui
 
     local BlackBg = mk("Frame", { Name = "BlackBg", BackgroundColor3 = VC.Black, BorderSizePixel = 0, Size = UDim2.fromScale(1, 1), Active = true }, VisGui)
-    local Root = mk("Frame", { Name = "VisRoot", BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromScale(1, 1) }, BlackBg)
+    local Root = mk("Frame", { Name = "VisRoot", BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromScale(1, 1), ClipsDescendants = true }, BlackBg)
     local VisScale = mk("UIScale", { Scale = 1 }, Root)
 
+    -- Dual-Axis Full-Fit Scaler: menyesuaikan lebar (960) DAN tinggi (560) sekaligus agar 100% pas tanpa scroll
+    local visVpConn = nil
+    function Vis.disconnectViewport()
+        if visVpConn then pcall(function() visVpConn:Disconnect() end); visVpConn = nil end
+    end
     local function updateVisScale()
         local cam = workspace.CurrentCamera
         if not cam then return end
         local vp = cam.ViewportSize
         if vp.X < 2 or vp.Y < 2 then return end
-        local sc = math.clamp(vp.X / 880, 0.52, 1.05)
+        local sc = math.clamp(math.min(vp.X / 960, vp.Y / 560), 0.35, 1.80)
         VisScale.Scale = sc
         Root.Size = UDim2.fromOffset(math.floor(vp.X / sc), math.floor(vp.Y / sc))
     end
-    updateVisScale()
-    U.addConn(workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
-        local c = workspace.CurrentCamera
-        if c then U.addConn(c:GetPropertyChangedSignal("ViewportSize"):Connect(updateVisScale)) end
+    local function bindVisCamera()
+        Vis.disconnectViewport()
+        local cam = workspace.CurrentCamera
+        if cam then visVpConn = cam:GetPropertyChangedSignal("ViewportSize"):Connect(updateVisScale) end
         updateVisScale()
-    end))
-    if workspace.CurrentCamera then
-        U.addConn(workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(updateVisScale))
     end
+    bindVisCamera()
+    U.addConn(workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(bindVisCamera))
 
     local visHorizonTicks = 60
-    local visPresetIdx = #Presets -- Default mengarah ke "Gemini Pro" untuk 1-klik di bar preset
+    local visPresetIdx = #Presets -- Default mengarah ke "Gemini Pro"
     local V = {}
 
     local function mkFlexBtn(parent, txt, col, sizeUDim2, cb)
@@ -5085,82 +5087,83 @@ do
             Size = sizeUDim2, Font = Enum.Font.GothamBold, Text = txt,
             TextColor3 = VC.Text, TextSize = 11, TextTruncate = Enum.TextTruncate.AtEnd,
         }, parent)
-        addCorner(b, 6)
+        addCorner(b, 5)
         U.addConn(b.Activated:Connect(function() if cb then task.spawn(cb) end end))
         return b
     end
 
-    local function mkCard(parent, title, strokeCol, order)
-        local c = mk("Frame", { LayoutOrder = order or 1, BackgroundColor3 = VC.Card, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y }, parent)
-        addCorner(c, 8); addStroke(c, strokeCol or VC.Stroke, 1.1)
-        mk("UIPadding", { PaddingTop = UDim.new(0, 10), PaddingBottom = UDim.new(0, 10), PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12) }, c)
-        mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 6) }, c)
+    local function mkFitCard(parent, title, strokeCol, posUDim2, sizeUDim2)
+        local c = mk("Frame", {
+            BackgroundColor3 = VC.Card, BorderSizePixel = 0, ClipsDescendants = true,
+            Position = posUDim2, Size = sizeUDim2,
+        }, parent)
+        addCorner(c, 7); addStroke(c, strokeCol or VC.Stroke, 1.1)
+        mk("UIPadding", { PaddingTop = UDim.new(0, 7), PaddingBottom = UDim.new(0, 7), PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10) }, c)
         if title then
-            mk("TextLabel", { LayoutOrder = 0, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 16), Font = Enum.Font.GothamBold, Text = title, TextColor3 = VC.Gold, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, c)
+            mk("TextLabel", {
+                BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 14),
+                Font = Enum.Font.GothamBold, Text = title, TextColor3 = VC.Gold,
+                TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+            }, c)
         end
         return c
     end
 
     local function mkBar(parent, order, fillCol, h)
-        local tr = mk("Frame", { LayoutOrder = order, BackgroundColor3 = VC.Black, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, h or 8), ClipsDescendants = true }, parent)
-        addCorner(tr, 4); addStroke(tr, VC.Stroke, 1)
+        local tr = mk("Frame", { LayoutOrder = order, BackgroundColor3 = VC.Black, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, h or 6), ClipsDescendants = true }, parent)
+        addCorner(tr, 3); addStroke(tr, VC.Stroke, 1)
         local fl = mk("Frame", { BackgroundColor3 = fillCol or VC.Green, BorderSizePixel = 0, Size = UDim2.fromScale(0, 1) }, tr)
-        addCorner(fl, 4)
+        addCorner(fl, 3)
         return tr, fl
     end
 
-    -- Top Header Bar
-    local TopBar = mk("Frame", { BackgroundColor3 = VC.Bar, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 48) }, Root)
+    -- TOP BAR (40px fixed)
+    local TopBar = mk("Frame", { BackgroundColor3 = VC.Bar, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 40) }, Root)
     addStroke(TopBar, VC.Stroke, 1)
-    V.HeaderTitle = mk("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(16, 4), Size = UDim2.new(1, -395, 0, 22), Font = Enum.Font.GothamBold, Text = "CORPORATE VISUALIZER · Menunggu State...", TextColor3 = VC.Text, TextSize = 15, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, TopBar)
-    V.HeaderSub = mk("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(16, 26), Size = UDim2.new(1, -395, 0, 16), Font = Enum.Font.GothamMedium, Text = "UserId: " .. USER_ID_TAG .. " · 0 FPS Drop Mode", TextColor3 = VC.Muted, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, TopBar)
+    V.HeaderTitle = mk("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(14, 3), Size = UDim2.new(1, -370, 0, 18), Font = Enum.Font.GothamBold, Text = "CORPORATE VISUALIZER · Menunggu State...", TextColor3 = VC.Text, TextSize = 14, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, TopBar)
+    V.HeaderSub = mk("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(14, 21), Size = UDim2.new(1, -370, 0, 15), Font = Enum.Font.GothamMedium, Text = "UserId: " .. USER_ID_TAG .. " · Full-Fit Mode", TextColor3 = VC.Muted, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, TopBar)
 
-    local TopBtns = mk("Frame", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -14, 0.5, 0), Size = UDim2.fromOffset(374, 30) }, TopBar)
+    local TopBtns = mk("Frame", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -12, 0.5, 0), Size = UDim2.fromOffset(350, 26) }, TopBar)
     mk("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, HorizontalAlignment = Enum.HorizontalAlignment.Right, VerticalAlignment = Enum.VerticalAlignment.Center, Padding = UDim.new(0, 6) }, TopBtns)
 
-    V.BtnPause = mkFlexBtn(TopBtns, "⏸ PAUSE", VC.Gold, UDim2.fromOffset(84, 28), function()
+    V.BtnPause = mkFlexBtn(TopBtns, "⏸ PAUSE", VC.Gold, UDim2.fromOffset(80, 26), function()
         Runtime.BotPaused = not Runtime.BotPaused
         U.refreshBotActivity()
         Vis.syncButtons()
         U.pushLog(Runtime.BotPaused and "Bot DIJEDA dari Visualizer" or "Bot DILANJUTKAN dari Visualizer")
     end)
-    V.Btn3D = mkFlexBtn(TopBtns, "3D: ON", VC.SubCard, UDim2.fromOffset(82, 28), function()
+    V.Btn3D = mkFlexBtn(TopBtns, "3D: ON", VC.SubCard, UDim2.fromOffset(76, 26), function()
         local nxt = not Settings.UltraFPS
         if UIControls.UltraFPS then UIControls.UltraFPS.set(nxt, true) else U.applyUltraFPS(nxt, false) end
         Vis.syncButtons()
     end)
-    V.BtnHub = mkFlexBtn(TopBtns, "BUKA HUB", VC.Blue, UDim2.fromOffset(90, 28), function()
+    V.BtnHub = mkFlexBtn(TopBtns, "BUKA HUB", VC.Blue, UDim2.fromOffset(84, 26), function()
         local show = not UIKit.Main.Visible
         UIKit.Main.Visible = show
         UIKit.FloatBtn.Visible = false
         Vis.syncButtons()
     end)
-    V.BtnExit = mkFlexBtn(TopBtns, "✕ EXIT", VC.Red, UDim2.fromOffset(76, 28), function() Vis.setOpen(false) end)
+    V.BtnExit = mkFlexBtn(TopBtns, "✕ EXIT", VC.Red, UDim2.fromOffset(70, 26), function() Vis.setOpen(false) end)
 
-    -- Scrollable Content Body
-    local Body = mk("ScrollingFrame", {
-        BackgroundTransparency = 1, BorderSizePixel = 0,
-        Position = UDim2.fromOffset(14, 56), Size = UDim2.new(1, -28, 1, -64),
-        CanvasSize = UDim2.new(0, 0, 0, 0), AutomaticCanvasSize = Enum.AutomaticSize.Y,
-        ScrollBarThickness = 5, ScrollBarImageColor3 = VC.Stroke,
+    -- SINGLE-VIEW MAIN AREA (NO SCROLL — 100% PROPORTIONAL FIT TO VIEWPORT)
+    local MainArea = mk("Frame", {
+        Name = "FullFitArea", BackgroundTransparency = 1, BorderSizePixel = 0, ClipsDescendants = true,
+        Position = UDim2.fromOffset(10, 46), Size = UDim2.new(1, -20, 1, -54),
     }, Root)
-    mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 10) }, Body)
-    mk("UIPadding", { PaddingRight = UDim.new(0, 6), PaddingBottom = UDim.new(0, 14) }, Body)
 
-    -- ROW 1: 4 INTERACTIVE HERO CARDS (Semua bisa diklik langsung!)
-    local HeroRow = mk("Frame", { LayoutOrder = 1, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 68) }, Body)
+    -- BAND 1 (0% -> 13%): 4 INTERACTIVE HERO CARDS
+    local HeroRow = mk("Frame", { BackgroundTransparency = 1, Position = UDim2.fromScale(0, 0), Size = UDim2.fromScale(1, 0.13) }, MainArea)
     mk("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 8) }, HeroRow)
     local function mkHeroBtn(title, accent, onClick)
-        local f = mk("TextButton", { AutoButtonColor = true, BackgroundColor3 = VC.Card, BorderSizePixel = 0, Size = UDim2.new(0.25, -6, 1, 0), Text = "" }, HeroRow)
-        addCorner(f, 8); addStroke(f, accent or VC.Stroke, 1.1)
-        mk("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(10, 5), Size = UDim2.new(1, -20, 0, 14), Font = Enum.Font.GothamBold, Text = title, TextColor3 = VC.Muted, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, f)
-        local val = mk("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(10, 21), Size = UDim2.new(1, -20, 0, 24), Font = Enum.Font.GothamBold, Text = "--", TextColor3 = VC.Text, TextSize = 18, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, f)
-        local sub = mk("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(10, 46), Size = UDim2.new(1, -20, 0, 14), Font = Enum.Font.GothamMedium, Text = "", TextColor3 = VC.SubText, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, f)
+        local f = mk("TextButton", { AutoButtonColor = true, BackgroundColor3 = VC.Card, BorderSizePixel = 0, Size = UDim2.new(0.25, -6, 1, 0), Text = "", ClipsDescendants = true }, HeroRow)
+        addCorner(f, 7); addStroke(f, accent or VC.Stroke, 1.1)
+        mk("TextLabel", { BackgroundTransparency = 1, Position = UDim2.new(0, 9, 0.06, 0), Size = UDim2.new(1, -18, 0.24, 0), Font = Enum.Font.GothamBold, Text = title, TextColor3 = VC.Muted, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, f)
+        local val = mk("TextLabel", { BackgroundTransparency = 1, Position = UDim2.new(0, 9, 0.30, 0), Size = UDim2.new(1, -18, 0.40, 0), Font = Enum.Font.GothamBold, Text = "--", TextColor3 = VC.Text, TextSize = 18, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, f)
+        local sub = mk("TextLabel", { BackgroundTransparency = 1, Position = UDim2.new(0, 9, 0.70, 0), Size = UDim2.new(1, -18, 0.22, 0), Font = Enum.Font.GothamMedium, Text = "", TextColor3 = VC.SubText, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, f)
         U.addConn(f.Activated:Connect(function() if onClick then task.spawn(onClick) end end))
         return f, val, sub
     end
 
-    -- Hero 1: Klik untuk langsung tarik kredit bank (TakeLoan) jika ada limit tersedia
     _, V.CashVal, V.CashSub = mkHeroBtn("CASH AKTIF (KLIK: TARIK LOAN)", VC.Green, function()
         local st = U.getFreshState()
         if not st then return end
@@ -5169,7 +5172,6 @@ do
         Vis.refreshAll(Runtime.LatestState)
     end)
 
-    -- PATCH 2 — Hero 2: Klik untuk GoPublic IPO jika >= $1M (atau 2x klik dalam 4 detik untuk konfirmasi SellEmpire)
     local sellConfirmUntil = 0
     _, V.WorthVal, V.WorthSub = mkHeroBtn("GROUP WORTH (KLIK: IPO / 2x SELL)", VC.Blue, function()
         local st = U.getFreshState()
@@ -5198,7 +5200,6 @@ do
         Vis.refreshAll(Runtime.LatestState)
     end)
 
-    -- Hero 3: Klik untuk langsung optimalkan harga toko & upgrade unit gelombang
     _, V.ProfitVal, V.ProfitSub = mkHeroBtn("PROFIT/TICK (KLIK: PRICE+UPG)", VC.Gold, function()
         local st = U.getFreshState()
         if not st then return end
@@ -5210,7 +5211,6 @@ do
         Vis.refreshAll(Runtime.LatestState)
     end)
 
-    -- Hero 4: Klik untuk langsung sync state + refresh market
     local tickCard, tickV, tickS = mkHeroBtn("NEXT TICK (KLIK: SYNC STATE)", VC.Purple, function()
         local st = U.safeInvoke("GetState")
         if type(st) == "table" and type(Runtime.OnStateRefreshed) == "function" then Runtime.OnStateRefreshed(st) end
@@ -5219,28 +5219,27 @@ do
         Vis.refreshAll(Runtime.LatestState)
     end)
     V.TickVal, V.TickSub = tickV, tickS
-    local tTrack = mk("Frame", { BackgroundColor3 = VC.Black, BorderSizePixel = 0, AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 10, 1, -4), Size = UDim2.new(1, -20, 0, 4), ClipsDescendants = true }, tickCard)
+    local tTrack = mk("Frame", { BackgroundColor3 = VC.Black, BorderSizePixel = 0, AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 9, 1, -3), Size = UDim2.new(1, -18, 0, 3), ClipsDescendants = true }, tickCard)
     addCorner(tTrack, 2)
     V.TickBar = mk("Frame", { BackgroundColor3 = VC.Green, BorderSizePixel = 0, Size = UDim2.fromScale(0, 1) }, tTrack)
 
-    -- ROW 2: Live Bot Activity Banner + Interactive Quick Preset Switcher Bar
-    local ActCard = mkCard(Body, nil, VC.Blue, 2)
-    V.ActPhase = mk("TextLabel", { LayoutOrder = 1, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 18), Font = Enum.Font.GothamBold, Text = Runtime.BotActivity.phaseText, TextColor3 = Runtime.BotActivity.phaseColor, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, ActCard)
-    V.ActAction = mk("TextLabel", { LayoutOrder = 2, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 18), Font = Enum.Font.GothamSemibold, Text = Runtime.BotActivity.actionText, TextColor3 = VC.Text, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, ActCard)
-    V.ActProgress = mk("TextLabel", { LayoutOrder = 3, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 15), Font = Enum.Font.GothamMedium, Text = Runtime.BotActivity.progressText, TextColor3 = VC.Muted, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, ActCard)
+    -- BAND 2 (14.2% -> 30.2%): LIVE ACTIVITY + QUICK PRESET BAR
+    local ActCard = mkFitCard(MainArea, nil, VC.Blue, UDim2.fromScale(0, 0.142), UDim2.fromScale(1, 0.160))
+    V.ActPhase = mk("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromScale(0, 0), Size = UDim2.new(0.48, -4, 0, 16), Font = Enum.Font.GothamBold, Text = Runtime.BotActivity.phaseText, TextColor3 = Runtime.BotActivity.phaseColor, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, ActCard)
+    V.ActProgress = mk("TextLabel", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0), Position = UDim2.fromScale(1, 0), Size = UDim2.new(0.52, -4, 0, 16), Font = Enum.Font.GothamMedium, Text = Runtime.BotActivity.progressText, TextColor3 = VC.Muted, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Right, TextTruncate = Enum.TextTruncate.AtEnd }, ActCard)
+    V.ActAction = mk("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(0, 18), Size = UDim2.new(1, 0, 0, 16), Font = Enum.Font.GothamSemibold, Text = Runtime.BotActivity.actionText, TextColor3 = VC.Text, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, ActCard)
 
-    -- Interactive Quick Preset Switcher Bar (Proportional Widths)
-    local PresetBar = mk("Frame", { LayoutOrder = 4, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 28) }, ActCard)
+    local PresetBar = mk("Frame", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(0, 1), Position = UDim2.fromScale(0, 1), Size = UDim2.new(1, 0, 0, 26) }, ActCard)
     mk("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6) }, PresetBar)
-    mkFlexBtn(PresetBar, "◀", VC.SubCard, UDim2.new(0.06, -4, 1, 0), function()
+    mkFlexBtn(PresetBar, "◀", VC.SubCard, UDim2.new(0.055, -4, 1, 0), function()
         visPresetIdx = ((visPresetIdx - 2) % #Presets) + 1
         Vis.syncButtons()
     end)
-    V.BtnPresetApply = mkFlexBtn(PresetBar, "▶ Aktifkan: " .. Presets[visPresetIdx].name, VC.Blue, UDim2.new(0.56, -4, 1, 0), function()
+    V.BtnPresetApply = mkFlexBtn(PresetBar, "▶ Pakai: " .. Presets[visPresetIdx].name, VC.Blue, UDim2.new(0.57, -4, 1, 0), function()
         UIKit.applyPreset(Presets[visPresetIdx])
         Vis.syncButtons()
     end)
-    mkFlexBtn(PresetBar, "▶", VC.SubCard, UDim2.new(0.06, -4, 1, 0), function()
+    mkFlexBtn(PresetBar, "▶", VC.SubCard, UDim2.new(0.055, -4, 1, 0), function()
         visPresetIdx = (visPresetIdx % #Presets) + 1
         Vis.syncButtons()
     end)
@@ -5250,21 +5249,21 @@ do
         Vis.syncButtons()
     end)
 
-    -- ROW 3: Two-Column Interactive Workspace (All Buttons Proportional!)
-    local Grid = mk("Frame", { LayoutOrder = 3, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y }, Body)
-    local LeftCol = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(0.5, -5, 0, 0), AutomaticSize = Enum.AutomaticSize.Y }, Grid)
-    mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 10) }, LeftCol)
-    local RightCol = mk("Frame", { BackgroundTransparency = 1, Position = UDim2.new(0.5, 5, 0, 0), Size = UDim2.new(0.5, -5, 0, 0), AutomaticSize = Enum.AutomaticSize.Y }, Grid)
-    mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 10) }, RightCol)
+    -- BAND 3 (31.4% -> 100%): TWO-COLUMN FULL-FIT WORKSPACE (ZERO SCROLL)
+    local Grid = mk("Frame", { BackgroundTransparency = 1, Position = UDim2.fromScale(0, 0.314), Size = UDim2.fromScale(1, 0.686) }, MainArea)
+    local LeftCol = mk("Frame", { BackgroundTransparency = 1, Position = UDim2.fromScale(0, 0), Size = UDim2.new(0.5, -4, 1, 0) }, Grid)
+    local RightCol = mk("Frame", { BackgroundTransparency = 1, Position = UDim2.new(0.5, 4, 0, 0), Size = UDim2.new(0.5, -4, 1, 0) }, Grid)
 
-    -- LEFT 1: Group & Subsidiaries (Interactive Switch + Proportional Fund/Found)
-    local SubCard = mkCard(LeftCol, "GRUP & SUBSIDIARI (KLIK BARIS UNTUK SWITCH)", VC.Stroke, 1)
+    -- LEFT TOP (60%): Group & Subsidiaries (7 proportional rows — zero scroll!)
+    local SubCard = mkFitCard(LeftCol, "GRUP & SUBSIDIARI (KLIK BARIS UNTUK SWITCH)", VC.Stroke, UDim2.fromScale(0, 0), UDim2.new(1, 0, 0.60, -3))
+    local SubList = mk("Frame", { BackgroundTransparency = 1, Position = UDim2.fromOffset(0, 17), Size = UDim2.new(1, 0, 1, -47) }, SubCard)
+    mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 2) }, SubList)
     V.SubRows = {}
     for i = 1, 7 do
-        local rowBtn = mk("TextButton", { LayoutOrder = i, Visible = false, AutoButtonColor = true, BackgroundColor3 = VC.SubCard, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 32), Text = "" }, SubCard)
-        addCorner(rowBtn, 6); local st = addStroke(rowBtn, VC.Stroke, 1)
-        local lName = mk("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(8, 0), Size = UDim2.new(0.46, -8, 1, 0), Font = Enum.Font.GothamBold, Text = "", TextColor3 = VC.Text, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, rowBtn)
-        local lMeta = mk("TextLabel", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -8, 0, 0), Size = UDim2.new(0.54, -8, 1, 0), Font = Enum.Font.GothamMedium, Text = "", TextColor3 = VC.SubText, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Right, TextTruncate = Enum.TextTruncate.AtEnd }, rowBtn)
+        local rowBtn = mk("TextButton", { LayoutOrder = i, Visible = false, AutoButtonColor = true, BackgroundColor3 = VC.SubCard, BorderSizePixel = 0, Size = UDim2.new(1, 0, 1 / 7, -2), Text = "" }, SubList)
+        addCorner(rowBtn, 5); local st = addStroke(rowBtn, VC.Stroke, 1)
+        local lName = mk("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(7, 0), Size = UDim2.new(0.46, -7, 1, 0), Font = Enum.Font.GothamBold, Text = "", TextColor3 = VC.Text, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, rowBtn)
+        local lMeta = mk("TextLabel", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -7, 0, 0), Size = UDim2.new(0.54, -7, 1, 0), Font = Enum.Font.GothamMedium, Text = "", TextColor3 = VC.SubText, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Right, TextTruncate = Enum.TextTruncate.AtEnd }, rowBtn)
         local entry = { btn = rowBtn, stroke = st, nameLbl = lName, metaLbl = lMeta, targetId = nil }
         V.SubRows[i] = entry
         U.addConn(rowBtn.Activated:Connect(function()
@@ -5279,7 +5278,7 @@ do
             end
         end))
     end
-    local SubActRow = mk("Frame", { LayoutOrder = 10, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 28) }, SubCard)
+    local SubActRow = mk("Frame", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(0, 1), Position = UDim2.fromScale(0, 1), Size = UDim2.new(1, 0, 0, 26) }, SubCard)
     mk("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6) }, SubActRow)
     mkFlexBtn(SubActRow, "💸 Fund / Sweep Subs", VC.Blue, UDim2.new(0.5, -3, 1, 0), Auto.manualFundAllSubs)
     mkFlexBtn(SubActRow, "🏗️ Found Sub (ME 15%)", VC.Green, UDim2.new(0.5, -3, 1, 0), function()
@@ -5289,10 +5288,12 @@ do
         if not ok and msg then U.pushLog("FoundSub: " .. tostring(msg)) end
     end)
 
-    -- LEFT 2: Boardroom, Rival & Market/Proxy Interactive Controls (Proportional!)
-    local BrdCard = mkCard(LeftCol, "BOARDROOM, MARKET & PROXY (INTERAKTIF)", VC.Stroke, 2)
-    V.BoardText = mk("TextLabel", { LayoutOrder = 1, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, Font = Enum.Font.GothamBold, Text = "Directors: --", TextColor3 = VC.SubText, TextSize = 12, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left }, BrdCard)
-    V.RivalRow = mk("Frame", { LayoutOrder = 2, Visible = false, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 28) }, BrdCard)
+    -- LEFT BOTTOM (40%): Boardroom, Rival & Market/Proxy
+    local BrdCard = mkFitCard(LeftCol, "BOARDROOM, MARKET & PROXY (INTERAKTIF)", VC.Stroke, UDim2.new(0, 0, 0.60, 3), UDim2.new(1, 0, 0.40, -3))
+    local BrdBody = mk("Frame", { BackgroundTransparency = 1, Position = UDim2.fromOffset(0, 17), Size = UDim2.new(1, 0, 1, -47) }, BrdCard)
+    mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 3) }, BrdBody)
+    V.BoardText = mk("TextLabel", { LayoutOrder = 1, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 15), Font = Enum.Font.GothamBold, Text = "Directors: --", TextColor3 = VC.SubText, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, BrdBody)
+    V.RivalRow = mk("Frame", { LayoutOrder = 2, Visible = false, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 22) }, BrdBody)
     mk("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6) }, V.RivalRow)
     V.BtnRivalBuy = mkFlexBtn(V.RivalRow, "🦈 Buyout Rival", VC.Red, UDim2.new(0.5, -3, 1, 0), function()
         if U.safeInvoke("RivalAction", "buy") == true then U.pushLog("Visualizer: Rival Buyout sukses!") end
@@ -5300,10 +5301,10 @@ do
     V.BtnRivalAd = mkFlexBtn(V.RivalRow, "📢 Rival Ads", VC.Gold, UDim2.new(0.5, -3, 1, 0), function()
         if U.safeInvoke("RivalAction", "ads") == true then U.pushLog("Visualizer: Rival Ad Campaign sukses!") end
     end)
+    V.MarketText = mk("TextLabel", { LayoutOrder = 3, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 15), Font = Enum.Font.GothamMedium, Text = "NPC Swing: --", TextColor3 = VC.SubText, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, BrdBody)
+    V.ProxyText = mk("TextLabel", { LayoutOrder = 4, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 15), Font = Enum.Font.GothamMedium, Text = "Proxy Hold: --", TextColor3 = VC.Gold, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, BrdBody)
 
-    V.MarketText = mk("TextLabel", { LayoutOrder = 3, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, Font = Enum.Font.GothamMedium, Text = "NPC Swing: --", TextColor3 = VC.SubText, TextSize = 11, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left }, BrdCard)
-    V.ProxyText = mk("TextLabel", { LayoutOrder = 4, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, Font = Enum.Font.GothamMedium, Text = "Proxy Hold: --", TextColor3 = VC.Gold, TextSize = 11, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left }, BrdCard)
-    local MktBtnRow = mk("Frame", { LayoutOrder = 5, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 28) }, BrdCard)
+    local MktBtnRow = mk("Frame", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(0, 1), Position = UDim2.fromScale(0, 1), Size = UDim2.new(1, 0, 0, 26) }, BrdCard)
     mk("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6) }, MktBtnRow)
     V.BtnStocks = mkFlexBtn(MktBtnRow, "NPC Swing: OFF", VC.SubCard, UDim2.new(0.5, -3, 1, 0), function()
         local nxt = not Settings.AutoStocks
@@ -5316,15 +5317,18 @@ do
         Vis.syncButtons()
     end)
 
-    -- RIGHT 1: Empire $1.2T Gate, Loan & Interactive Projection (Proportional!)
-    local EmpCard = mkCard(RightCol, "EMPIRE $1.2T GATE, UTANG & PROYEKSI", VC.Stroke, 1)
-    V.GateLbl = mk("TextLabel", { LayoutOrder = 1, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 16), Font = Enum.Font.GothamBold, Text = "Gate $1.2T: --", TextColor3 = VC.Purple, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, EmpCard)
-    _, V.GateBar = mkBar(EmpCard, 2, VC.Purple, 8)
-    V.MegaLbl = mk("TextLabel", { LayoutOrder = 3, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 16), Font = Enum.Font.GothamMedium, Text = "Megaprojects: 0/24 · Legacy: --", TextColor3 = VC.SubText, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, EmpCard)
-    V.LoanLbl = mk("TextLabel", { LayoutOrder = 4, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 16), Font = Enum.Font.GothamMedium, Text = "Utang Bank: -- / --", TextColor3 = VC.SubText, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, EmpCard)
-    _, V.LoanBar = mkBar(EmpCard, 5, VC.Gold, 7)
+    -- RIGHT TOP (60%): Empire $1.2T Gate, Loan & Interactive Projection
+    local EmpCard = mkFitCard(RightCol, "EMPIRE $1.2T GATE, UTANG & PROYEKSI", VC.Stroke, UDim2.fromScale(0, 0), UDim2.new(1, 0, 0.60, -3))
+    local EmpBody = mk("Frame", { BackgroundTransparency = 1, Position = UDim2.fromOffset(0, 16), Size = UDim2.new(1, 0, 1, -46) }, EmpCard)
+    mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 3) }, EmpBody)
 
-    local FinBtnRow = mk("Frame", { LayoutOrder = 6, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 26) }, EmpCard)
+    V.GateLbl = mk("TextLabel", { LayoutOrder = 1, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 14), Font = Enum.Font.GothamBold, Text = "Gate $1.2T: --", TextColor3 = VC.Purple, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, EmpBody)
+    _, V.GateBar = mkBar(EmpBody, 2, VC.Purple, 6)
+    V.MegaLbl = mk("TextLabel", { LayoutOrder = 3, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 13), Font = Enum.Font.GothamMedium, Text = "Megaprojects: 0/24 · Legacy: --", TextColor3 = VC.SubText, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, EmpBody)
+    V.LoanLbl = mk("TextLabel", { LayoutOrder = 4, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 14), Font = Enum.Font.GothamMedium, Text = "Utang Bank: -- / --", TextColor3 = VC.SubText, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, EmpBody)
+    _, V.LoanBar = mkBar(EmpBody, 5, VC.Gold, 6)
+
+    local FinBtnRow = mk("Frame", { LayoutOrder = 6, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 23) }, EmpBody)
     mk("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 5) }, FinBtnRow)
     mkFlexBtn(FinBtnRow, "💳 Tarik Loan", VC.SubCard, UDim2.new(0.333, -3.4, 1, 0), function()
         local st = U.getFreshState()
@@ -5340,11 +5344,11 @@ do
         Vis.syncButtons()
     end)
 
-    V.RankLbl = mk("TextLabel", { LayoutOrder = 7, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 16), Font = Enum.Font.GothamBold, Text = "Rank: --", TextColor3 = VC.Green, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, EmpCard)
-    _, V.RankBar = mkBar(EmpCard, 8, VC.Green, 7)
-    V.ProjOut = mk("TextLabel", { LayoutOrder = 9, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, Font = Enum.Font.GothamBold, Text = "Proyeksi +60 Tick: --", TextColor3 = VC.Text, TextSize = 13, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left }, EmpCard)
+    V.RankLbl = mk("TextLabel", { LayoutOrder = 7, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 14), Font = Enum.Font.GothamBold, Text = "Rank: --", TextColor3 = VC.Green, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, EmpBody)
+    _, V.RankBar = mkBar(EmpBody, 8, VC.Green, 6)
+    V.ProjOut = mk("TextLabel", { LayoutOrder = 9, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 15), Font = Enum.Font.GothamBold, Text = "Proyeksi +60 Tick: --", TextColor3 = VC.Text, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, EmpBody)
 
-    local ProjBtnRow = mk("Frame", { LayoutOrder = 10, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 26) }, EmpCard)
+    local ProjBtnRow = mk("Frame", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(0, 1), Position = UDim2.fromScale(0, 1), Size = UDim2.new(1, 0, 0, 26) }, EmpCard)
     mk("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 5) }, ProjBtnRow)
     V.ProjModeBtn = mkFlexBtn(ProjBtnRow, "Mode: Linear", VC.Blue, UDim2.new(0.28, -4, 1, 0), function()
         local nxt = (Settings.ProjMode == "Linear") and "Trend" or "Linear"
@@ -5360,13 +5364,13 @@ do
         end)
     end
 
-    -- RIGHT 2: Live Log Feed + Proportional Quick Actions
-    local LogCard = mkCard(RightCol, "LIVE ACTIVITY LOGS", VC.Stroke, 2)
-    V.LogText = mk("TextLabel", { LayoutOrder = 1, BackgroundColor3 = VC.Black, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 134), Font = Enum.Font.Code, Text = "[Ready] Menunggu aktivitas...", TextColor3 = VC.SubText, TextSize = 11, LineHeight = 1.15, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top }, LogCard)
-    addCorner(V.LogText, 6); addStroke(V.LogText, VC.Stroke, 1)
-    mk("UIPadding", { PaddingTop = UDim.new(0, 6), PaddingBottom = UDim.new(0, 6), PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8) }, V.LogText)
+    -- RIGHT BOTTOM (40%): Live Log Feed + Proportional Quick Actions
+    local LogCard = mkFitCard(RightCol, "LIVE ACTIVITY LOGS", VC.Stroke, UDim2.new(0, 0, 0.60, 3), UDim2.new(1, 0, 0.40, -3))
+    local LogWrap = mk("Frame", { BackgroundColor3 = VC.Black, BorderSizePixel = 0, ClipsDescendants = true, Position = UDim2.fromOffset(0, 17), Size = UDim2.new(1, 0, 1, -47) }, LogCard)
+    addCorner(LogWrap, 5); addStroke(LogWrap, VC.Stroke, 1)
+    V.LogText = mk("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(6, 4), Size = UDim2.new(1, -12, 1, -8), Font = Enum.Font.Code, Text = "[Ready] Menunggu aktivitas...", TextColor3 = VC.SubText, TextSize = 10, LineHeight = 1.12, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top }, LogWrap)
 
-    local LogBtnRow = mk("Frame", { LayoutOrder = 2, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 28) }, LogCard)
+    local LogBtnRow = mk("Frame", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(0, 1), Position = UDim2.fromScale(0, 1), Size = UDim2.new(1, 0, 0, 26) }, LogCard)
     mk("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6) }, LogBtnRow)
     mkFlexBtn(LogBtnRow, "🔄 Refresh State", VC.Blue, UDim2.new(0.5, -3, 1, 0), function()
         local st = U.safeInvoke("GetState")
@@ -5727,7 +5731,7 @@ local function acceptNewState(newState)
 end
 Runtime.OnStateRefreshed = acceptNewState
 
--- Auto-Load Per-Account Config on Startup (+ Patch 3 Sync Dropdown)
+-- Auto-Load Per-Account Config on Startup (+ Sync Dropdown)
 pcall(ConfigMgr.load, UIControls, UIKit.Main, UIKit.updateResponsiveScale, false)
 UIKit.syncPostSettingChange()
 if type(UIKit.syncPresetDropdown) == "function" then pcall(UIKit.syncPresetDropdown, Runtime.ActivePresetName) end
@@ -5926,6 +5930,7 @@ local function cleanup()
 
     UIKit.dropAllTempConns()
     UIKit.disconnectViewport()
+    if type(Vis.disconnectViewport) == "function" then Vis.disconnectViewport() end
     for _, page in pairs(UIKit.TabPages) do
         if page and page.Parent then page.ScrollingEnabled = true end
     end
@@ -5939,4 +5944,4 @@ end
 
 Env.__CorporateHubCleanup = cleanup
 U.addConn(UIKit.CloseBtn.Activated:Connect(cleanup))
--- === SELESAI: GABUNGKAN PART 1/4 -> PART 2/4 -> PART 3/4 -> PART 4/4 (COMPLETE FINAL) ===
+-- === SELESAI: GABUNGKAN PART 1/4 + PART 2/4 + PART 3/4 (COMPLETE FINAL) + PART 4/4 (FULL-FIT EDITION) ===
