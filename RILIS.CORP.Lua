@@ -1,16 +1,17 @@
 --[[
-    CORPORATE: Business Empire - Full Auto Manager Hub (Part 1: High-Speed Core Engine)
+    CORPORATE: Business Empire - Full Auto Manager Hub (Part 1: Final Audited High-Speed Core Engine)
     - 100% Verified 1:1 against Shared.Config, PageMarket, PageBoardroom, PageGroup, PageEmpire & ClientMain
     - Zero external dependencies (Pure Luau UI, 100% Universal Executor Support, 0 FPS Drop)
     - Per-Account Config Isolation: CorporateHub_Config_<UserId>.json (Multi-Instance & Proxy Safe)
-    - $1.2T Empire Gate: Megaprojects & MainNeedsEmpireCash strictly wait until Group Worth >= $1.2T
+    - $1.2T Empire Gate: Megaprojects & MainNeedsEmpireCash strictly wait until Group Worth >= $1.2T;
+      AutoBuild, AutoUpgrade, BuyResearch, Stock & FundSubs all respect MainNeedsEmpireCash uniformly
     - Non-Blocking Tier Saving: Never freezes AutoUpgrade or AutoFundSubs; max 8-tick wait when >= 65% funded
-    - Turbo Expansion Engine: 10x burst build (0.8s cd), 0.4s replace cooldown, 6s active sub cycle,
-      uncapped Smart Seed (up to 25% Main cash), and all-subs parallel funding
-    - REGION_POOL Anti-Saturation: Caps store capacity per product to world pool, prioritizes Pharma & Energy
-      margins, then pivots to Smart City (Property T6) to push Group Worth to $1.2T without pool decay
+    - Stale-Safe Turbo Expansion: 10x burst build (0.8s cd, verifies LastStateTime per step against >300ms ping),
+      0.4s replace cooldown, 6s active sub cycle, uncapped Smart Seed (up to 25% Main cash), all-subs funding
+    - Tier-Aware REGION_POOL Anti-Saturation: Filters out low-pool products at high tiers, fills Pharma & Energy
+      retail pools >= 90% first, then pivots to Smart City (Property T6) without pool decay
     - Exact 2-Way TransferCash(fromId, toId, amt), Auto IPO (bool/table safe), 3-4 Director Mood Engine,
-      One-Shot NPC Swing (Zero DCA), Audited Proxy Whitelist Buyer, and Smart 100% Leverage
+      One-Shot NPC Swing (Zero DCA), Audited Proxy Whitelist Buyer (12x step-down), Smart 100% Leverage
 ]]
 
 -- Cleanup previous instance if re-executed
@@ -517,9 +518,10 @@ local function getFreshState()
     return nil
 end
 
+-- Fix #3: Polling cepat 0.05s dengan cap 0.55s agar tahan ping >300ms di Redfinger/MuMu
 local function waitForStateUpdate(prevTime, maxWait, expectedCid)
     local waited = 0
-    local cap = maxWait or 0.40
+    local cap = maxWait or 0.55
     while Runtime.Alive and waited < cap do
         local cur = Runtime.LatestState
         if Runtime.LastStateTime > prevTime and type(cur) == "table" then
@@ -527,8 +529,8 @@ local function waitForStateUpdate(prevTime, maxWait, expectedCid)
                 return cur
             end
         end
-        task.wait(0.06)
-        waited = waited + 0.06
+        task.wait(0.05)
+        waited = waited + 0.05
     end
     local cur = Runtime.LatestState
     if type(cur) == "table" and (not expectedCid or tostring(cur.companyId) == expectedCid) then
@@ -705,7 +707,7 @@ function ConfigMgr.save(mainFrame, silent)
     end
 
     local payload = {
-        version = 17,
+        version = 18,
         userId = USER_ID_TAG,
         settings = {},
         panelSize = mainFrame and { mainFrame.Size.X.Offset, mainFrame.Size.Y.Offset } or nil,
@@ -852,7 +854,7 @@ function ConfigMgr.load(uiControls, mainFrame, updateScaleFn, forceLoad)
 end
 
 -- ==========================================
--- SHARED SYNCHRONIZED LOGIC HELPERS (ANTI-PENALTY + WORLD POOL CAP + SMART CITY WORTH PUSH)
+-- SHARED SYNCHRONIZED LOGIC HELPERS (TIER-AWARE POOL CAP + ANTI-SATURATION + SMART CITY GATE)
 -- ==========================================
 local LogicHelper = {}
 LogicHelper.BestProductPriority = { "pharma", "energy", "auto", "luxury", "food", "electronics", "furniture", "apparel" }
@@ -881,48 +883,6 @@ function LogicHelper.getUnlockWorth(state)
     )
 end
 
--- Hitung total kapasitas demand dunia berdasarkan REGION_POOL * market * sum(region.demand)
-function LogicHelper.getWorldProductPoolCap(product)
-    local prodsCfg = GameConfig.Products or FallbackConfig.Products
-    local regsCfg = GameConfig.Regions or FallbackConfig.Regions
-    local basePool = tonumber(GameConfig.REGION_POOL) or 250000
-    local prodDef = product and prodsCfg[product] or nil
-    local marketMult = (prodDef and tonumber(prodDef.market)) or 1
-    local demandSum = 0
-    for _, reg in ipairs(LogicHelper.StoreRegionPriority) do
-        local rDef = regsCfg[reg]
-        demandSum = demandSum + ((rDef and tonumber(rDef.demand)) or 1.0)
-    end
-    -- Beri kelonggaran 1.35x untuk R&D Innovation + Brand Boost tanpa over-saturasi massal
-    return basePool * marketMult * demandSum * 1.35
-end
-
-function LogicHelper.getBestUnlockedProduct(worth, snap)
-    local prods = GameConfig.Products or FallbackConfig.Products
-    -- Prioritaskan produk margin tertinggi (pharma -> energy -> auto -> luxury) selama pool Store belum penuh
-    for _, pId in ipairs(LogicHelper.BestProductPriority) do
-        local def = prods[pId]
-        if def and (tonumber(def.unlock) or 0) <= worth then
-            if not snap or not snap.storeCapTotal then
-                return pId
-            end
-            local worldCap = LogicHelper.getWorldProductPoolCap(pId)
-            local usedStore = snap.storeCapTotal[pId] or 0
-            if usedStore < (worldCap * 0.92) then
-                return pId
-            end
-        end
-    end
-    -- Jika semua pool Store penuh, pharma di AS tetap tertinggi marginnya untuk kontrak + spot
-    if prods.pharma and (tonumber(prods.pharma.unlock) or 0) <= worth then
-        return "pharma"
-    end
-    if prods.energy and (tonumber(prods.energy.unlock) or 0) <= worth then
-        return "energy"
-    end
-    return "food"
-end
-
 function LogicHelper.getHighestUnlockedTier(kind, worth)
     local kindDef = getUnitKindDef(kind)
     if not kindDef or type(kindDef.tiers) ~= "table" then return 1, nil end
@@ -935,6 +895,83 @@ function LogicHelper.getHighestUnlockedTier(kind, worth)
         end
     end
     return bestIdx, bestDef
+end
+
+-- Hitung total kapasitas demand dunia berdasarkan REGION_POOL * market * sum(region.demand) * 1.35
+function LogicHelper.getWorldProductPoolCap(product)
+    local prodsCfg = GameConfig.Products or FallbackConfig.Products
+    local regsCfg = GameConfig.Regions or FallbackConfig.Regions
+    local basePool = tonumber(GameConfig.REGION_POOL) or 250000
+    local prodDef = product and prodsCfg[product] or nil
+    local marketMult = (prodDef and tonumber(prodDef.market)) or 1
+    local demandSum = 0
+    for _, reg in ipairs(LogicHelper.StoreRegionPriority) do
+        local rDef = regsCfg[reg]
+        demandSum = demandSum + ((rDef and tonumber(rDef.demand)) or 1.0)
+    end
+    return basePool * marketMult * demandSum * 1.35
+end
+
+-- Fix #2: Produk hanya layak dibuka retail-nya jika total worldPoolCap >= 75% kapasitas 1 Store Tier tertinggi
+-- Di Tier 6 (Store = $52M -> min pool $39M): hanya pharma ($99M) & energy ($413M) yang lolos (0 bocor ke food/auto!)
+function LogicHelper.isProductViableForTier(product, worth)
+    local _, highStoreDef = LogicHelper.getHighestUnlockedTier("store", worth)
+    local highStoreCap = (highStoreDef and tonumber(highStoreDef.capacity)) or 2000
+    local worldCap = LogicHelper.getWorldProductPoolCap(product)
+    return worldCap >= (highStoreCap * 0.75)
+end
+
+-- Fix #1: Pastikan seluruh retail inti yang layak (pharma & energy di T6) sudah penuh >= 90% sebelum boleh bangun Smart City
+function LogicHelper.areCoreRetailPoolsFull(worth, snap)
+    if type(snap) ~= "table" then return false end
+    local prods = GameConfig.Products or FallbackConfig.Products
+    local checkedAny = false
+
+    for _, pId in ipairs(LogicHelper.BestProductPriority) do
+        local def = prods[pId]
+        if def and (tonumber(def.unlock) or 0) <= worth and LogicHelper.isProductViableForTier(pId, worth) then
+            checkedAny = true
+            local worldCap = LogicHelper.getWorldProductPoolCap(pId)
+            local usedStore = snap.storeCapTotal[pId] or 0
+            local usedFac = snap.facCapTotal[pId] or 0
+            if usedStore < (worldCap * 0.90) or usedFac < (usedStore * 0.95) then
+                return false
+            end
+        end
+    end
+
+    return checkedAny
+end
+
+function LogicHelper.getBestUnlockedProduct(worth, snap)
+    local prods = GameConfig.Products or FallbackConfig.Products
+    for _, pId in ipairs(LogicHelper.BestProductPriority) do
+        local def = prods[pId]
+        if def and (tonumber(def.unlock) or 0) <= worth and LogicHelper.isProductViableForTier(pId, worth) then
+            if not snap or not snap.storeCapTotal then
+                return pId
+            end
+            local worldCap = LogicHelper.getWorldProductPoolCap(pId)
+            local usedStore = snap.storeCapTotal[pId] or 0
+            if usedStore < (worldCap * 0.92) then
+                return pId
+            end
+        end
+    end
+    -- Jika seluruh retail inti sudah penuh: pabrik pharma di AS tetap tertinggi marginnya (kontrak + spot)
+    if prods.pharma and (tonumber(prods.pharma.unlock) or 0) <= worth then
+        return "pharma"
+    end
+    if prods.energy and (tonumber(prods.energy.unlock) or 0) <= worth then
+        return "energy"
+    end
+    for _, pId in ipairs(LogicHelper.BestProductPriority) do
+        local def = prods[pId]
+        if def and (tonumber(def.unlock) or 0) <= worth then
+            return pId
+        end
+    end
+    return "food"
 end
 
 function LogicHelper.getDebtAmount(state)
@@ -2132,7 +2169,7 @@ do
 end
 
 -- ==========================================
--- TURBO SMART AUTO BUILD (NON-BLOCKING SAVING + ANTI-SATURATION + SMART CITY WORTH PUSH)
+-- TURBO SMART AUTO BUILD (FIX #1 SMART CITY GATE + FIX #2 TIER-AWARE POOL + FIX #3 STALE-SAFE BURST + FIX #4 EMPIRE GUARD)
 -- ==========================================
 local function runSingleAutoBuildPass(state)
     if type(state) ~= "table" then return false end
@@ -2219,18 +2256,20 @@ local function runSingleAutoBuildPass(state)
             end
         end
 
-        -- 2. Buka Store HANYA jika produk punya surplus pabrik DAN pool dunia produk itu belum penuh (anti over-saturasi)
+        -- 2. Buka Store HANYA jika produk layak untuk Tier ini, punya surplus pabrik, DAN pool dunia belum penuh
         local unpairedProd, unpairedSurplus = nil, 0
         if not starvedProd then
             for _, pId in ipairs(LogicHelper.BestProductPriority) do
-                local freeFac = (snap.facCapTotal[pId] or 0) - (snap.contractReqByProd[pId] or 0)
-                local sCap = snap.storeCapTotal[pId] or 0
-                local worldPoolCap = LogicHelper.getWorldProductPoolCap(pId)
-                local poolRoom = worldPoolCap - sCap
-                local gap = math.min(freeFac - sCap, poolRoom)
-                if gap > 500 and gap > unpairedSurplus then
-                    unpairedProd = pId
-                    unpairedSurplus = gap
+                if LogicHelper.isProductViableForTier(pId, worth) then
+                    local freeFac = (snap.facCapTotal[pId] or 0) - (snap.contractReqByProd[pId] or 0)
+                    local sCap = snap.storeCapTotal[pId] or 0
+                    local worldPoolCap = LogicHelper.getWorldProductPoolCap(pId)
+                    local poolRoom = worldPoolCap - sCap
+                    local gap = math.min(freeFac - sCap, poolRoom)
+                    if gap > 500 and gap > unpairedSurplus then
+                        unpairedProd = pId
+                        unpairedSurplus = gap
+                    end
                 end
             end
         end
@@ -2254,13 +2293,14 @@ local function runSingleAutoBuildPass(state)
                 targetRegion = mediaReg
                 targetProd = nil
             else
-                -- 3. Setelah pool Store Pharma & Energy penuh: bangun Smart City (Property T6 $950M, aset 3x lipat tanpa limit pool)
-                --    atau Pabrik Pharma/Energy (AS) untuk margin kontrak + spot
+                -- Fix #1: Smart City (Property T6) HANYA boleh dibangun setelah retail inti (Pharma & Energy) >= 90% penuh!
+                local coreRetailFull = LogicHelper.areCoreRetailPoolsFull(worth, snap)
                 local propHighTier, propHighDef = LogicHelper.getHighestUnlockedTier("property", worth)
                 local propCost = (propHighDef and tonumber(propHighDef.cost)) or 950000000
                 local maxPropsAllowed = math.floor(maxUnits * 0.45)
 
                 if Settings.AutoBuildMode == "Smart"
+                    and coreRetailFull
                     and propHighTier >= 6
                     and spendable >= propCost
                     and (snap.totalProps or 0) < maxPropsAllowed then
@@ -2295,7 +2335,7 @@ local function runSingleAutoBuildPass(state)
                     local bpFree = (snap.facCapTotal[bestProd] or 0) - (snap.contractReqByProd[bestProd] or 0)
                     local bpUsed = snap.storeCapTotal[bestProd] or 0
                     local bpPool = LogicHelper.getWorldProductPoolCap(bestProd)
-                    if (bpFree - bpUsed) > 500 and bpUsed < (bpPool * 0.92) then
+                    if (bpFree - bpUsed) > 500 and bpUsed < (bpPool * 0.92) and LogicHelper.isProductViableForTier(bestProd, worth) then
                         targetKind = "store"
                         targetRegion = LogicHelper.pickBestStoreRegion(snap, bestProd)
                         targetProd = bestProd
@@ -2369,7 +2409,7 @@ local function runSingleAutoBuildPass(state)
                 local canGenerateCash = (profitPerTick > 0) or (buildingCount > 0)
                 local ticksToGoal = (profitPerTick > 0) and ((goalCost - spendable) / profitPerTick) or math.huge
 
-                -- Cabut rem 90 tick / ownedAtMax >= 4: hanya tunggu kalau tinggal <= 8 tick atau kas sudah >= 65% harga Tier naik
+                -- Non-blocking saving: hanya tunggu kalau tinggal <= 8 tick atau kas sudah >= 65% harga Tier naik
                 local shouldSaveForGoal = canGenerateCash and maxOwnedTier > 0 and (
                     isSlotFull
                     or totalUnits >= (maxUnits - 2)
@@ -2414,13 +2454,12 @@ local function runSingleAutoBuildPass(state)
 
     if isSlotFull then
         if Settings.AutoReplaceOld and bestSellCandidate and bestSellCandidate.tier < targetTier then
-            -- Replace cooldown 0.4s (sebelumnya 8s -> 20x lebih cepat ganti ke Tier 6!)
             if not onCooldown("AutoReplaceSell_" .. cid, 0.4) then
                 local prevTime = Runtime.LastStateTime
                 local sold = safeInvoke("SellUnit", bestSellCandidate.id)
                 if sold == true then
                     pushLog(string.format("[%s] Replaced T%d %s -> T%d", tostring(state.name or cid), bestSellCandidate.tier, tostring(bestSellCandidate.kind), targetTier))
-                    waitForStateUpdate(prevTime, 0.30, cid)
+                    waitForStateUpdate(prevTime, 0.55, cid)
                     return true
                 end
             end
@@ -2436,7 +2475,7 @@ local function runSingleAutoBuildPass(state)
         local detail = targetProd and (" " .. tostring(targetProd)) or ""
         local prefix = (state.isSub == true) and ("[" .. tostring(state.name or "Sub") .. "] ") or ""
         pushLog(string.format("%sAutoBuilt %s T%d (%s%s)", prefix, targetKind, targetTier, targetRegion, detail))
-        local updated = waitForStateUpdate(prevTime, 0.30, cid)
+        local updated = waitForStateUpdate(prevTime, 0.55, cid)
         LogicHelper.recordSubTelemetry(updated or state)
         return true
     else
@@ -2451,6 +2490,9 @@ end
 
 function Auto.autoBuild(state)
     if type(state) ~= "table" or LogicHelper.isCompanyListed(state) then return end
+    -- Fix #4: Seragamkan dengan Upgrade/Research/Stock/FundSubs -> tahan belanja Main saat kumpul dana Megaproject (>= $1.2T)
+    if state.isSub ~= true and Runtime.MainNeedsEmpireCash and Settings.AutoMegaproject then return end
+
     local cid = getCid(state)
     local cd = (Settings.ReservePct <= 0.001) and 0.8 or 2.0
     if onCooldown("AutoBuild_" .. cid, cd) then return end
@@ -2460,8 +2502,11 @@ function Auto.autoBuild(state)
     for _ = 1, maxBurst do
         if not Runtime.Alive or not Settings.AutoBuild then break end
         if type(curState) ~= "table" or getCid(curState) ~= cid then break end
+        local beforeTime = Runtime.LastStateTime
         local built = runSingleAutoBuildPass(curState)
         if not built then break end
+        -- Fix #3: Stop burst bila server belum mengirim state terbaru (anti double-build saat ping >300ms)
+        if Runtime.LastStateTime <= beforeTime then break end
         local latest = Runtime.LatestState
         if type(latest) == "table" and getCid(latest) == cid then
             curState = latest
@@ -2671,7 +2716,6 @@ function Auto.upgradeUnits(state)
     if spendable <= 0 then return end
     if onCooldown("UpgradeUnits_" .. cid, 2.0) then return end
 
-    -- Non-blocking: upgrade tetap jalan walau sedang nabung naik Tier (tidak membeku!)
     local snap = LogicHelper.buildCompanySnapshot(state)
     local skipObsolete = Settings.AutoBuild and Settings.AutoReplaceOld and (snap.maxOwnedTier >= 2) and (snap.totalUnits >= (snap.maxUnits - 5))
     local maxLvl = GameConfig.MAX_LEVEL or 5
@@ -2815,7 +2859,6 @@ do
     function Auto.buildMegaprojects(state)
         if type(state) ~= "table" or state.isSub == true then return end
 
-        -- Wajib tunggu Group Net Worth >= $1.2T sebelum memulai Megaprojects
         local grpWorth = math.max(tonumber(state.groupWorth) or 0, tonumber(state.netWorth) or 0)
         if grpWorth < EMPIRE_START_WORTH then
             Runtime.MainNeedsEmpireCash = false
@@ -3060,13 +3103,15 @@ do
         return false
     end
 
-    local function pickHarmoniousProduct(snap, kind, fallbackProd)
+    local function pickHarmoniousProduct(snap, kind, fallbackProd, worth)
         if kind == "store" then
             for _, pId in ipairs(LogicHelper.BestProductPriority) do
-                local freeFac = (snap.facCapTotal[pId] or 0) - (snap.contractReqByProd[pId] or 0)
-                local sCap = snap.storeCapTotal[pId] or 0
-                if (freeFac - sCap) > 500 and sCap < (LogicHelper.getWorldProductPoolCap(pId) * 0.92) then
-                    return pId
+                if LogicHelper.isProductViableForTier(pId, worth or 0) then
+                    local freeFac = (snap.facCapTotal[pId] or 0) - (snap.contractReqByProd[pId] or 0)
+                    local sCap = snap.storeCapTotal[pId] or 0
+                    if (freeFac - sCap) > 500 and sCap < (LogicHelper.getWorldProductPoolCap(pId) * 0.92) then
+                        return pId
+                    end
                 end
             end
         elseif kind == "factory" then
@@ -3323,7 +3368,7 @@ do
                     end
                     local prod = nil
                     if kind == "factory" or kind == "store" then
-                        local defaultHarmonious = pickHarmoniousProduct(snap, kind, bestProd)
+                        local defaultHarmonious = pickHarmoniousProduct(snap, kind, bestProd, worth)
                         prod = detectProductInText(low, defaultHarmonious)
                     end
                     local defReg = (kind == "factory") and "AS" or ((kind == "store") and LogicHelper.pickBestStoreRegion(snap, prod) or "NA")
@@ -3644,7 +3689,7 @@ do
             local prefix = (state.isSub == true) and ("[" .. tostring(state.name or "Sub") .. "] ") or ""
             local reason = isOverdraftEmergency and "anti-overdraft" or string.format("leverage %.0f%%", targetPct * 100)
             pushLog(string.format("%sTakeLoan +%s (%s)", prefix, formatMoney(rawNeed), reason))
-            waitForStateUpdate(prevStateTime, 0.45, cid)
+            waitForStateUpdate(prevStateTime, 0.55, cid)
         else
             setCooldown("TakeLoan_" .. cid, 20)
             if msg and not isLoanLimitErr(msg) then
@@ -3811,7 +3856,7 @@ function Auto.optimizeStorePrices(state)
 end
 
 -- ==========================================
--- SIMPLIFIED ONE-SHOT NPC SWING + AUDITED PROXY AUTO-BUYER
+-- SIMPLIFIED ONE-SHOT NPC SWING + AUDITED PROXY AUTO-BUYER (FIX #5: 12x STEP-DOWN)
 -- ==========================================
 local Stock = {}
 do
@@ -4222,13 +4267,13 @@ do
         end
 
         if soldAny then
-            waitForStateUpdate(prevStateTime, 0.40, cid)
+            waitForStateUpdate(prevStateTime, 0.45, cid)
         end
         return tradedAny
     end
 
     -- ==========================================
-    -- AUDITED PROXY STOCK AUTO-BUYER (WHITELIST, MAIN ONLY, PERMANENT HOLD)
+    -- AUDITED PROXY STOCK AUTO-BUYER (WHITELIST, MAIN ONLY, PERMANENT HOLD, 12x STEP-DOWN)
     -- ==========================================
     local function entryMatchesWhitelist(entry, wlTokens)
         local fields = {
@@ -4368,14 +4413,17 @@ do
                 local ok, r2, r3, r4 = false, nil, nil, nil
                 local tryAmt = spendDollars
 
-                for attempt = 1, 6 do
+                -- Fix #5: Step-down hingga 12x bagi 2 (sampai $100) agar kas $100M+ tetap tembus sisa float kecil
+                for attempt = 1, 12 do
                     ok, r2, r3, r4 = safeInvoke("BuyShares", target.key, tryAmt)
                     if ok == true then
                         break
                     end
-                    if attempt < 6 and tryAmt >= 200 and isFloatCapError(r2) then
-                        tryAmt = math.max(100, math.floor(tryAmt * 0.5))
-                        task.wait(0.06)
+                    if attempt < 12 and tryAmt > 100 and isFloatCapError(r2) then
+                        local nextAmt = math.max(100, math.floor(tryAmt * 0.5))
+                        if nextAmt == tryAmt then break end
+                        tryAmt = nextAmt
+                        task.wait(0.05)
                     else
                         break
                     end
@@ -4406,7 +4454,7 @@ do
         end
 
         if boughtAny then
-            local updated = waitForStateUpdate(prevStateTime, 0.45, cid)
+            local updated = waitForStateUpdate(prevStateTime, 0.55, cid)
             if not Runtime.IsCyclingSubs then
                 Stock.refreshMonitorUI(updated or state, Runtime.CachedMarket)
             end
@@ -4570,7 +4618,7 @@ do
             Runtime.SubCreatedAt[string.lower(subName)] = os.clock()
             Runtime.Cooldowns["CycleSubs"] = 0
             pushLog(string.format("Founded Sub (ME 15%%): %s (%s)", subName, formatMoney(totalCost)))
-            waitForStateUpdate(prevTime, 0.45)
+            waitForStateUpdate(prevTime, 0.55)
             return true, newSubId or subName
         end
         return false, errMsg
@@ -4815,7 +4863,6 @@ do
         local remainingBudget = fundBudget
         local rescueBudget = spendableMain
 
-        -- Danai semua subsidiari sekaligus dalam 1 pass (tidak dibatasi 2 per siklus)
         for i = 1, #candidates do
             local target = candidates[i]
             local isRescue = (target.prio >= 100)
@@ -4895,7 +4942,7 @@ do
                     Runtime.SubCreatedAt[string.lower(tostring(acq.name))] = os.clock()
                     Runtime.Cooldowns["CycleSubs"] = 0
                     pushLog(string.format("Acquired Sub: %s (%s)", tostring(acq.name), formatMoney(acq.cost)))
-                    waitForStateUpdate(prevTime, 0.45)
+                    waitForStateUpdate(prevTime, 0.55)
                     return
                 else
                     setCooldown("AutoBuySub", 20)
@@ -5052,7 +5099,6 @@ do
         local grp = state.group
         if type(grp) ~= "table" or type(grp.companies) ~= "table" or #grp.companies <= 1 then return end
 
-        -- Cycle cepat 6 detik saat masih ada Sub yang belum mentok, 14 detik setelah semua Sub mentok
         local anySubUnmaxed = false
         for _, comp in ipairs(grp.companies) do
             if type(comp) == "table" and comp.id and comp.isMain ~= true then
