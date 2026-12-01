@@ -4474,8 +4474,9 @@ function UIKit.applyPreset(preset)
     U.pushLog("Preset aktif (1x Klik): " .. Runtime.ActivePresetName)
 end
 -- === AKHIR PART 3 / 4 (COMPLETE FINAL — TEMPEL PART 4 / 4 TEPAT DI BAWAH BARIS INI) ===-- ==========================================
--- PART 4 / 4 (FULL-FIT VISUALIZER EDITION): 5 TAB UI LAWAS + FULL-FIT ZERO-SCROLL VISUALIZER + AUDITED MAIN LOOP
--- (Tempel tepat di bawah Part 3 / 4 Complete Final — Penutup Skrip Lengkap)
+-- ==========================================
+-- PART 4 / 4 (FULL-FIT + LIVE PROXY STOCK PICKER): 5 TAB UI LAWAS + LIVE PLAYER STOCK PICKER + FULL-FIT VISUALIZER + AUDITED MAIN LOOP
+-- (Tempel tepat di bawah Part 3 / 4 Proxy Buyer Fixed — Penutup Skrip Lengkap)
 -- ==========================================
 
 -- Shared Dump F9 Helper (dipakai oleh Tab Misc & Black-Screen Visualizer)
@@ -4561,11 +4562,14 @@ local function runFullDumpF9()
         end
     end
     if type(rawMarket) == "table" then
-        for _, e in ipairs(rawMarket) do
+        for _, e in pairs(rawMarket) do
             if type(e) == "table" and e.kind ~= "npc" then
-                print(string.format("Player/Proxy: key=%s sym=%s name=%s owner=%s price=%s avail=%s",
-                    tostring(e.key), tostring(e.sym), tostring(e.name), tostring(e.owner or e.ownerName or e.userId),
-                    U.formatSharePrice(e.price), tostring(e.available or e.floatShares or e.sharesLeft or e.float)))
+                print(string.format("Player/Proxy: key=%s id=%s sym=%s name=%s owner=%s price=%s avail=%s float=%s",
+                    tostring(e.key), tostring(e.id), tostring(e.sym), tostring(e.name),
+                    tostring(e.owner or e.ownerName or e.playerName or e.username or e.userId),
+                    U.formatSharePrice(e.price),
+                    tostring(e.available or e.floatShares or e.sharesLeft or e.forSale or e.freeShares),
+                    tostring(e.float)))
             end
         end
     end
@@ -4575,7 +4579,7 @@ local function runFullDumpF9()
 end
 
 -- ==========================================
--- UI LAWAS BAGIAN B: 5 TAB ASLI 100% UTUH (TERMASUK PRESET "GEMINI PRO" + SYNC DROPDOWN)
+-- UI LAWAS BAGIAN B: 5 TAB ASLI 100% UTUH + LIVE PLAYER / PROXY STOCK PICKER
 -- ==========================================
 do
     local PageAuto     = UIKit.Pages.Auto
@@ -4844,7 +4848,7 @@ do
         U.pushLog(U.safeInvoke("UpgradeAll") == true and "UpgradeAll executed!" or "UpgradeAll: tidak cukup cash / max")
     end)
 
-    -- === MARKET TAB ===
+    -- === MARKET TAB (+ LIVE PLAYER / PROXY STOCK PICKER) ===
     do
         local MarketCard = mk("Frame", { Name = "MarketMonitorCard", BackgroundColor3 = Theme.Header, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 56) }, PageMarket)
         addCorner(MarketCard, 8); addStroke(MarketCard, Theme.Accent, 1.2)
@@ -4885,11 +4889,12 @@ do
             if Runtime.VisualizerOpen and type(Vis.syncButtons) == "function" then pcall(Vis.syncButtons) end
         end, "AutoBuyProxy")
 
-        UIKit.addTextInput(PageMarket, "Whitelist 4 Akun Proxy (Pisah koma: Nama / Ticker / User / ID)", "cth: ProxyA, ProxyB, ProxyC, ProxyD", Settings.ProxyWhitelist,
+        UIKit.addTextInput(PageMarket, "Whitelist Akun Proxy (Manual / Auto-isi dari Daftar di Bawah)", "cth: ProxyA, ProxyB (atau klik daftar di bawah)", Settings.ProxyWhitelist,
             function(val)
                 Settings.ProxyWhitelist = val
                 Stock.resetProxyRetryCooldowns()
                 pcall(Stock.refreshMonitorUI, Runtime.LatestState)
+                if type(Stock.refreshProxyPicker) == "function" then pcall(Stock.refreshProxyPicker, false) end
             end,
             function(val)
                 Stock.resetProxyRetryCooldowns()
@@ -4900,6 +4905,295 @@ do
         UIKit.addSlider(PageMarket, "Alokasi Kas Main Borong Proxy (10% - 100%)", 0.10, 1.00, 0.05, Settings.ProxyAllocPct,
             function(v) local p = math.floor(v * 100 + 0.5); return p >= 100 and "100% (Max)" or string.format("%d%% Kas", p) end,
             Theme.Gold, function(v) Settings.ProxyAllocPct = v end, "ProxyAllocPct")
+
+        -- === LIVE PLAYER / PROXY STOCK PICKER CARD (LIHAT SEMUA ORANG YANG BISA DIBELI + 1-KLIK TARGET + BELI INSTAN) ===
+        do
+            local PICKER_FIELDS = {
+                "sym", "ticker", "name", "company", "owner", "ownerName",
+                "playerName", "player", "displayName", "username", "ceo",
+                "userId", "ownerId", "playerId", "uid", "companyId", "id", "key",
+            }
+            local manualBuyLock = false
+
+            local function rawMatchesToken(raw, tokLow)
+                for _, fn in ipairs(PICKER_FIELDS) do
+                    local fv = raw[fn]
+                    if fv ~= nil then
+                        local low = string.lower((tostring(fv):gsub("^%s+", ""):gsub("%s+$", "")))
+                        if low ~= "" then
+                            if low == tokLow then return true end
+                            local st = low:match("^[^:]+:(.+)$")
+                            if st and st == tokLow then return true end
+                        end
+                    end
+                end
+                return false
+            end
+
+            local function rawMatchesWl(raw, wl)
+                for _, fn in ipairs(PICKER_FIELDS) do
+                    local fv = raw[fn]
+                    if fv ~= nil then
+                        local low = string.lower((tostring(fv):gsub("^%s+", ""):gsub("%s+$", "")))
+                        if low ~= "" then
+                            if wl[low] then return true end
+                            local st = low:match("^[^:]+:(.+)$")
+                            if st and wl[st] then return true end
+                        end
+                    end
+                end
+                return false
+            end
+
+            local function isFloatErrLocal(msg)
+                if type(msg) ~= "string" then return false end
+                local l = string.lower(msg)
+                if l:find("cash") or l:find("money") or l:find("fund") or l:find("afford") then return false end
+                return l:find("share") or l:find("float") or l:find("avail") or l:find("left") or l:find("remain") or l:find("exceed") or l:find("limit") or l:find("max")
+            end
+
+            local PickerCard = mk("Frame", { Name = "ProxyPickerCard", BackgroundColor3 = Theme.Header, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y }, PageMarket)
+            addCorner(PickerCard, 8); addStroke(PickerCard, Theme.Green, 1.1)
+            mk("UIPadding", { PaddingTop = UDim.new(0, 9), PaddingBottom = UDim.new(0, 9), PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10) }, PickerCard)
+            mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 6) }, PickerCard)
+
+            local PickerTop = mk("Frame", { LayoutOrder = 1, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 26) }, PickerCard)
+            local PickerTitle = mk("TextLabel", { BackgroundTransparency = 1, Size = UDim2.new(1, -92, 1, 0), Font = Enum.Font.GothamBold, Text = "DAFTAR SAHAM PLAYER DI SERVER (0)", TextColor3 = Theme.Gold, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, PickerTop)
+            local ScanBtn = mk("TextButton", { AutoButtonColor = true, BackgroundColor3 = Theme.Accent, BorderSizePixel = 0, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(86, 26), Font = Enum.Font.GothamBold, Text = "🔄 Scan", TextColor3 = Theme.Text, TextSize = 11 }, PickerTop)
+            addCorner(ScanBtn, 6)
+
+            mk("TextLabel", { LayoutOrder = 2, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, Font = Enum.Font.GothamMedium, Text = "Klik baris = Centang Target Auto-Borong (pakai key asli server) · ⚡ Beli = Borong instan sekarang", TextColor3 = Theme.Muted, TextSize = 10, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left }, PickerCard)
+
+            local PickerList = mk("Frame", { LayoutOrder = 3, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y }, PickerCard)
+            mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 5) }, PickerList)
+
+            local function toggleTargetForItem(item)
+                local wl = Stock.parseProxyWhitelist(Settings.ProxyWhitelist)
+                local isNowTargeted = rawMatchesWl(item.raw, wl)
+                local newStr = ""
+                if isNowTargeted then
+                    local kept = {}
+                    for part in tostring(Settings.ProxyWhitelist or ""):gmatch("[^,;\n]+") do
+                        local trimmed = part:gsub("^%s+", ""):gsub("%s+$", "")
+                        local low = string.lower(trimmed)
+                        if low ~= "" and not rawMatchesToken(item.raw, low) then
+                            table.insert(kept, trimmed)
+                        end
+                    end
+                    newStr = table.concat(kept, ", ")
+                    U.pushLog("Proxy Target DIHAPUS: " .. item.displayName)
+                else
+                    local cur = tostring(Settings.ProxyWhitelist or ""):gsub("^%s+", ""):gsub("%s+$", "")
+                    newStr = (cur ~= "") and (cur .. ", " .. item.keyStr) or item.keyStr
+                    U.pushLog("Proxy Target DITAMBAH: " .. item.displayName .. " (" .. item.keyStr .. ")")
+                end
+                if UIControls.ProxyWhitelist and type(UIControls.ProxyWhitelist.set) == "function" then
+                    UIControls.ProxyWhitelist.set(newStr, true)
+                else
+                    Settings.ProxyWhitelist = newStr
+                    Stock.resetProxyRetryCooldowns()
+                    pcall(Stock.refreshMonitorUI, Runtime.LatestState)
+                    pcall(Stock.refreshProxyPicker, false)
+                end
+            end
+
+            local function buyProxyInstant(item, btnRef)
+                if manualBuyLock then return end
+                local st = U.getFreshState()
+                if not st then U.pushLog("Menunggu state perusahaan..."); return end
+                if st.isSub == true then U.pushLog("Switch ke Main Company dulu untuk beli saham Proxy!"); return end
+
+                local cid = U.getCid(st)
+                local fee = tonumber(GameConfig.SHARE_FEE) or 0.0025
+                local alloc = math.clamp(U.roundStep(tonumber(Settings.ProxyAllocPct) or 0.80, 0.05), 0.10, 1.00)
+                local rawCash = tonumber(st.cash) or 0
+                local spent = (Runtime.LocalSpentCid == cid) and Runtime.LocalSpentCash or 0
+                local effCash = math.max(0, rawCash - spent)
+                local dirFloor = Settings.KeepDirectorMood and (tonumber(Runtime.DirectorCashFloor.main) or 0) or 0
+                local resFloor = (alloc >= 0.95) and 0 or (rawCash * Settings.ReservePct)
+                local safeCash = math.max(0, effCash - math.max(resFloor, U.getOperatingCushion(st), dirFloor))
+                local budget = math.floor(safeCash * alloc)
+
+                if budget < 100 or safeCash < 100 then
+                    U.pushLog("Beli Instan gagal: Kas Main tidak cukup (" .. U.formatMoney(budget) .. ")")
+                    return
+                end
+
+                local maxCash = (item.avail and item.avail >= 1) and math.floor((item.avail * item.price) / math.max(0.01, 1 - fee)) or budget
+                local spend = math.floor(math.min(budget, safeCash, maxCash))
+                if spend < 100 then
+                    U.pushLog("Beli Instan: Sisa saham " .. item.displayName .. " terlalu kecil / habis")
+                    return
+                end
+
+                manualBuyLock = true
+                if btnRef and btnRef.Parent then btnRef.Text = "..." end
+                local prevTime = Runtime.LastStateTime
+                local ok, r2, r3, r4, tryAmt = false, nil, nil, nil, spend
+                for attempt = 1, 12 do
+                    ok, r2, r3, r4 = U.safeInvoke("BuyShares", item.key, tryAmt)
+                    if ok == true then break end
+                    if attempt < 12 and tryAmt > 100 and isFloatErrLocal(r2) then
+                        local nxt = math.max(100, math.floor(tryAmt * 0.5))
+                        if nxt == tryAmt then break end
+                        tryAmt = nxt; task.wait(0.05)
+                    else break end
+                end
+                manualBuyLock = false
+                if btnRef and btnRef.Parent then btnRef.Text = "⚡ Beli" end
+
+                if ok == true then
+                    local used = ((r2 == nil) and tonumber(r4) or tonumber(r3)) or tryAmt
+                    U.trackSpend(st, used, false)
+                    U.setBotActivity(string.format("Beli Instan Proxy %s (%s)", item.displayName, U.formatMoney(used)))
+                    U.pushLog(string.format("PROXY BELI INSTAN %s (%s) @ %s [HOLD]", item.displayName, U.formatMoney(used), U.formatSharePrice(item.price)))
+                    local upd = U.waitForStateUpdate(prevTime, 0.55, cid)
+                    pcall(Stock.refreshMonitorUI, upd or st, Runtime.CachedMarket)
+                    task.delay(0.25, function() if Runtime.Alive then pcall(Stock.refreshProxyPicker, true) end end)
+                else
+                    U.pushLog(string.format("Beli %s gagal: %s", item.displayName, tostring(r2 or "Tidak tersedia")))
+                end
+            end
+
+            function Stock.refreshProxyPicker(forceFetch)
+                if not PickerList or not PickerList.Parent then return end
+                local _, rawMarket = Stock.getMarketData(forceFetch == true)
+                local st = Runtime.LatestState
+                local cid = U.getCid(st)
+                local myUid = tostring((LocalPlayer and LocalPlayer.UserId) or "")
+                local myName = string.lower(tostring((LocalPlayer and LocalPlayer.Name) or ""))
+                local myComp = (type(st) == "table") and string.lower((tostring(st.name or ""):gsub("^%s+", ""):gsub("%s+$", ""))) or ""
+                local wl = Stock.parseProxyWhitelist(Settings.ProxyWhitelist)
+                local proxyHeld = (type(st) == "table") and Stock.extractProxyHoldings(st.holdings) or {}
+
+                local items = {}
+                if type(rawMarket) == "table" then
+                    for _, v in pairs(rawMarket) do
+                        if type(v) == "table" and v.kind ~= "npc" then
+                            local buyKey = (v.key ~= nil and v.key ~= "") and v.key or v.id
+                            local keyStr = (buyKey ~= nil) and tostring(buyKey) or ""
+                            local price = tonumber(v.price) or 0
+                            if keyStr ~= "" and price > 0 then
+                                local vUid = v.userId or v.ownerId or v.playerId or v.uid
+                                local vOwn = v.owner or v.ownerName or v.playerName or v.username or v.displayName
+                                local vComp = string.lower((tostring(v.name or ""):gsub("^%s+", ""):gsub("%s+$", "")))
+                                local isSelf = (v.mine == true) or (v.isMine == true)
+                                    or (v.companyId ~= nil and tostring(v.companyId) == cid)
+                                    or (vUid ~= nil and myUid ~= "" and tostring(vUid) == myUid)
+                                    or (vOwn ~= nil and myName ~= "" and string.lower(tostring(vOwn)) == myName)
+                                    or (type(st) == "table" and st.ipo and myComp ~= "" and vComp == myComp)
+
+                                if not isSelf then
+                                    local sym = tostring(v.sym or v.ticker or "")
+                                    local nm = tostring(v.name or v.company or sym or keyStr)
+                                    local ownStr = (vOwn ~= nil and tostring(vOwn) ~= "") and tostring(vOwn) or ""
+                                    local avail = tonumber(v.available) or tonumber(v.floatShares) or tonumber(v.sharesLeft)
+                                        or tonumber(v.forSale) or tonumber(v.freeShares)
+                                        or tonumber(v.avail) or tonumber(v.remaining) or tonumber(v.openShares)
+                                    local floatPct = tonumber(v.float)
+                                    local h = proxyHeld[keyStr] or (sym ~= "" and proxyHeld[sym]) or proxyHeld[nm]
+                                    local disp = (sym ~= "" and sym ~= nm) and (nm .. " [" .. sym .. "]") or nm
+
+                                    table.insert(items, {
+                                        raw = v, key = buyKey, keyStr = keyStr,
+                                        displayName = disp, owner = ownStr, price = price,
+                                        avail = avail, floatPct = floatPct,
+                                        heldVal = (h and tonumber(h.value)) or 0,
+                                        heldShares = (h and tonumber(h.shares)) or 0,
+                                        targeted = rawMatchesWl(v, wl),
+                                    })
+                                end
+                            end
+                        end
+                    end
+                end
+
+                table.sort(items, function(a, b)
+                    if a.targeted ~= b.targeted then return a.targeted end
+                    return string.lower(a.displayName) < string.lower(b.displayName)
+                end)
+
+                PickerTitle.Text = string.format("DAFTAR SAHAM PLAYER DI SERVER (%d)", #items)
+                for _, ch in ipairs(PickerList:GetChildren()) do
+                    if not ch:IsA("UIListLayout") then ch:Destroy() end
+                end
+
+                if #items == 0 then
+                    local emptyLbl = mk("TextLabel", {
+                        BackgroundColor3 = Theme.CardDark, BorderSizePixel = 0,
+                        Size = UDim2.new(1, 0, 0, 38), Font = Enum.Font.GothamMedium,
+                        Text = "Belum ada saham Player/Proxy lain yang IPO di server ini. Klik 🔄 Scan setelah Proxy IPO.",
+                        TextColor3 = Theme.Muted, TextSize = 11, TextWrapped = true,
+                    }, PickerList)
+                    addCorner(emptyLbl, 6); addStroke(emptyLbl, Theme.Border, 1)
+                    mk("UIPadding", { PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8) }, emptyLbl)
+                    return
+                end
+
+                for idx, it in ipairs(items) do
+                    local row = mk("Frame", {
+                        LayoutOrder = idx, BackgroundColor3 = it.targeted and Color3.fromRGB(20, 44, 42) or Theme.CardDark,
+                        BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 50),
+                    }, PickerList)
+                    addCorner(row, 6); addStroke(row, it.targeted and Theme.Green or Theme.Border, 1)
+
+                    local selBtn = mk("TextButton", {
+                        AutoButtonColor = false, BackgroundTransparency = 1, BorderSizePixel = 0,
+                        Size = UDim2.new(1, -76, 1, 0), Text = "",
+                    }, row)
+
+                    local badge = it.targeted and "[✓ TARGET] " or "[+ TARGET] "
+                    local ownSuffix = (it.owner ~= "") and (" · " .. it.owner) or ""
+                    mk("TextLabel", {
+                        BackgroundTransparency = 1, Position = UDim2.fromOffset(9, 5), Size = UDim2.new(1, -12, 0, 18),
+                        Font = Enum.Font.GothamBold, Text = badge .. it.displayName .. ownSuffix,
+                        TextColor3 = it.targeted and Theme.Green or Theme.Text, TextSize = 12,
+                        TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+                    }, selBtn)
+
+                    local extra = ""
+                    if it.avail ~= nil then
+                        extra = (it.avail <= 0) and " · Habis" or (" · Sisa " .. U.formatMoney(it.avail * it.price))
+                    elseif it.floatPct and it.floatPct > 0 and it.floatPct <= 1 then
+                        extra = string.format(" · Float %.0f%%", it.floatPct * 100)
+                    end
+                    local heldTxt = (it.heldVal > 0) and (" · Pegang " .. U.formatMoney(it.heldVal)) or (" · Key: " .. it.keyStr)
+
+                    mk("TextLabel", {
+                        BackgroundTransparency = 1, Position = UDim2.fromOffset(9, 26), Size = UDim2.new(1, -12, 0, 16),
+                        Font = Enum.Font.GothamMedium, Text = "Harga: " .. U.formatSharePrice(it.price) .. extra .. heldTxt,
+                        TextColor3 = Theme.SubText, TextSize = 10,
+                        TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+                    }, selBtn)
+
+                    local buyBtn = mk("TextButton", {
+                        AutoButtonColor = true, BackgroundColor3 = Theme.Gold, BorderSizePixel = 0,
+                        AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -7, 0.5, 0),
+                        Size = UDim2.fromOffset(62, 34), Font = Enum.Font.GothamBold,
+                        Text = "⚡ Beli", TextColor3 = Color3.fromRGB(14, 21, 37), TextSize = 11,
+                    }, row)
+                    addCorner(buyBtn, 6)
+
+                    selBtn.Activated:Connect(function() task.spawn(toggleTargetForItem, it) end)
+                    buyBtn.Activated:Connect(function() task.spawn(buyProxyInstant, it, buyBtn) end)
+                end
+            end
+
+            U.addConn(ScanBtn.Activated:Connect(function()
+                ScanBtn.Text = "..."
+                task.spawn(function()
+                    pcall(Stock.refreshProxyPicker, true)
+                    pcall(Stock.refreshMonitorUI, Runtime.LatestState, Runtime.CachedMarket)
+                    if ScanBtn and ScanBtn.Parent then ScanBtn.Text = "🔄 Scan" end
+                end)
+            end))
+
+            if UIKit.TabButtons.Market then
+                U.addConn(UIKit.TabButtons.Market.Activated:Connect(function()
+                    task.spawn(function() pcall(Stock.refreshProxyPicker, true) end)
+                end))
+            end
+        end
     end
 
     -- === PROYEKSI TAB (LIVE ACTIVITY CARD + MONITOR PROYEKSI ASLI) ===
@@ -5018,6 +5312,7 @@ do
             if ConfigMgr.load(UIControls, UIKit.Main, UIKit.updateResponsiveScale, true) then
                 UIKit.syncPostSettingChange()
                 if type(UIKit.syncPresetDropdown) == "function" then pcall(UIKit.syncPresetDropdown, Runtime.ActivePresetName) end
+                if type(Stock.refreshProxyPicker) == "function" then pcall(Stock.refreshProxyPicker, false) end
             end
         end))
 
@@ -5069,7 +5364,6 @@ do
     local Root = mk("Frame", { Name = "VisRoot", BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromScale(1, 1), ClipsDescendants = true }, BlackBg)
     local VisScale = mk("UIScale", { Scale = 1 }, Root)
 
-    -- Dual-Axis Full-Fit Scaler: menyesuaikan lebar (960) DAN tinggi (560) sekaligus agar 100% pas tanpa scroll
     local visVpConn = nil
     function Vis.disconnectViewport()
         if visVpConn then pcall(function() visVpConn:Disconnect() end); visVpConn = nil end
@@ -5093,7 +5387,7 @@ do
     U.addConn(workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(bindVisCamera))
 
     local visHorizonTicks = 60
-    local visPresetIdx = #Presets -- Default mengarah ke "Gemini Pro"
+    local visPresetIdx = #Presets
     local V = {}
 
     local function mkFlexBtn(parent, txt, col, sizeUDim2, cb)
@@ -5740,6 +6034,9 @@ local function acceptNewState(newState)
         UIKit.refreshDirectorMoodUI(newState)
         UIKit.refreshProjectionUI(newState)
         pcall(Stock.refreshMonitorUI, newState)
+        if UIKit.TabPages.Market and UIKit.TabPages.Market.Visible and type(Stock.refreshProxyPicker) == "function" then
+            pcall(Stock.refreshProxyPicker, false)
+        end
         U.refreshBotActivity(newState)
         if Runtime.VisualizerOpen then pcall(Vis.refreshAll, newState) end
     end
@@ -5781,6 +6078,7 @@ task.spawn(function()
             if Runtime.Alive and Runtime.LatestState then
                 local prices = Stock.getMarketData(true)
                 pcall(Stock.refreshMonitorUI, Runtime.LatestState, prices)
+                if type(Stock.refreshProxyPicker) == "function" then pcall(Stock.refreshProxyPicker, false) end
                 if Runtime.VisualizerOpen then pcall(Vis.refreshAll, Runtime.LatestState) end
             end
         end)
@@ -5959,4 +6257,4 @@ end
 
 Env.__CorporateHubCleanup = cleanup
 U.addConn(UIKit.CloseBtn.Activated:Connect(cleanup))
--- === SELESAI: GABUNGKAN PART 1/4 + PART 2/4 + PART 3/4 (COMPLETE FINAL) + PART 4/4 (FULL-FIT EDITION) ===
+-- === SELESAI: GABUNGKAN PART 1/4 + PART 2/4 + PART 3/4 (PROXY BUYER FIXED) + PART 4/4 (FULL-FIT + LIVE PROXY PICKER) ===
