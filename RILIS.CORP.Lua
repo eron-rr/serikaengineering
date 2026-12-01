@@ -2848,8 +2848,8 @@ function Auto.optimizeStorePrices(state)
 end
 -- === AKHIR PART 2 / 4 (COMPLETE FINAL — TEMPEL PART 3 / 4 TEPAT DI BAWAH BARIS INI) ===
 -- ==========================================
--- PART 3 / 4 (COMPLETE FINAL): STOCK, SAFE SKIP-MAXED SUBS (PATCH 1), UI LAWAS BAGIAN A & PRESETS (PATCH 3)
--- (Tempel tepat di bawah Part 2 / 4)
+-- PART 3 / 4 (PROXY BUYER FIXED): STOCK, SAFE SKIP-MAXED SUBS, UI LAWAS BAGIAN A & PRESETS
+-- (Tempel tepat di antara Part 2 / 4 dan Part 4 / 4 Full-Fit Edition)
 -- ==========================================
 
 -- High-Vol One-Shot NPC Swing (vol >= 0.10 · Dynamic TP +8% Ultra-Vol · 60% saat Maxed · Zero DCA) & 1.5s Proxy Snipe
@@ -3194,8 +3194,16 @@ do
         return traded
     end
 
+    -- FIX #1: Gunakan daftar nama field string (zero ipairs nil-hole!)
+    local WL_FIELDS = {
+        "sym", "ticker", "name", "company", "owner", "ownerName",
+        "playerName", "player", "displayName", "username", "ceo",
+        "userId", "ownerId", "playerId", "uid", "companyId", "id", "key",
+    }
+
     local function matchesWhitelist(e, wl)
-        for _, f in ipairs({ e.sym, e.name, e.owner, e.ownerName, e.playerName, e.displayName, e.username, e.userId, e.ownerId, e.playerId, e.uid, e.companyId, e.key }) do
+        for _, fieldName in ipairs(WL_FIELDS) do
+            local f = e[fieldName]
             if f ~= nil then
                 local low = string.lower((tostring(f):gsub("^%s+", ""):gsub("%s+$", "")))
                 if low ~= "" then
@@ -3215,6 +3223,7 @@ do
         return l:find("share") or l:find("float") or l:find("avail") or l:find("left") or l:find("remain") or l:find("exceed") or l:find("limit") or l:find("max")
     end
 
+    -- FIX #2: Jangan baca v.float (persentase 0.1/0.25/0.5) sebagai jumlah lembar saham!
     function Stock.runProxyBuyer(state)
         if not Settings.AutoBuyProxy or type(state) ~= "table" or state.isSub == true then return false end
         local wl, wlCnt = Stock.parseProxyWhitelist(Settings.ProxyWhitelist)
@@ -3234,9 +3243,12 @@ do
 
         local matches = {}
         for _, v in ipairs(rawMarket) do
-            if type(v) == "table" and v.kind ~= "npc" and type(v.key) == "string" and v.key ~= "" then
-                local price, retryKey = tonumber(v.price) or 0, "ProxyBuyRetry_" .. v.key
-                if price > 0 and U.isCooldownReady(retryKey) then
+            if type(v) == "table" and v.kind ~= "npc" then
+                local buyKey = (v.key ~= nil and v.key ~= "") and v.key or v.id
+                local keyStr = (buyKey ~= nil) and tostring(buyKey) or ""
+                local price = tonumber(v.price) or 0
+                local retryKey = "ProxyBuyRetry_" .. keyStr
+                if keyStr ~= "" and price > 0 and U.isCooldownReady(retryKey) then
                     local vUid = v.userId or v.ownerId or v.playerId or v.uid
                     local vOwn = v.owner or v.ownerName or v.playerName or v.username
                     local vComp = string.lower((tostring(v.name or ""):gsub("^%s+", ""):gsub("%s+$", "")))
@@ -3248,12 +3260,17 @@ do
 
                     if not isSelf and matchesWhitelist(v, wl) then
                         local avail = tonumber(v.available) or tonumber(v.floatShares) or tonumber(v.sharesLeft)
-                            or tonumber(v.forSale) or tonumber(v.freeShares) or tonumber(v.float)
+                            or tonumber(v.forSale) or tonumber(v.freeShares)
                             or tonumber(v.avail) or tonumber(v.remaining) or tonumber(v.openShares)
-                        if avail ~= nil and avail < 1 then
+                        if avail ~= nil and avail <= 0 then
                             U.setCooldown(retryKey, 45)
                         else
-                            table.insert(matches, { key = v.key, sym = tostring(v.sym or v.name or v.key), price = price, avail = avail })
+                            table.insert(matches, {
+                                key = buyKey, keyStr = keyStr,
+                                sym = tostring(v.sym or v.name or keyStr),
+                                price = price,
+                                avail = (avail and avail >= 1) and avail or nil,
+                            })
                         end
                     end
                 end
@@ -3283,14 +3300,14 @@ do
                     local used = ((r2 == nil) and tonumber(r4) or tonumber(r3)) or tryAmt
                     U.trackSpend(state, used, false)
                     rem = math.max(0, rem - used)
-                    if t.avail and tryAmt >= maxCash then U.setCooldown("ProxyBuyRetry_" .. t.key, 15) end
+                    if t.avail and tryAmt >= maxCash then U.setCooldown("ProxyBuyRetry_" .. t.keyStr, 15) end
                     U.setBotActivity(string.format("Snipe Proxy %s (%s @ %s)", t.sym, U.formatMoney(used), U.formatSharePrice(t.price)))
                     U.pushLog(string.format("PROXY BORONG %s (%s) @ %s [HOLD]", t.sym, U.formatMoney(used), U.formatSharePrice(t.price)))
                     task.wait(0.10)
                 else
-                    U.setCooldown("ProxyBuyRetry_" .. t.key, 45)
-                    if U.isCooldownReady("ProxyBuyErr_" .. t.key) then
-                        U.setCooldown("ProxyBuyErr_" .. t.key, 60)
+                    U.setCooldown("ProxyBuyRetry_" .. t.keyStr, 45)
+                    if U.isCooldownReady("ProxyBuyErr_" .. t.keyStr) then
+                        U.setCooldown("ProxyBuyErr_" .. t.keyStr, 60)
                         if r2 then U.pushLog(string.format("Proxy %s wait: %s", t.sym, tostring(r2))) end
                     end
                 end
@@ -3305,7 +3322,7 @@ do
 end
 
 -- ==========================================
--- EXACT PageGroup SUBSIDIARIES ENGINE (SAFE SKIP-MAXED + PATCH 1 ZERO COOLDOWN ON CASH KURANG)
+-- EXACT PageGroup SUBSIDIARIES ENGINE (SAFE SKIP-MAXED + ZERO COOLDOWN ON CASH KURANG)
 -- ==========================================
 do
     local function getAvailAcq(state)
@@ -3587,7 +3604,6 @@ do
         Auto.autoFundSubsidiaries(st, true)
     end
 
-    -- PATCH 1: Zero cooldown saat "Cash kurang" agar Micro-Save langsung mendirikan Sub tepat saat kas tembus $125K
     function Auto.autoBuySubsidiary(state)
         if type(state) ~= "table" or state.isSub == true or type(state.group) ~= "table" then return end
         local slots, used = tonumber(state.group.slots) or 0, tonumber(state.group.used) or 0
@@ -3717,7 +3733,6 @@ do
         return nil
     end
 
-    -- Safe Skip-Maxed: skip Sub MAXED hanya jika bebas utang, bebas penalti, & belum jatuh tempo perawatan 90 detik
     function Auto.cycleCompanies(state)
         local grp = state.group
         if type(grp) ~= "table" or type(grp.companies) ~= "table" or #grp.companies <= 1 then return end
