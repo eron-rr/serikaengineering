@@ -1711,8 +1711,8 @@ do
 end
 -- === AKHIR PART 1 / 4 (V5.2 — LANJUT TEMPEL PART 2 / 4 DI BAWAH BARIS INI) ===
 -- ==========================================
--- PART 2 / 4 (V5.2 — GEMINI PRO 0->100 LEGACY -> ∞ PUMP + DEBT-KITING BLITZ EDITION)
--- (Tempel tepat di bawah Part 1 / 4 V5.2)
+-- PART 2 / 4 (V5.3 FINAL — AUDITED 100% CLEAN · 0->100 LEGACY -> ∞ PUMP)
+-- (Tempel tepat di bawah Part 1 / 4)
 -- ==========================================
 
 function Auto.getAllRemoteNames()
@@ -1886,7 +1886,7 @@ function Auto.watchAds(state)
     end
 end
 
--- Celah #4 & Mega-Inflated IPO Hold: Tahan GoPublic sejak $1M sampai kas >= 85% & worth >= 55% Smart Cap!
+-- Celah #4 & Mega-Inflated IPO Hold: Tahan GoPublic sejak $1M sampai kas >= 85% & worth >= 72% Smart Cap!
 function Auto.goPublic(state, forceInflated)
     if type(state) ~= "table" or state.isSub == true or state.ipo or Runtime.BotPaused then return false end
     if type(state.group) == "table" and type(state.group.companies) == "table" then
@@ -1902,7 +1902,7 @@ function Auto.goPublic(state, forceInflated)
     if Settings.AutoDebtKite and Settings.KiteInflatedIPO and timingMode ~= "ProxyLowVal" then
         local targetCap = math.max(50000000, tonumber(Settings.KiteTargetCash) or 25000000000)
         local cashNow = tonumber(state.cash) or 0
-        if cashNow < (targetCap * 0.85) or curWorth < (targetCap * 0.55) then
+        if cashNow < (targetCap * 0.85) or curWorth < (targetCap * 0.72) then
             if not forceInflated then
                 local km = LogicHelper.getDebtKiteMetrics(state)
                 if km.compCount < 3 then
@@ -1940,10 +1940,17 @@ function Auto.goPublic(state, forceInflated)
     local prevTime = Runtime.LastStateTime
     local ok, r2, r3 = U.safeInvoke("GoPublic", bestFloat)
     if ok == true then
-        local raised = (r2 == nil) and tonumber(r3) or tonumber(r2)
-        U.setBotActivity(string.format("IPO GoPublic (%.0f%% · %s) sukses! (+%s)", bestFloat * 100, timingMode, U.formatMoney(raised or 0)))
-        U.pushLog(string.format("🚀 IPO GoPublic (%.0f%% · %s)! Modal Gratis +%s", bestFloat * 100, timingMode, U.formatMoney(raised or 0)))
+        local raised = tonumber(r2) or tonumber(r3) or 0
+        U.setBotActivity(string.format("IPO GoPublic (%.0f%% · %s) sukses! (+%s)", bestFloat * 100, timingMode, U.formatMoney(raised)))
+        U.pushLog(string.format("🚀 IPO GoPublic (%.0f%% · %s)! Modal Gratis +%s", bestFloat * 100, timingMode, U.formatMoney(raised)))
         U.waitForStateUpdate(prevTime, 0.55, U.getCid(state))
+        if Runtime.LastStateTime <= prevTime then
+            local fSt = U.safeInvoke("GetState")
+            if type(fSt) == "table" then
+                Runtime.LatestState, Runtime.LastStateTime, Runtime.LocalSpentCash, Runtime.LocalSpentCid = fSt, os.clock(), 0, U.getCid(fSt)
+                if fSt.isSub ~= true then Runtime.LocalSpentMain = 0 end
+            end
+        end
         return true
     else
         U.setCooldown("AutoIPO", 45)
@@ -2333,11 +2340,15 @@ function Auto.runPropertyArbitrage(state)
 end
 
 -- ==========================================
--- V5.2 BULK SMART AUTO BUILD (CELAH #1 CO-LOCATION + CELAH #2 LIQUIDATE PARKED + CELAH #7 PROP ARBITRAGE)
+-- V5.3 BULK SMART AUTO BUILD (ANTI-DEADLOCK SUB SLOT + CO-LOCATION + LIQUIDATE PARKED)
 -- ==========================================
 do
     local function shouldHoldForSubSlot(state, spendableMain)
         if type(state) ~= "table" or state.isSub == true or not Settings.AutoBuySubs then return false, 0 end
+        if Settings.SubBuyMode == "Acquire" then return false, 0 end
+        if Settings.AutoSynergyDeals and type(Auto.hasQualifyingSynergyDeal) == "function" and Auto.hasQualifyingSynergyDeal(state) then
+            return false, 0
+        end
         local grp = type(state.group) == "table" and state.group or nil
         if not grp then return false, 0 end
         local slots, used = tonumber(grp.slots) or 0, tonumber(grp.used) or 0
@@ -2851,7 +2862,7 @@ do
     end
 end
 
--- V5.2 WAVE UPGRADE (ANTI-T1 WASTE + UpgradeAll)
+-- V5.3 WAVE UPGRADE (ANTI-T1 WASTE + UpgradeAll)
 function Auto.upgradeUnits(state)
     if type(state.units) ~= "table" or Runtime.BotPaused or LogicHelper.isCompanyListed(state) then return end
     if state.isSub ~= true and Runtime.MainNeedsEmpireCash and Settings.AutoMegaproject then return end
@@ -3128,6 +3139,8 @@ do
                     or "Endgame 24/24 ($150B Kite)"
                 U.setBotActivity(string.format("🏆 LEGACY %d/%d MENTOK (11x)! Switch -> %s", curPts, maxCap, modeTag))
                 U.pushLog(string.format("🏆 TARGET LEGACY %d/%d TERCAPAI (11x Income)! AutoSell OFF -> %s!", curPts, maxCap, modeTag))
+                pcall(Kite.refreshStatusUI, state)
+                if Runtime.VisualizerOpen and type(Vis.syncButtons) == "function" then pcall(Vis.syncButtons) end
                 if type(scheduleConfigSave) == "function" then scheduleConfigSave() end
             end
             return false
@@ -3631,8 +3644,8 @@ do
         local debt = LogicHelper.getDebtAmount(state)
         if debt <= 0 then return end
         local cid = U.getCid(state)
-        local payAmt = math.floor(math.min(debt, U.getSpendableCash(state, false)))
-        if payAmt < 100 or U.onCooldown("RepayLoan_" .. cid, 8) then return end
+        local payAmt = math.min(math.ceil(debt), math.floor(U.getSpendableCash(state, false)))
+        if payAmt < 1 or U.onCooldown("RepayLoan_" .. cid, 8) then return end
         if Auto.invokeRepayRaw(payAmt) then
             U.trackSpend(state, payAmt, false)
             U.pushLog(((state.isSub == true) and ("[" .. tostring(state.name or "Sub") .. "] ") or "") .. "Repaid Loan: " .. U.formatMoney(payAmt))
@@ -3706,9 +3719,9 @@ do
         local spendable = U.getSpendableCash(state, false)
         if spendable < 500 then return end
         local repayPct = math.clamp(tonumber(Settings.GradualRepayPct) or 0.20, 0.05, 0.60)
-        local payAmt = noDebtUrgent and math.floor(math.min(debt, spendable))
-            or math.floor(math.min(debt, spendable * (snap.isFullyMaxed and math.max(0.40, repayPct) or repayPct)))
-        if payAmt < 250 then return end
+        local payAmt = noDebtUrgent and math.min(math.ceil(debt), math.floor(spendable))
+            or math.min(math.ceil(debt), math.floor(spendable * (snap.isFullyMaxed and math.max(0.40, repayPct) or repayPct)))
+        if payAmt < 1 then return end
 
         if Auto.invokeRepayRaw(payAmt) then
             U.trackSpend(state, payAmt, false)
@@ -3723,7 +3736,7 @@ do
 end
 
 -- ==========================================
--- V5.2 DEBT-KITING BLITZ + MEGA-IPO HOLD + INSTANT FULL UNWIND + ∞ PUMP ENGINE
+-- V5.3 AUDITED DEBT-KITING BLITZ + MEGA-IPO HOLD (72% WORTH) + INSTANT FULL UNWIND + ∞ PUMP
 -- ==========================================
 do
     local function switchAndWaitKite(tid)
@@ -3795,12 +3808,20 @@ do
         local targetCash = math.max(50000000, tonumber(Settings.KiteTargetCash) or 25000000000)
         local cashNow = tonumber(state.cash) or 0
         local worthNow = tonumber(state.netWorth) or 0
-        return (cashNow < (targetCash * 0.85)) or (worthNow < (targetCash * 0.55))
+        return (cashNow < (targetCash * 0.85)) or (worthNow < (targetCash * 0.72))
     end
 
-    -- Instant Full Unwind pasca Mega-IPO: lunasi seluruh utang Main + semua Subsidiari jadi $0 sekaligus!
+    -- Instant Full Unwind pasca Mega-IPO: paksa fresh GetState & math.ceil agar utang benar-benar $0.00!
     function Kite.unwindAllAfterIPO(state)
         if Runtime.BotPaused or not Runtime.Alive or type(state) ~= "table" or state.isSub == true then return false end
+        if (os.clock() - (Runtime.LastStateTime or 0)) > 0.35 then
+            local f0 = U.safeInvoke("GetState")
+            if type(f0) == "table" and f0.isSub ~= true then
+                state = f0
+                Runtime.LatestState, Runtime.LastStateTime, Runtime.LocalSpentCash, Runtime.LocalSpentMain, Runtime.LocalSpentCid = f0, os.clock(), 0, 0, U.getCid(f0)
+            end
+        end
+
         local m = LogicHelper.getDebtKiteMetrics(state)
         if m.totalDebt <= 0 then return true end
 
@@ -3821,11 +3842,14 @@ do
             if mainSt and not Runtime.BotPaused then
                 local mDebt = LogicHelper.getDebtAmount(mainSt)
                 local mCash = tonumber(mainSt.cash) or 0
-                local payMain = math.floor(math.min(mDebt, math.max(0, mCash - 50000)))
-                if payMain >= 1000 and Auto.invokeRepayRaw(payMain) then
-                    clearedTotal = clearedTotal + payMain
-                    clearedCount = clearedCount + 1
-                    mainSt = U.waitForStateUpdate(Runtime.LastStateTime, 0.45, mainId) or mainSt
+                local payMain = math.min(math.ceil(mDebt), math.floor(math.max(0, mCash - 50000)))
+                if payMain >= 1 then
+                    local prevT = Runtime.LastStateTime
+                    if Auto.invokeRepayRaw(payMain) then
+                        clearedTotal = clearedTotal + payMain
+                        clearedCount = clearedCount + 1
+                        mainSt = U.waitForStateUpdate(prevT, 0.45, mainId) or U.getFreshState() or mainSt
+                    end
                 end
             end
 
@@ -3835,9 +3859,9 @@ do
                     mainSt = switchAndWaitKite(mainId)
                     if not mainSt then break end
                     local availMain = math.max(0, (tonumber(mainSt.cash) or 0) - 50000)
-                    local interestBuf = math.ceil(c.debt * 0.005) + 5000
-                    local needSend = math.floor(math.max(0, c.debt - c.cash + interestBuf))
-                    local sendAmt = math.min(needSend, availMain)
+                    local interestBuf = math.ceil(c.debt * 0.002) + 2000
+                    local needSend = math.ceil(math.max(0, c.debt - c.cash + interestBuf))
+                    local sendAmt = math.floor(math.min(needSend, availMain))
 
                     if sendAmt >= 1000 then
                         U.setBotActivity(string.format("🧹 Full Unwind: Transfer %s -> %s...", U.formatMoney(sendAmt), c.name))
@@ -3849,8 +3873,8 @@ do
                     if subSt and not Runtime.BotPaused then
                         local sDebt = LogicHelper.getDebtAmount(subSt)
                         local sCash = tonumber(subSt.cash) or 0
-                        local paySub = math.floor(math.min(sDebt, math.max(0, sCash - 500)))
-                        if paySub >= 1000 and Auto.invokeRepayRaw(paySub) then
+                        local paySub = math.min(math.ceil(sDebt), math.floor(math.max(0, sCash - 500)))
+                        if paySub >= 1 and Auto.invokeRepayRaw(paySub) then
                             clearedTotal = clearedTotal + paySub
                             clearedCount = clearedCount + 1
                             task.wait(0.06)
@@ -3871,7 +3895,7 @@ do
 
         Runtime.IsCyclingSubs = false
         Runtime.KiteActive = false
-        Runtime.KitePhase = "IDLE"
+        Runtime.KitePhase = Runtime.BotPaused and "STOPPED" or "IDLE"
 
         if Runtime.Alive and type(Runtime.LatestState) == "table" and type(Runtime.OnStateRefreshed) == "function" then
             pcall(Runtime.OnStateRefreshed, Runtime.LatestState)
@@ -3903,8 +3927,8 @@ do
         if repayBudget < 5000 then return false end
 
         local tgt = m.highestDebtComp
-        local payAmt = math.floor(math.min(tgt.debt, repayBudget))
-        if payAmt < 5000 then return false end
+        local payAmt = math.min(math.ceil(tgt.debt), math.floor(repayBudget))
+        if payAmt < 1000 then return false end
 
         Runtime.KiteActive = true
         Runtime.KitePhase = "UNWIND"
@@ -3927,8 +3951,8 @@ do
                     U.trackSpend(state, sendVal, true)
                     local subSt = switchAndWaitKite(tgt.id)
                     if subSt and not Runtime.BotPaused then
-                        local actualPay = math.floor(math.min(LogicHelper.getDebtAmount(subSt), math.max(0, (tonumber(subSt.cash) or 0) - 1000)))
-                        if actualPay >= 1000 and Auto.invokeRepayRaw(actualPay) then
+                        local actualPay = math.min(math.ceil(LogicHelper.getDebtAmount(subSt)), math.floor(math.max(0, (tonumber(subSt.cash) or 0) - 500)))
+                        if actualPay >= 1 and Auto.invokeRepayRaw(actualPay) then
                             U.pushLog(string.format("🧹 AUTO-UNWIND [%s]: Lunasi Utang -%s", tgt.name, U.formatMoney(actualPay)))
                             unwound = true
                         end
@@ -3940,14 +3964,14 @@ do
         end
 
         Runtime.KiteActive = false
-        Runtime.KitePhase = "IDLE"
+        Runtime.KitePhase = Runtime.BotPaused and "STOPPED" or "IDLE"
         if Runtime.Alive and type(Runtime.LatestState) == "table" and type(Runtime.OnStateRefreshed) == "function" then
             pcall(Runtime.OnStateRefreshed, Runtime.LatestState)
         end
         return unwound
     end
 
-    -- Upgrade #1..#5: Intra-Tick Debt-Kiting Blitz + Shield + Finance Lv 10 + Mega-IPO + Full Unwind + ∞ Pump
+    -- Upgrade #1..#5: Audited Intra-Tick Blitz (Anti-Bounce, Auto-Liquidate Parkir, Live Ring, Instant SellEmpire Check)
     function Kite.runBlitz(state, isManual)
         if Runtime.BotPaused or not Runtime.Alive or type(state) ~= "table" or state.isSub == true then return false end
         if not isManual and not Settings.AutoDebtKite then return false end
@@ -3962,7 +3986,7 @@ do
         local mainWorthNow = tonumber(state.netWorth) or 0
         local needMegaIPO = (Settings.AutoIPO and Settings.KiteInflatedIPO and not state.ipo and tostring(Settings.IPOTimingMode or "") ~= "ProxyLowVal")
 
-        -- Post-IPO di mode ∞ Pump: jika kas murni sudah >= $750B (cukup sapu 100% pasar NPC + 24/24 Mega), stop ngutang & jaga utang $0!
+        -- Post-IPO di mode ∞ Pump: jaga utang $0 & stop ngutang saat kas murni >= $750B
         if not isManual and not needMegaIPO and Settings.KiteInfinitePump and state.ipo then
             local mCheck = LogicHelper.getDebtKiteMetrics(state)
             if mCheck.totalDebt > 0 and mainCashNow >= (mCheck.totalDebt * 1.02) then
@@ -3974,12 +3998,16 @@ do
             targetCash = math.min(targetCash, 600000000000)
         end
 
-        -- Kalau kas & netWorth Main sudah memenuhi target Mega-IPO, langsung tembak GoPublic + Full Unwind!
-        if needMegaIPO and mainCashNow >= (targetCash * 0.85) and mainWorthNow >= (targetCash * 0.55) then
+        -- Jika kas & worth Main sudah memenuhi gate 85% / 72% (jamin 15% IPO >= 10.8% Cap), tembak GoPublic + Full Unwind!
+        if needMegaIPO and mainCashNow >= (targetCash * 0.85) and mainWorthNow >= (targetCash * 0.72) then
             if Auto.goPublic(state, true) then
                 local freshAfter = U.getFreshState() or state
                 if Settings.KiteAutoUnwind and not Runtime.BotPaused then
                     pcall(Kite.unwindAllAfterIPO, freshAfter)
+                    freshAfter = U.getFreshState() or freshAfter
+                end
+                if Settings.AutoSellEmpire and not Runtime.BotPaused then
+                    pcall(Auto.checkAndSellEmpire, freshAfter)
                 end
                 return true
             end
@@ -3996,9 +4024,26 @@ do
         local m = LogicHelper.getDebtKiteMetrics(state)
         Kite.refreshStatusUI(state)
 
+        -- Anti-Deadlock: Cairkan saham NPC parkir di Main sebelum mulai Blitz Mega-IPO!
+        if needMegaIPO and m.compCount >= 3 and mainCashNow < (targetCash * 0.50) and type(Stock.liquidateAllNpc) == "function" then
+            if Stock.liquidateAllNpc(state, "Modal Mega-IPO Kiting") then
+                state = U.getFreshState() or state
+                mainCashNow = tonumber(state.cash) or mainCashNow
+                mainWorthNow = tonumber(state.netWorth) or mainWorthNow
+                m = LogicHelper.getDebtKiteMetrics(state)
+            end
+        end
+
         if m.finLvl < 1 and Settings.KiteAutoFinance then
             state = pushFinanceDuringKite(state)
             m = LogicHelper.getDebtKiteMetrics(state)
+        end
+
+        if not m.canExplode then
+            if isManual then
+                U.pushLog(string.format("Debt-Kiting belum siap: butuh >=3 Prsh & Finance Lv1+ (skrg %d Prsh, Fin Lv%d)", m.compCount, m.finLvl))
+            end
+            return false
         end
 
         if not isManual then
@@ -4011,16 +4056,13 @@ do
             if U.onCooldown("DebtKiteBlitz", needMegaIPO and 8 or 22) then return false end
         end
 
-        if not m.canExplode then
-            if isManual then
-                U.pushLog(string.format("Debt-Kiting belum siap: butuh >=3 Prsh & Finance Lv1+ (skrg %d Prsh, Fin Lv%d)", m.compCount, m.finLvl))
-            end
-            return false
-        end
-
         local mainId = m.mainId or U.getCid(state)
-        local ring = {}
-        for _, c in ipairs(m.companies) do table.insert(ring, c) end
+        local mainDebtCur = LogicHelper.getDebtAmount(state)
+        local ring, ringById = {}, {}
+        for _, c in ipairs(m.companies) do
+            table.insert(ring, c)
+            ringById[c.id] = true
+        end
         if #ring < 3 then return false end
 
         table.sort(ring, function(a, b) return a.cash > b.cash end)
@@ -4054,11 +4096,31 @@ do
                 local st = switchAndWaitKite(curComp.id)
                 if not st or Runtime.BotPaused then break end
 
-                if curComp.id == mainId and Settings.KiteAutoFinance then
-                    st = pushFinanceDuringKite(st)
+                if curComp.id == mainId then
+                    if Settings.KiteAutoFinance then
+                        st = pushFinanceDuringKite(st)
+                    end
                     if Settings.AutoBuySubs and type(st.group) == "table" and (tonumber(st.group.used) or 0) < (tonumber(st.group.slots) or 0) then
                         if type(Auto.tryFoundSubsidiary) == "function" then
-                            pcall(Auto.tryFoundSubsidiary, st, tonumber(st.cash) or 0)
+                            local prevFT = Runtime.LastStateTime
+                            local okF, founded = pcall(Auto.tryFoundSubsidiary, st, tonumber(st.cash) or 0)
+                            if okF and founded == true then
+                                if Runtime.LastStateTime <= prevFT then
+                                    local fSt = U.safeInvoke("GetState")
+                                    if type(fSt) == "table" and tostring(fSt.companyId) == mainId then
+                                        Runtime.LatestState, Runtime.LastStateTime = fSt, os.clock()
+                                    end
+                                end
+                                st = U.getFreshState() or st
+                                local nm = LogicHelper.getDebtKiteMetrics(st)
+                                for _, nc in ipairs(nm.companies) do
+                                    if not ringById[nc.id] then
+                                        ringById[nc.id] = true
+                                        table.insert(ring, nc)
+                                    end
+                                end
+                                maxHops = math.min(80, #ring * 18)
+                            end
                         end
                     end
                 end
@@ -4071,23 +4133,33 @@ do
                     if Auto.invokeLoanRaw(rawAvail) then
                         totalBorrowed = totalBorrowed + rawAvail
                         hopsDone = hopsDone + 1
-                        st = U.waitForStateUpdate(prevT, 0.45, curComp.id) or st
+                        local upd = U.waitForStateUpdate(prevT, 0.45, curComp.id)
+                        if not upd or Runtime.LastStateTime <= prevT then
+                            local fSt = U.safeInvoke("GetState")
+                            if type(fSt) == "table" and tostring(fSt.companyId) == curComp.id then
+                                upd = fSt
+                                Runtime.LatestState, Runtime.LastStateTime = fSt, os.clock()
+                            end
+                        end
+                        st = upd or st
                         debt = LogicHelper.getDebtAmount(st)
                     end
                 end
+                if curComp.id == mainId then mainDebtCur = debt end
 
                 local cashNow = tonumber(st.cash) or 0
                 if cashNow > peakCash then peakCash = cashNow end
                 finalHolderId = curComp.id
 
-                -- Break-on-Sub untuk Mega-IPO: berhenti saat di Sub supaya transfer terakhir -> Main bikin netWorth Main ~85-90% Smart Cap!
-                if cashNow >= targetCash then
+                -- Anti-Bounce Deadlock: jamin (cash - mainDebtCur) >= 78% target (> gate 72%) saat dikonsolidasi ke Main
+                local stopThreshold = needMegaIPO and math.max(targetCash, math.ceil(targetCash * 0.78) + mainDebtCur) or targetCash
+                if cashNow >= stopThreshold then
                     if (not needMegaIPO) or (curComp.id ~= mainId) or (step >= maxHops) or (vTick and sLeft <= 7.5) then
                         break
                     end
                 end
 
-                local shield = math.max(2000, math.floor(debt * cushionPct))
+                local shield = math.max(2000, math.floor(debt * cushionPct), math.floor(cashNow * 0.001))
                 local sendAmt = math.floor(cashNow - shield)
                 if sendAmt == sendAmt and sendAmt ~= math.huge and sendAmt >= 5000 then
                     local okTr = U.safeInvoke("TransferCash", curComp.id, nxtComp.id, sendAmt)
@@ -4107,9 +4179,9 @@ do
                 if holdSt then
                     local hDebt = LogicHelper.getDebtAmount(holdSt)
                     local hCash = tonumber(holdSt.cash) or 0
-                    local shield = math.max(2000, math.floor(hDebt * cushionPct))
+                    local shield = math.max(2000, math.floor(hDebt * cushionPct), math.floor(hCash * 0.001))
                     local sendToMain = math.floor(hCash - shield)
-                    if sendToMain >= 5000 then
+                    if sendToMain == sendToMain and sendToMain ~= math.huge and sendToMain >= 5000 then
                         U.setBotActivity("⚡ Kiting Konsolidasi -> Main (" .. U.formatMoney(sendToMain) .. ")")
                         U.safeInvoke("TransferCash", finalHolderId, mainId, sendToMain)
                         task.wait(0.08)
@@ -4129,7 +4201,7 @@ do
 
         Runtime.IsCyclingSubs = false
         Runtime.KiteActive = false
-        Runtime.KitePhase = "IDLE"
+        Runtime.KitePhase = Runtime.BotPaused and "STOPPED" or "IDLE"
 
         local mainSt = U.getFreshState()
         if mainSt and type(Runtime.OnStateRefreshed) == "function" then
@@ -4143,13 +4215,21 @@ do
                 hopsDone, U.formatMoney(totalBorrowed), U.formatMoney(mainCashAfter), U.formatMoney(mainWorthAfter)))
 
             if mainSt and not Runtime.BotPaused then
-                -- Combo #4: Tembak Mega-Inflated IPO + Instant Full Unwind saat kas & worth Main memenuhi target!
+                -- Combo #4: Gate 85% kas & 72% worth -> GoPublic + Full Unwind + langsung SellEmpire jika target tercapai!
                 if needMegaIPO and not mainSt.ipo then
-                    if mainCashAfter >= (targetCash * 0.85) and mainWorthAfter >= (targetCash * 0.55) then
+                    if mainCashAfter >= (targetCash * 0.85) and mainWorthAfter >= (targetCash * 0.72) then
                         if Auto.goPublic(mainSt, true) then
                             mainSt = U.getFreshState() or mainSt
                             if Settings.KiteAutoUnwind and not Runtime.BotPaused then
                                 pcall(Kite.unwindAllAfterIPO, mainSt)
+                                mainSt = U.getFreshState() or mainSt
+                            end
+                            if Settings.AutoSellEmpire and not Runtime.BotPaused then
+                                local okS, didSell = pcall(Auto.checkAndSellEmpire, mainSt)
+                                if okS and didSell == true then
+                                    Kite.refreshStatusUI(U.getFreshState() or state)
+                                    return true
+                                end
                                 mainSt = U.getFreshState() or mainSt
                             end
                         end
@@ -4158,8 +4238,13 @@ do
                             U.formatMoney(mainCashAfter), U.formatMoney(mainWorthAfter), U.formatMoney(targetCash)))
                     end
                 end
-                -- Combo #3: Debt-Kited Oracle (hanya jalan kalau tidak sedang hold Mega-IPO)
-                if Settings.AutoStocks and Settings.KiteAutoOracleCombo and not Kite.isHoldingForMegaIPO(mainSt) and type(Stock.runTrader) == "function" then
+
+                -- Combo #3: Debt-Kited Oracle (skip jika masih hold Mega-IPO atau sudah siap SellEmpire!)
+                local readyToSellNow = Settings.AutoSellEmpire
+                    and type(mainSt.endgame) == "table" and type(mainSt.endgame.legacy) == "table"
+                    and mainSt.endgame.legacy.canSell == true and mainSt.endgame.legacy.maxed ~= true
+                if Settings.AutoStocks and Settings.KiteAutoOracleCombo and not readyToSellNow
+                    and not Kite.isHoldingForMegaIPO(mainSt) and type(Stock.runTrader) == "function" then
                     Runtime.Cooldowns["StockTrader_" .. U.getCid(mainSt)] = 0
                     pcall(Stock.runTrader, mainSt, true)
                 end
@@ -4239,10 +4324,10 @@ function Auto.optimizeStorePrices(state)
         U.pushLog(string.format("%sOptimized price (Exact Crowding) on %d store(s)", (state.isSub == true) and ("[" .. tostring(state.name or "Sub") .. "] ") or "", changed))
     end
 end
--- === AKHIR PART 2 / 4 (V5.2 — LANJUT TEMPEL PART 3 / 4 DI BAWAH BARIS INI) ===
+-- === AKHIR PART 2 / 4 (V5.3 FINAL — LANJUT TEMPEL PART 3 / 4 DI BAWAH BARIS INI) ===
 -- ==========================================
--- PART 3 / 4 (V5.2 — GEMINI PRO 0->100 LEGACY -> ∞ PUMP + DEBT-KITING BLITZ EDITION)
--- (Tempel tepat di antara Part 2 / 4 V5.2 dan Part 4 / 4 V5.2)
+-- PART 3 / 4 (V5.3 FINAL — AUDITED 100% CLEAN · 0->100 LEGACY -> ∞ PUMP)
+-- (Tempel tepat di antara Part 2 / 4 V5.3 dan Part 4 / 4)
 -- ==========================================
 
 -- ==========================================
@@ -4667,6 +4752,35 @@ do
         return out, cnt, totalVal
     end
 
+    -- Anti-Deadlock: Cairkan seluruh saham NPC parkir saat butuh modal cair instan untuk Mega-IPO Kiting
+    function Stock.liquidateAllNpc(state, reasonTag)
+        if Runtime.BotPaused or type(state) ~= "table" then return false end
+        local held = Stock.extractHoldings(state.holdings)
+        if next(held) == nil then return false end
+        local cid = U.getCid(state)
+        local fee = tonumber(GameConfig.SHARE_FEE) or 0.0025
+        local prevTime, soldCnt, raised = Runtime.LastStateTime, 0, 0
+
+        for _, h in pairs(held) do
+            if Runtime.BotPaused or not Runtime.Alive then break end
+            if h.shares > 0 then
+                local ok, r2, r3 = U.safeInvoke("SellShares", h.key, 1.0)
+                if ok == true then
+                    local got = tonumber(r2) or tonumber(r3) or (h.value * (1 - fee))
+                    raised = raised + got
+                    soldCnt = soldCnt + 1
+                    task.wait(0.06)
+                end
+            end
+        end
+        if soldCnt > 0 then
+            U.pushLog(string.format("💰 CAIRKAN %d SAHAM PARKIR (+%s) -> %s", soldCnt, U.formatMoney(raised), tostring(reasonTag or "Blitz")))
+            U.waitForStateUpdate(prevTime, 0.55, cid)
+            return true
+        end
+        return false
+    end
+
     function Stock.liquidateForGoal(state, goalCost, reasonTag)
         if not Settings.StockParkSavings or Runtime.BotPaused or type(state) ~= "table" then return false end
         goalCost = tonumber(goalCost) or 0
@@ -4707,7 +4821,7 @@ do
             if Runtime.BotPaused or not Runtime.Alive or raised >= needed then break end
             local ok, r2, r3 = U.safeInvoke("SellShares", it.key, 1.0)
             if ok == true then
-                local got = ((r2 == nil) and tonumber(r3) or tonumber(r2)) or it.netVal
+                local got = tonumber(r2) or tonumber(r3) or it.netVal
                 raised = raised + got
                 soldCnt = soldCnt + 1
                 task.wait(0.08)
@@ -4870,7 +4984,7 @@ do
         end
     end
 
-    -- V5.2 NPC Stock Trader (Slope Rotation + Savings Parking + 100% ∞ Pump Sweep + Debt-Kited Oracle Combo)
+    -- V5.3 NPC Stock Trader (Slope Rotation + Savings Parking + 100% ∞ Pump Sweep + Safe Return Parsing)
     function Stock.runTrader(state, fromKiteCombo)
         if type(state) ~= "table" or Runtime.BotPaused then return false end
         local isSub = (state.isSub == true)
@@ -4954,7 +5068,7 @@ do
             local ok, r2, r3 = U.safeInvoke("SellShares", it.key, 1.0)
             if ok == true then
                 traded, soldAny = true, true
-                local got = ((r2 == nil) and tonumber(r3) or tonumber(r2)) or (it.lv * (1 - fee))
+                local got = tonumber(r2) or tonumber(r3) or (it.lv * (1 - fee))
                 safeCash = safeCash + got
                 budget = math.floor(safeCash * allocPct)
                 book.lastSellTick[it.sym], held[it.sym] = curTick, nil
@@ -5025,14 +5139,14 @@ do
             for i = 1, maxPicks do
                 if Runtime.BotPaused or not Runtime.Alive or rem < 100 then break end
                 local c = buys[i]
-                local capCash = math.floor((shareCap * c.info.price) / math.max(0.01, 1 - fee))
+                local capCash = math.floor(((shareCap * 0.98) * c.info.price) / math.max(0.01, 1 - fee))
                 local slice = isInfSweep and rem or math.max(100, math.floor(rem / (maxPicks - i + 1)))
                 local spend = math.floor(math.min(rem, slice, capCash))
                 if spend == spend and spend ~= math.huge and spend >= 100 then
                     local ok, r2, r3, r4 = U.safeInvoke("BuyShares", c.key, spend)
                     if ok == true then
                         traded = true
-                        local used = ((r2 == nil) and tonumber(r4) or tonumber(r3)) or spend
+                        local used = tonumber(r3) or tonumber(r4) or spend
                         U.trackSpend(state, used, false)
                         rem, safeCash = math.max(0, rem - used), math.max(0, safeCash - used)
                         local modeVerb = isInfSweep and "∞ SWEEP BUY" or (fromKiteCombo and "KITE-ORACLE BUY" or (parkingMode and "PARK BUY" or (useOracle and "ORACLE BUY" or "SWING BUY")))
@@ -5138,7 +5252,7 @@ do
                     end
                     if ok == true then
                         boughtAny = true
-                        local used = ((r2 == nil) and tonumber(r4) or tonumber(r3)) or tryAmt
+                        local used = tonumber(r3) or tonumber(r4) or tryAmt
                         U.trackSpend(state, used, false)
                         rem = math.max(0, rem - used)
                         if t.avail and tryAmt >= maxCash then U.setCooldown("ProxyBuyRetry_" .. t.keyStr, 12) end
@@ -5167,7 +5281,7 @@ do
 end
 
 -- ==========================================
--- V5.2 EXACT PageGroup SUBSIDIARIES ENGINE (+ SUB FLIPPING + SYNERGY REVIVE)
+-- V5.3 EXACT PageGroup SUBSIDIARIES ENGINE (+ KITE-SAFE MINSEED + SUB FLIPPING + SYNERGY REVIVE)
 -- ==========================================
 do
     local function getAvailAcq(state)
@@ -5243,8 +5357,9 @@ do
         local fee = (grp.fee ~= nil) and math.max(0, tonumber(grp.fee) or 0) or (hasHold and 0 or (tonumber(GameConfig.SUB_FEE) or 25000))
         if spendable < (minSeed + fee) then return false, "Cash kurang (" .. U.formatMoney(minSeed + fee) .. ")" end
 
+        -- Hanya pakai minSeed saat Kiting Blitz / Mega-IPO Hold / menabung Empire agar tidak menyedot 25% kas blitz
         local seed = minSeed
-        if not (Runtime.MainNeedsEmpireCash and Settings.AutoMegaproject) and not (type(Kite.isHoldingForMegaIPO) == "function" and Kite.isHoldingForMegaIPO(state)) then
+        if not Runtime.KiteActive and not (Runtime.MainNeedsEmpireCash and Settings.AutoMegaproject) and not (type(Kite.isHoldingForMegaIPO) == "function" and Kite.isHoldingForMegaIPO(state)) then
             local highT = LogicHelper.getHighestUnlockedTier("factory", LogicHelper.getUnlockWorth(state))
             local cap = math.max(25000000, pairCost(highT) * 8)
             seed = math.floor(math.min(spendable - fee, math.max(minSeed, math.min(spendable * 0.25, cap))))
@@ -5991,7 +6106,7 @@ do
 
         UIKit.mk("TextLabel", {
             BackgroundTransparency = 1, Position = UDim2.fromOffset(32, 0), Size = UDim2.new(1, -158, 1, 0),
-            Font = Enum.Font.GothamBold, Text = "CORPORATE HUB V5.2  |  0->100 -> ∞ Pump",
+            Font = Enum.Font.GothamBold, Text = "CORPORATE HUB V5.3  |  0->100 -> ∞ Pump",
             TextColor3 = Theme.Text, TextSize = 15, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
         }, TopBar)
 
@@ -6177,7 +6292,9 @@ do
         local valLbl = UIKit.mk("TextLabel", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -12, 0, 0), Size = UDim2.new(0.48, -12, 1, 0), Font = Enum.Font.GothamBold, Text = tostring(options[idx].label), TextColor3 = Theme.Gold, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Right, TextTruncate = Enum.TextTruncate.AtEnd }, row)
         local function setValue(targetVal, triggerCb)
             for i, opt in ipairs(options) do
-                if opt.value == targetVal or (type(opt.value) == "number" and type(targetVal) == "number" and math.abs(opt.value - targetVal) < 1e-4) then
+                local numMatch = (type(opt.value) == "number" and type(targetVal) == "number")
+                    and (math.abs(opt.value - targetVal) <= math.max(1e-4, math.abs(opt.value) * 1e-9))
+                if opt.value == targetVal or numMatch then
                     local ch = (idx ~= i); idx = i; valLbl.Text = tostring(opt.label)
                     if settingKey then Settings[settingKey] = opt.value end
                     if triggerCb ~= false and callback and ch then task.spawn(callback, opt.value, idx) end
@@ -6185,6 +6302,7 @@ do
                     return true
                 end
             end
+            if settingKey and targetVal ~= nil then Settings[settingKey] = targetVal end
             return false
         end
         U.addConn(row.Activated:Connect(function()
@@ -6286,7 +6404,7 @@ do
 end
 
 -- ==========================================
--- SEMUA 7 PRESET V5.2 (DEBT-KITING BLITZ + GEMINI PRO 0->100 LEGACY -> ∞ PUMP)
+-- SEMUA 7 PRESET V5.3 (DEBT-KITING BLITZ + GEMINI PRO 0->100 LEGACY -> ∞ PUMP)
 -- ==========================================
 local Presets = {
     {
@@ -6442,7 +6560,7 @@ local Presets = {
     {
         name = "Gemini Pro V5 (0->100 Legacy -> ∞ Pump)",
         short = "🚀 ALL-IN-ONE: Spam 0->100 Legacy (11x) via $10T Mega-IPO Blitz -> Auto-Switch $10Qa Interplanetary CEO -> ∞ Pump!",
-        desc = "1 Preset penuh dari awal sampai tak terbatas! Fase 1 (0-100 Legacy): tahan IPO -> kiting $10T (7 Prsh HQ ME + Fin Lv10) -> GoPublic 50% (+$1.3T) -> Instant Full Unwind ($0 utang) -> SellEmpire (+1 Legacy) non-stop sampai 100/100 (11x Income). Fase 2 (100/100 tercapai): otomatis matikan SellEmpire -> kiting $10Qa -> GoPublic 50% (+$1.5Qa) -> Full Unwind -> Interplanetary CEO -> sapu 24/24 Megaprojects + 100% Oracle Sweep selamanya!",
+        desc = "1 Preset penuh dari awal sampai tak terbatas! Fase 1 (0-100 Legacy): tahan IPO -> FoundOnly cepat 3-7 Prsh HQ ME + Fin Lv10 -> kiting $10T (worth >=72%) -> GoPublic 50% (+$1.1T-$1.5T) -> Instant Full Unwind ($0 utang) -> SellEmpire (+1 Legacy) non-stop sampai 100/100 (11x Income). Fase 2 (100/100 tercapai): otomatis matikan SellEmpire + aktifkan Synergy -> kiting $10Qa -> GoPublic 50% (+$1.1Qa-$1.5Qa) -> Full Unwind -> Interplanetary CEO -> sapu 24/24 Megaprojects + 100% Oracle Sweep selamanya!",
         values = {
             ReservePct = 0, LoopDelay = 1.5, AutoDailyGoals = true, AutoFreeRewards = true, BuffStackClubWarp = true,
             AutoDeclineDuel = true, AutoAds = false, AutoCloseAd = true, AutoBuild = true, AutoBuildMode = "Smart",
@@ -6457,7 +6575,7 @@ local Presets = {
             KiteAutoOracleCombo = true, KiteInflatedIPO = true, KiteAutoUnwind = true,
             KiteInfinitePump = true, EndgameMegaIPOCap = 10000000000000000,
             AutoCycleSubs = true, AutoFundSubs = true, SubFundMode = "MaxedOverflow", SubFundPct = 1.00,
-            AutoBuySubs = true, SubBuyMode = "FoundOnly", AutoSynergyDeals = true, SynergyMaxBudgetPct = 0.50,
+            AutoBuySubs = true, SubBuyMode = "FoundOnly", AutoSynergyDeals = false, SynergyMaxBudgetPct = 0.50,
             AutoFlipSubs = false, AutoSellSubs = false, AutoPricing = true, PriceMode = "Auto",
             AutoStocks = true, StockUseOracle = true, StockParkSavings = true, SubAutoStocks = true,
             StockAllocPct = 0.25, StockBuyDipPct = 0.90, StockSellMinProfitPct = 0.05,
@@ -6509,7 +6627,7 @@ function UIKit.applyPreset(preset)
     U.setBotActivity("Preset aktif: " .. Runtime.ActivePresetName)
     U.pushLog("Preset aktif (1x Klik): " .. Runtime.ActivePresetName)
 end
--- === AKHIR PART 3 / 4 (V5.2 — LANJUT TEMPEL PART 4 / 4 DI BAWAH BARIS INI) ===
+-- === AKHIR PART 3 / 4 (V5.3 FINAL — LANJUT TEMPEL PART 4 / 4 DI BAWAH BARIS INI) ===
 -- ==========================================
 -- PART 4 / 4 (V5.2 — GEMINI PRO 0->100 LEGACY -> ∞ PUMP — COMPLETE FINAL)
 -- (Tempel tepat di bawah Part 3 / 4 V5.2 — Penutup Skrip Lengkap)
@@ -7292,7 +7410,7 @@ do
                 if btnRef and btnRef.Parent then btnRef.Text = "⚡ Beli" end
 
                 if ok == true then
-                    local used = ((r2 == nil) and tonumber(r4) or tonumber(r3)) or tryAmt
+                    local used = tonumber(r3) or tonumber(r4) or tryAmt
                     U.trackSpend(st, used, false)
                     U.setBotActivity(string.format("Beli Instan Proxy %s (%s)", item.displayName, U.formatMoney(used)))
                     U.pushLog(string.format("PROXY BELI INSTAN %s (%s) @ %s [HOLD]", item.displayName, U.formatMoney(used), U.formatSharePrice(item.price)))
