@@ -1,9 +1,13 @@
 --[[
     CORPORATE: Business Empire - Full Auto Manager Hub + Black-Screen Interactive Visualizer
-    PART 1 / 4 (V5 — DEBT-KITING BLITZ, ALL 7-META & MASTER STOP ENGINE EDITION)
-    - Gabungkan berurutan: PART 1 V5 -> PART 2 V5 -> PART 3 V5 -> PART 4 V5 dalam 1 file .lua
-    - Zero FPS Drop · Kompatibel 100% Semua Executor External Roblox · Panel UI Lawas 100% Utuh
+    PART 1 / 4 (V5.4 FINAL — AUDITED ZERO-BUG · 0->100 LEGACY -> 7x ∞ PUMP EDITION)
+- Gabungkan berurutan: PART 1 -> PART 2 -> PART 3 -> PART 4 dalam 1 file .lua
+- Zero FPS Drop · Kompatibel 100% Semua Executor External Roblox · Panel UI Lawas 100% Utuh
 ]]
+
+if not game:IsLoaded() then
+    pcall(function() game.Loaded:Wait() end)
+end
 
 -- Cleanup previous instance if re-executed
 local Env = (type(getgenv) == "function" and getgenv()) or _G
@@ -27,7 +31,12 @@ pcall(function() S.VirtualUser = game:GetService("VirtualUser") end)
 pcall(function() S.VirtualInputManager = game:GetService("VirtualInputManager") end)
 
 local LocalPlayer = S.Players.LocalPlayer
-local RemotesFolder = S.ReplicatedStorage:WaitForChild("Remotes", 15)
+while not LocalPlayer do
+    task.wait(0.1)
+    LocalPlayer = S.Players.LocalPlayer
+end
+
+local RemotesFolder = S.ReplicatedStorage:WaitForChild("Remotes", 20)
 if not RemotesFolder then
     warn("[CorporateHub] ReplicatedStorage.Remotes tidak ditemukan.")
     return
@@ -263,12 +272,12 @@ local Runtime = {
     BotActivity = {
         phaseText = "🚀 FASE EKSPANSI (< $1T)",
         phaseColor = Color3.fromRGB(96, 175, 255),
-        actionText = "Menunggu siklus otomasi V5 (Debt-Kiting Blitz)...",
+        actionText = "Menunggu siklus otomasi V5.4 (0->100 Legacy -> 7x ∞ Pump)...",
         progressText = "Gate $1T: 0.0% · Main: 0/80 · Mega: 0/24",
     },
 }
 
--- 100% Backward-Compatible V5 Settings Schema (All 7-Meta + 5 Debt-Kiting Blitz Upgrades)
+-- 100% Backward-Compatible V5.4 Settings Schema (7-Meta + Debt-Kiting Blitz + 7x Parallel ∞ Pump)
 local Settings = {
     LoopDelay = 1.5,
     ReservePct = 0,
@@ -294,6 +303,8 @@ local Settings = {
     IPOTimingMode = "Instant",
     AutoSellEmpire = false,
     AutoSellEmpireMode = "Fast1",
+    LegacyTargetPts = 100,             -- Stop spam reset otomatis di 100/100 Legacy (11x Income)
+    AutoSwitchEndgameAtCap = true,     -- Otomatis pindah ke 7x ∞ Pumping saat cap tercapai
     AutoRaceReset = false,
     AutoBoardroom = false,
     KeepDirectorMood = true,
@@ -304,14 +315,17 @@ local Settings = {
     SmartGradualRepay = false,
     GradualRepayPct = 0.20,
     GradualRepayEveryTicks = 8,
-    -- === V5 DEBT-KITING BLITZ ENGINE ===
+    -- === V5.4 DEBT-KITING BLITZ & 7x ∞ PUMP ENGINE ===
     AutoDebtKite = false,
-    KiteTargetCash = 25000000000,   -- Smart Cap default: $25B (pilihan: $500M / $5B / $25B / $150B / $600B)
-    KiteShellCushionPct = 0.015,    -- Anti-Overdraft Shield: 1.5% utang ditinggal di tiap cangkang
-    KiteAutoFinance = true,         -- Auto-Snowball Finance R&D ke Lv 10 selama kiting
-    KiteAutoOracleCombo = true,     -- Combo Debt-Kited Oracle: parkir hasil kiting ke saham NPC slope tinggi
-    KiteInflatedIPO = false,        -- Combo Inflated Main IPO: kumpul kas kiting di Main lalu GoPublic
-    KiteAutoUnwind = true,          -- Auto-Unwind: lunasi utang perusahaan terbesar dulu begitu profit/Oracle cair
+    KiteTargetCash = 25000000000,          -- Smart Cap default: $25B (hingga $1Qi)
+    KiteShellCushionPct = 0.015,           -- Anti-Overdraft Shield: 1.5% utang ditinggal di tiap cangkang
+    KiteAutoFinance = true,                -- Auto-Snowball Finance R&D ke Lv 10 selama kiting
+    KiteAutoOracleCombo = true,            -- Combo Debt-Kited Oracle: parkir hasil kiting ke saham NPC slope tinggi
+    KiteInflatedIPO = false,               -- Combo Mega-Inflated Main IPO (Gate 85% kas + 72% worth & valuation)
+    KiteAutoUnwind = true,                 -- Auto-Unwind & Instant Full Unwind pasca Mega-IPO
+    KiteInfinitePump = false,              -- Pumping tak terbatas pasca 100/100 Legacy (Interplanetary CEO -> ∞)
+    SubInfiniteSweep = true,               -- 7x Parallel Oracle Sweep: 6 Sub maxed tahan $750B utk trading 100% serentak
+    EndgameMegaIPOCap = 10000000000000000, -- Target kas kiting Mega-IPO saat Legacy mentok 100/100 ($10Qa)
     -- === SUBSIDIARIES & MARKET ===
     AutoCycleSubs = false,
     AutoFundSubs = false,
@@ -363,7 +377,7 @@ local UI = {
     },
 }
 
--- Shared Top-Level Namespaces (Total top-level locals < 35 / 200)
+-- Shared Top-Level Namespaces (Total top-level locals = 29 / 200)
 local U = {}
 local ConfigMgr = {}
 local LogicHelper = {}
@@ -394,12 +408,21 @@ function U.countEntries(tbl)
     return n
 end
 
+function U.getServerNow()
+    local ok, t = pcall(function() return workspace:GetServerTimeNow() end)
+    if ok and type(t) == "number" and t == t and t > 0 then return t end
+    return os.time()
+end
+
 function U.formatMoney(n)
     n = tonumber(n) or 0
     if n ~= n or n == math.huge or n == -math.huge then return "$0" end
     local sign = n < 0 and "-" or ""
     local abs = math.abs(n)
-    if abs >= 1e18 then return string.format("%s$%.2fQi", sign, abs / 1e18)
+    if abs >= 1e27 then return string.format("%s$%.2e", sign, abs)
+    elseif abs >= 1e24 then return string.format("%s$%.2fSp", sign, abs / 1e24)
+    elseif abs >= 1e21 then return string.format("%s$%.2fSx", sign, abs / 1e21)
+    elseif abs >= 1e18 then return string.format("%s$%.2fQi", sign, abs / 1e18)
     elseif abs >= 1e15 then return string.format("%s$%.2fQa", sign, abs / 1e15)
     elseif abs >= 1e12 then return string.format("%s$%.2fT", sign, abs / 1e12)
     elseif abs >= 1e9 then return string.format("%s$%.2fB", sign, abs / 1e9)
@@ -525,7 +548,7 @@ function U.setMasterEnginePaused(paused, sourceTag)
         U.setBotActivity("⏹ MESIN DIHENTIKAN (Semua otomasi & kiting berhenti)")
     else
         Runtime.KitePhase = "IDLE"
-        U.setBotActivity("▶ MESIN AKTIF — Melanjutkan otomasi V5...")
+        U.setBotActivity("▶ MESIN AKTIF — Melanjutkan otomasi V5.4...")
     end
     U.refreshBotActivity(Runtime.LatestState)
     if type(Runtime.OnMasterEngineSync) == "function" then pcall(Runtime.OnMasterEngineSync) end
@@ -622,9 +645,10 @@ function U.getSpendableCash(state, useMainCash)
     local cushion = (not useMainCash) and U.getOperatingCushion(state) or 0
     local dirFloor = (Settings.KeepDirectorMood and (useMainCash or state.isSub ~= true))
         and (tonumber(Runtime.DirectorCashFloor.main) or 0) or 0
-    -- Lindungi bantalan bunga Anti-Overdraft saat utang kiting masih besar
+
+    -- Lindungi bantalan bunga Anti-Overdraft saat utang kiting masih ada (berlaku utk local & mainCash)
     local debtCushion = 0
-    if Settings.AutoDebtKite and not useMainCash then
+    if Settings.AutoDebtKite and ((not useMainCash) or (state.isSub ~= true)) then
         local myDebt = LogicHelper.getDebtAmount(state)
         if myDebt > 0 then
             debtCushion = math.floor(myDebt * math.clamp(tonumber(Settings.KiteShellCushionPct) or 0.015, 0.005, 0.05))
@@ -638,7 +662,7 @@ function U.getSecondsToNextTick(state)
     local tickSec = tonumber(GameConfig.TICK_SECONDS) or 30
     local attrTick = S.ReplicatedStorage:GetAttribute("NextTick")
     if type(attrTick) == "number" then
-        return math.clamp(attrTick - workspace:GetServerTimeNow(), 0, tickSec), true
+        return math.clamp(attrTick - U.getServerNow(), 0, tickSec), true
     end
     state = state or Runtime.LatestState
     if type(state) == "table" then
@@ -724,11 +748,18 @@ function U.refreshBotActivity(state)
 
         local syn = LogicHelper.getSynergyMetrics(state)
         local synStr = (syn.count > 0) and string.format(" · Syn %d/%d", syn.count, syn.max) or ""
+        local inf7x = LogicHelper.isGroupInfSweepReady(state)
 
         local canSellNow = Settings.AutoSellEmpire and leg and leg.maxed ~= true and leg.canSell == true and (tonumber(leg.earn) or 0) >= 1
         local empireUnlocked = (eg and eg.unlocked == true) or (grpWorth >= gateWorth)
         if canSellNow then
             act.phaseText = string.format("⭐ FASE PRESTIGE (+%d Legacy Siap Jual)", math.floor(tonumber(leg.earn) or 1))
+            act.phaseColor = Color3.fromRGB(251, 191, 36)
+        elseif inf7x then
+            act.phaseText = string.format("🚀 FASE 7x ∞ PUMP (Interplanetary CEO · %d/%d Lv)", totalLv, maxLv)
+            act.phaseColor = Color3.fromRGB(251, 191, 36)
+        elseif Settings.KiteInfinitePump and not Settings.AutoSellEmpire and grpWorth >= 1e15 then
+            act.phaseText = string.format("🚀 FASE ∞ PUMP (Interplanetary CEO · %d/%d Lv)", totalLv, maxLv)
             act.phaseColor = Color3.fromRGB(251, 191, 36)
         elseif empireUnlocked and Settings.AutoMegaproject then
             act.phaseText = string.format("🏛️ FASE EMPIRE (>= %s · %d/%d Lv)", U.formatMoney(gateWorth), totalLv, maxLv)
@@ -808,7 +839,7 @@ function U.resetRunTrackersForPrestige()
     Runtime.EmaDeltaPerTick = nil
     Runtime.SampleCount = 0
     Runtime.KiteActive = false
-    Runtime.KitePhase = "IDLE"
+    Runtime.KitePhase = Runtime.BotPaused and "STOPPED" or "IDLE"
     U.setBotActivity("⭐ Prestige baru dimulai! Membangun ulang dari awal...")
 end
 
@@ -844,7 +875,7 @@ do
             return false
         end
         local payload = {
-            version = 26, userId = USER_ID_TAG, activePreset = Runtime.ActivePresetName, settings = {},
+            version = 28, userId = USER_ID_TAG, activePreset = Runtime.ActivePresetName, settings = {},
             panelSize = mainFrame and { mainFrame.Size.X.Offset, mainFrame.Size.Y.Offset } or nil,
         }
         for k, v in pairs(Settings) do
@@ -919,7 +950,7 @@ do
         if mainFrame and type(data.panelSize) == "table" then
             local w, h = tonumber(data.panelSize[1]), tonumber(data.panelSize[2])
             if w and h then
-                mainFrame.Size = UDim2.fromOffset(math.clamp(w, 400, 920), math.clamp(h, 340, 760))
+                mainFrame.Size = UDim2.fromOffset(math.clamp(w, 400, 920), math.clamp(h, 365, 760))
                 if updateScaleFn then updateScaleFn() end
             end
         end
@@ -935,7 +966,7 @@ do
 end
 
 -- ==========================================
--- V5 EXACT-MATH LOGIC HELPERS (ALL 7-META + DEBT-KITING CALCULATOR)
+-- V5.4 EXACT-MATH LOGIC HELPERS (ALL 7-META + 7x ∞ SWEEP + EARLY SPRINT + KITING)
 -- ==========================================
 LogicHelper.BestProductPriority = { "pharma", "energy", "auto", "luxury", "food", "electronics", "furniture", "apparel" }
 LogicHelper.StoreRegionPriority = { "NA", "EU", "AS", "SA", "ME" }
@@ -987,7 +1018,7 @@ function LogicHelper.getHighestUnlockedTier(kind, worth)
     return bestIdx, bestDef
 end
 
--- V5 Debt-Kiting Mathematical Metrics (cek syarat r > 1/(k-1), total debt, target cap & highest-debt shell)
+-- V5.4 Debt-Kiting Mathematical Metrics (cek syarat r > 1/(k-1), total debt, target cap & highest-debt shell)
 function LogicHelper.getDebtKiteMetrics(state)
     local out = {
         compCount = 0, finLvl = 0, creditRatio = 0.50, minRatio = 1.0,
@@ -1014,7 +1045,6 @@ function LogicHelper.getDebtKiteMetrics(state)
                 local isMain = (c.isMain == true)
                 if isMain then out.mainId = cid end
 
-                -- Perusahaan yang sedang listed di Deals terkunci; sisanya valid untuk kiting
                 local isListed = (state.listed ~= nil and tostring(state.listed) == cid)
                 if not isListed then
                     local entry = {
@@ -1033,11 +1063,65 @@ function LogicHelper.getDebtKiteMetrics(state)
         end
     end
 
+    if #out.companies == 0 and state.hasCompany == true then
+        local cid = U.getCid(state)
+        local cash = math.max(0, tonumber(state.cash) or 0)
+        local debt = LogicHelper.getDebtAmount(state)
+        local entry = {
+            id = cid, name = tostring(state.name or cid), isMain = (state.isSub ~= true),
+            cash = cash, debt = debt, worth = tonumber(state.netWorth) or 0,
+            profit = (type(state.pnl) == "table" and tonumber(state.pnl.net)) or 0,
+        }
+        table.insert(out.companies, entry)
+        out.totalCash, out.totalDebt, out.maxCashComp = cash, debt, entry
+        if entry.isMain then out.mainId = cid end
+        if debt > 0 then out.highestDebtComp = entry end
+    end
+
     out.compCount = #out.companies
     out.minRatio = (out.compCount >= 2) and (1 / (out.compCount - 1)) or 1.0
-    -- Syarat pertumbuhan eksponensial: minimal 3 perusahaan dan rasio kredit > 1/(k-1)
     out.canExplode = (out.compCount >= 3) and (out.creditRatio > (out.minRatio + 0.005))
     return out
+end
+
+-- V5.4 Helper: Deteksi apakah grup siap menjalankan 7-Company Parallel ∞ Oracle Sweep ($5.25T aktif)
+function LogicHelper.isGroupInfSweepReady(state)
+    if not Settings.KiteInfinitePump or not Settings.SubInfiniteSweep or Settings.AutoSellEmpire then
+        return false
+    end
+    if type(state) ~= "table" or state.hasCompany ~= true then return false end
+
+    local mainPub = (state.isSub ~= true and state.ipo ~= nil and state.ipo ~= false)
+    local mainCash = (state.isSub ~= true and (tonumber(state.cash) or 0)) or 0
+    local grp = type(state.group) == "table" and state.group or nil
+
+    if grp then
+        if type(grp.mainCash) == "number" and grp.mainCash > mainCash then
+            mainCash = grp.mainCash
+        end
+        if type(grp.companies) == "table" then
+            for _, c in ipairs(grp.companies) do
+                if type(c) == "table" and c.isMain == true then
+                    if c.public == true then mainPub = true end
+                    local cc = tonumber(c.cash) or 0
+                    if cc > mainCash then mainCash = cc end
+                    break
+                end
+            end
+        end
+    end
+
+    if not mainPub or mainCash < 5e12 then return false end
+    local km = LogicHelper.getDebtKiteMetrics(state)
+    return (km.totalDebt <= 1e9) or (mainCash >= (km.totalDebt * 2 + 5e12))
+end
+
+-- V5.4 Helper: Fase Sprint Awal ($50K -> $5M) sebelum 3 perusahaan & Finance Lv1+ siap untuk Blitz
+function LogicHelper.isEarlySprintPhase(state)
+    if not Settings.AutoDebtKite or type(state) ~= "table" or state.hasCompany ~= true then return false end
+    if state.isSub == true or (state.ipo ~= nil and state.ipo ~= false) then return false end
+    local km = LogicHelper.getDebtKiteMetrics(state)
+    return not km.canExplode
 end
 
 function LogicHelper.getWeeklyRaceInfo(state)
@@ -1561,7 +1645,6 @@ function LogicHelper.estimateResearchGainPerTick(state, resId, snap)
         local saveInt = interest * per
         local leverageBonus = 0
         if Settings.AutoDebtKite and Settings.KiteAutoFinance then
-            -- Prioritas sangat tinggi untuk Finance R&D saat Debt-Kiting aktif!
             return math.max(groupRev * 0.85, saveInt * 4 + 1e6)
         elseif Settings.AutoTakeLoan and not Settings.AutoRepayLoan then
             local grpWorth = math.max(tonumber(state.groupWorth) or 0, tonumber(state.netWorth) or 0)
@@ -1620,13 +1703,15 @@ do
         elseif suf == "b" then return val * 1e9
         elseif suf == "t" then return val * 1e12
         elseif suf == "qa" then return val * 1e15
-        elseif suf == "qi" then return val * 1e18 end
+        elseif suf == "qi" then return val * 1e18
+        elseif suf == "sx" then return val * 1e21
+        elseif suf == "sp" then return val * 1e24 end
         return val
     end
 
     function LogicHelper.parseMoneyFromText(raw)
         if type(raw) ~= "string" or raw == "" then return nil end
-        local numStr, suffix = (raw:gsub(",", "")):match("%$%s*(%d+%.?%d*)%s*([KkMmBbTtQq]?[AaIi]?)")
+        local numStr, suffix = (raw:gsub(",", "")):match("%$%s*(%d+%.?%d*)%s*([KkMmBbTtQqSs]?[AaIiXxPp]?)")
         local val = numStr and tonumber(numStr) or nil
         return val and applyMoneySuffix(val, suffix) or nil
     end
@@ -1635,10 +1720,10 @@ do
         if type(bodyText) ~= "string" or bodyText == "" then return nil end
         local low = string.lower((bodyText:gsub(",", "")))
         for _, pat in ipairs({
-            "pay%s+%$%s*(%d+%.?%d*)%s*([kmbtq]?[ai]?)", "costs?%s+%$%s*(%d+%.?%d*)%s*([kmbtq]?[ai]?)",
-            "spend%s+%$%s*(%d+%.?%d*)%s*([kmbtq]?[ai]?)", "fund%s+%$%s*(%d+%.?%d*)%s*([kmbtq]?[ai]?)",
-            "invest%s+%$%s*(%d+%.?%d*)%s*([kmbtq]?[ai]?)", "for%s+%$%s*(%d+%.?%d*)%s*([kmbtq]?[ai]?)",
-            "budget%s+of%s+%$%s*(%d+%.?%d*)%s*([kmbtq]?[ai]?)", "%-%s*%$%s*(%d+%.?%d*)%s*([kmbtq]?[ai]?)",
+            "pay%s+%$%s*(%d+%.?%d*)%s*([kmbtqs]?[aixp]?)", "costs?%s+%$%s*(%d+%.?%d*)%s*([kmbtqs]?[aixp]?)",
+            "spend%s+%$%s*(%d+%.?%d*)%s*([kmbtqs]?[aixp]?)", "fund%s+%$%s*(%d+%.?%d*)%s*([kmbtqs]?[aixp]?)",
+            "invest%s+%$%s*(%d+%.?%d*)%s*([kmbtqs]?[aixp]?)", "for%s+%$%s*(%d+%.?%d*)%s*([kmbtqs]?[aixp]?)",
+            "budget%s+of%s+%$%s*(%d+%.?%d*)%s*([kmbtqs]?[aixp]?)", "%-%s*%$%s*(%d+%.?%d*)%s*([kmbtqs]?[aixp]?)",
         }) do
             local numStr, suffix = low:match(pat)
             local val = numStr and tonumber(numStr) or nil
@@ -1701,10 +1786,10 @@ do
         }
     end
 end
--- === AKHIR PART 1 / 4 (V5 DEBT-KITING BLITZ & MASTER STOP ENGINE — TEMPEL PART 2 / 4 V5 DI BAWAH BARIS INI) ===
+-- === AKHIR PART 1 / 4 (V5.4 FINAL — LANJUT TEMPEL PART 2 / 4 DI BAWAH BARIS INI) ===
 -- ==========================================
--- PART 2 / 4 (V5 — DEBT-KITING BLITZ & ALL 7-META EDITION)
--- (Tempel tepat di bawah Part 1 / 4 V5)
+-- PART 2 / 4 (V5.4 FINAL — AUDITED ZERO-BUG · 0->100 LEGACY -> 7x ∞ PUMP EDITION)
+-- (Tempel tepat di bawah Part 1 / 4 V5.4)
 -- ==========================================
 
 function Auto.getAllRemoteNames()
@@ -1772,7 +1857,7 @@ function Auto.claimDailyAndGoals(state)
     end
 end
 
--- Celah #7: Buff-Stacking Club Warp + Exact social.inGroup / social.fav
+-- Celah #7: Buff-Stacking Club Warp (+ Early Sprint $50K->$5M langsung pakai Time Warp tanpa tahan)
 function Auto.claimFreeRewards(state)
     if type(state) ~= "table" or Runtime.BotPaused then return end
     local social = type(state.social) == "table" and state.social or nil
@@ -1808,7 +1893,8 @@ function Auto.claimFreeRewards(state)
 
         if (mw > 0 and mwAmt >= 1) or (tw > 0 and twAmt >= 1) then
             local canWarp = true
-            if Settings.BuffStackClubWarp then
+            local earlySprint = LogicHelper.isEarlySprintPhase(state)
+            if Settings.BuffStackClubWarp and not earlySprint then
                 local buffOn = LogicHelper.isBuffStackActive(state)
                 local rushAvail = Settings.AutoAds and type(state.rush) == "table"
                     and state.rush.offer == "ad" and (tonumber(state.rush.adsLeft) or 0) > 0
@@ -1820,7 +1906,7 @@ function Auto.claimFreeRewards(state)
 
             if canWarp and U.isCooldownReady("FreeReward_ClubWarp") then
                 local _, bTot = LogicHelper.isBuffStackActive(state)
-                local bTag = (bTot > 1.05) and string.format(" [Buff x%.2f]", bTot) or ""
+                local bTag = earlySprint and " [Sprint <$5M]" or ((bTot > 1.05) and string.format(" [Buff x%.2f]", bTot) or "")
                 if mw > 0 and mwAmt >= 1 then
                     local ok = U.safeInvoke("UseClubWarp", "mw") == true
                     if ok then U.pushLog("Used Club Mega Time Warp! (+" .. U.formatMoney(mwAmt) .. ")" .. bTag) end
@@ -1878,7 +1964,7 @@ function Auto.watchAds(state)
     end
 end
 
--- Celah #4 & Inflated IPO Combo: GoPublic (Instant | MaxValuation | ProxyLowVal | InflatedKite)
+-- Celah #4 & Mega-IPO Gate: Wajib kas >= 85%, netWorth >= 72%, DAN valuation >= 72% Smart Cap (anti bakar slot IPO!)
 function Auto.goPublic(state, forceInflated)
     if type(state) ~= "table" or state.isSub == true or state.ipo or Runtime.BotPaused then return false end
     if type(state.group) == "table" and type(state.group.companies) == "table" then
@@ -1888,14 +1974,25 @@ function Auto.goPublic(state, forceInflated)
     end
     local minWorth = tonumber(GameConfig.IPO_MIN_WORTH) or 1000000
     local curWorth = tonumber(state.netWorth) or 0
-    if curWorth < minWorth or (tonumber(state.valuation) or 0) <= 0 then return false end
+    local curVal = tonumber(state.valuation) or 0
+    if curWorth < minWorth or curVal <= 0 then return false end
 
     local timingMode = forceInflated and "InflatedKite" or tostring(Settings.IPOTimingMode or "Instant")
-    -- Jika KiteInflatedIPO aktif & Debt-Kiting belum dijalankan/tercapai, tunda IPO sampai kas kiting terkumpul di Main!
-    if not forceInflated and Settings.AutoDebtKite and Settings.KiteInflatedIPO and timingMode ~= "ProxyLowVal" then
-        local km = LogicHelper.getDebtKiteMetrics(state)
-        local targetCap = tonumber(Settings.KiteTargetCash) or 25000000000
-        if km.compCount >= 3 and (tonumber(state.cash) or 0) < (targetCap * 0.50) then
+    local isMegaMode = (Settings.AutoDebtKite and Settings.KiteInflatedIPO and timingMode ~= "ProxyLowVal")
+    if isMegaMode then
+        local targetCap = math.max(50000000, tonumber(Settings.KiteTargetCash) or 25000000000)
+        local cashNow = tonumber(state.cash) or 0
+        if cashNow < (targetCap * 0.85) or curWorth < (targetCap * 0.72) or curVal < (targetCap * 0.72) then
+            if not forceInflated then
+                local km = LogicHelper.getDebtKiteMetrics(state)
+                if km.compCount < 3 then
+                    U.setBotActivity(string.format("Mega-IPO Hold: Kejar 3 Prsh (%d/3) dulu sebelum GoPublic...", km.compCount))
+                elseif cashNow >= (targetCap * 0.85) and curWorth >= (targetCap * 0.72) then
+                    U.setBotActivity(string.format("Mega-IPO Hold: Tunggu Valuasi %s -> >= %s (Tick baru)", U.formatMoney(curVal), U.formatMoney(targetCap * 0.72)))
+                else
+                    U.setBotActivity(string.format("Mega-IPO Hold: Kas %s / %s (Worth %s)", U.formatMoney(cashNow), U.formatMoney(targetCap), U.formatMoney(curWorth)))
+                end
+            end
             return false
         end
     end
@@ -1925,10 +2022,25 @@ function Auto.goPublic(state, forceInflated)
     local prevTime = Runtime.LastStateTime
     local ok, r2, r3 = U.safeInvoke("GoPublic", bestFloat)
     if ok == true then
-        local raised = (r2 == nil) and tonumber(r3) or tonumber(r2)
-        U.setBotActivity(string.format("IPO GoPublic (%.0f%% · %s) sukses! (+%s)", bestFloat * 100, timingMode, U.formatMoney(raised or 0)))
-        U.pushLog(string.format("🚀 IPO GoPublic (%.0f%% · %s)! Modal Gratis +%s", bestFloat * 100, timingMode, U.formatMoney(raised or 0)))
+        local raised = tonumber(r2) or tonumber(r3) or 0
+        U.setBotActivity(string.format("IPO GoPublic (%.0f%% · %s) sukses! (+%s)", bestFloat * 100, timingMode, U.formatMoney(raised)))
+        U.pushLog(string.format("🚀 IPO GoPublic (%.0f%% · %s)! Modal Gratis +%s", bestFloat * 100, timingMode, U.formatMoney(raised)))
         U.waitForStateUpdate(prevTime, 0.55, U.getCid(state))
+        if Runtime.LastStateTime <= prevTime then
+            local fSt = U.safeInvoke("GetState")
+            if type(fSt) == "table" then
+                Runtime.LatestState, Runtime.LastStateTime, Runtime.LocalSpentCash, Runtime.LocalSpentCid = fSt, os.clock(), 0, U.getCid(fSt)
+                if fSt.isSub ~= true then Runtime.LocalSpentMain = 0 end
+            end
+        end
+        -- Jika dipicu dari loop luar (bukan dari Kite.runBlitz), langsung eksekusi Full Unwind + SellEmpire agar tidak terlewat
+        if not forceInflated and isMegaMode and Settings.KiteAutoUnwind and not Runtime.BotPaused and type(Kite.unwindAllAfterIPO) == "function" then
+            local fresh = U.getFreshState() or state
+            pcall(Kite.unwindAllAfterIPO, fresh)
+            if Settings.AutoSellEmpire and not Runtime.BotPaused then
+                pcall(Auto.checkAndSellEmpire, U.getFreshState() or fresh)
+            end
+        end
         return true
     else
         U.setCooldown("AutoIPO", 45)
@@ -2318,11 +2430,15 @@ function Auto.runPropertyArbitrage(state)
 end
 
 -- ==========================================
--- V5 BULK SMART AUTO BUILD (CELAH #1 CO-LOCATION + CELAH #2 LIQUIDATE PARKED + CELAH #7 PROP ARBITRAGE)
+-- V5.4 BULK SMART AUTO BUILD (ANTI-DEADLOCK SUB SLOT + CO-LOCATION + LIQUIDATE PARKED)
 -- ==========================================
 do
     local function shouldHoldForSubSlot(state, spendableMain)
         if type(state) ~= "table" or state.isSub == true or not Settings.AutoBuySubs then return false, 0 end
+        if Settings.SubBuyMode == "Acquire" then return false, 0 end
+        if Settings.AutoSynergyDeals and type(Auto.hasQualifyingSynergyDeal) == "function" and Auto.hasQualifyingSynergyDeal(state) then
+            return false, 0
+        end
         local grp = type(state.group) == "table" and state.group or nil
         if not grp then return false, 0 end
         local slots, used = tonumber(grp.slots) or 0, tonumber(grp.used) or 0
@@ -2836,7 +2952,7 @@ do
     end
 end
 
--- V5 WAVE UPGRADE (ANTI-T1 WASTE + UpgradeAll)
+-- V5.4 WAVE UPGRADE (ANTI-T1 WASTE + UpgradeAll)
 function Auto.upgradeUnits(state)
     if type(state.units) ~= "table" or Runtime.BotPaused or LogicHelper.isCompanyListed(state) then return end
     if state.isSub ~= true and Runtime.MainNeedsEmpireCash and Settings.AutoMegaproject then return end
@@ -2938,7 +3054,6 @@ function Auto.buyResearch(state)
     local spendable = U.getSpendableCash(state, true)
     if spendable <= 0 or U.onCooldown("BuyResearch", 4) then return end
 
-    -- Jika Debt-Kiting + AutoFinance aktif, prioritaskan langsung Finance R&D jika mampu beli!
     if Settings.AutoDebtKite and Settings.KiteAutoFinance then
         local fin = LogicHelper.getResearchEntry(state, "finance")
         local maxLv = (fin and tonumber(fin.max)) or (GameConfig.RESEARCH_MAX or 10)
@@ -2990,7 +3105,7 @@ function Auto.buyResearch(state)
     end
 end
 
--- Exact PageEmpire Engine ($1T Gate + Celah #2 Liquidate Parked + Celah #6 Weekly Race Reset)
+-- Exact PageEmpire Engine ($1T Gate + Auto-Switch 100/100 Legacy -> 7x ∞ Pumping + Weekly Race Reset)
 do
     local function getMegaprojectProgress(eg)
         local maxProjLvl = tonumber(EndgameConfig.MEGA_LEVELS) or 3
@@ -3070,8 +3185,60 @@ do
         if Runtime.BotPaused or (not Settings.AutoSellEmpire and not Settings.AutoRaceReset) or type(state) ~= "table" or state.isSub == true then return false end
         local eg = state.endgame
         local leg = (type(eg) == "table" and type(eg.legacy) == "table") and eg.legacy or nil
-        if not leg or leg.maxed == true or leg.canSell ~= true then return false end
+        if not leg then return false end
 
+        local curPts = math.floor(tonumber(leg.points) or 0)
+        local maxCap = math.min(tonumber(EndgameConfig.LEGACY_MAX) or 100, math.max(1, math.floor(tonumber(Settings.LegacyTargetPts) or 100)))
+
+        -- Auto-Switch ke Mode 7x ∞ Pumping (Interplanetary CEO $1Qa+ & 24/24) saat Legacy tembus 100/100!
+        if leg.maxed == true or curPts >= maxCap then
+            if Settings.AutoSellEmpire and Settings.AutoSwitchEndgameAtCap then
+                local targetPumpCap = Settings.KiteInfinitePump
+                    and math.max(10000000000000000, tonumber(Settings.EndgameMegaIPOCap) or 10000000000000000)
+                    or 150000000000
+
+                local function applySwitch(key, val)
+                    Settings[key] = val
+                    if UIControls[key] and type(UIControls[key].set) == "function" then
+                        UIControls[key].set(val, false)
+                    end
+                end
+
+                applySwitch("AutoSellEmpire", false)
+                applySwitch("AutoSellEmpireMode", "Max24")
+                applySwitch("KiteTargetCash", targetPumpCap)
+                applySwitch("AutoMegaproject", true)
+                applySwitch("AutoStocks", true)
+                applySwitch("SubAutoStocks", true)
+                applySwitch("KiteAutoOracleCombo", true)
+                applySwitch("KiteAutoUnwind", true)
+                if Settings.KiteInfinitePump then
+                    applySwitch("AutoIPO", true)
+                    applySwitch("IPOFloatPct", 0.50)
+                    applySwitch("KiteInflatedIPO", true)
+                    applySwitch("SubInfiniteSweep", true)
+                    applySwitch("AutoSynergyDeals", true)
+                    applySwitch("SubBuyMode", "FoundOnly")
+                end
+
+                Runtime.MainNeedsEmpireCash = false
+                Runtime.MainNextMegaCost = 0
+                Runtime.Cooldowns["DebtKiteBlitz"] = 0
+                Runtime.Cooldowns["AutoIPO"] = 0
+
+                local modeTag = Settings.KiteInfinitePump
+                    and string.format("7x ∞ PUMPING (Mega-IPO %s -> Interplanetary CEO -> ∞)", U.formatMoney(targetPumpCap))
+                    or "Endgame 24/24 ($150B Kite)"
+                U.setBotActivity(string.format("🏆 LEGACY %d/%d MENTOK (11x)! Switch -> %s", curPts, maxCap, modeTag))
+                U.pushLog(string.format("🏆 TARGET LEGACY %d/%d TERCAPAI (11x Income)! AutoSell OFF -> %s!", curPts, maxCap, modeTag))
+                pcall(Kite.refreshStatusUI, state)
+                if Runtime.VisualizerOpen and type(Vis.syncButtons) == "function" then pcall(Vis.syncButtons) end
+                if type(scheduleConfigSave) == "function" then scheduleConfigSave() end
+            end
+            return false
+        end
+
+        if leg.canSell ~= true then return false end
         local earn = math.floor(tonumber(leg.earn) or 0)
         if earn < 1 then return false end
 
@@ -3085,9 +3252,10 @@ do
 
         if not ready and Settings.AutoSellEmpire then
             local mode = tostring(Settings.AutoSellEmpireMode or "Fast1")
+            local remToCap = maxCap - curPts
             if mode == "Fast1" then ready = (earn >= 1)
-            elseif mode == "Fast2" then ready = (earn >= 2)
-            elseif mode == "Fast3" then ready = (earn >= 3)
+            elseif mode == "Fast2" then ready = (earn >= math.min(2, remToCap))
+            elseif mode == "Fast3" then ready = (earn >= math.min(3, remToCap))
             elseif mode == "Max24" then
                 local totalLv, maxLv = getMegaprojectProgress(eg)
                 ready = (maxLv > 0 and totalLv >= maxLv and type(eg.building) ~= "table")
@@ -3096,20 +3264,25 @@ do
             end
         end
 
-        if not ready or U.onCooldown("AutoSellEmpire", 15) then return false end
+        if not ready or U.onCooldown("AutoSellEmpire", 4) then return false end
 
         local prevTime = Runtime.LastStateTime
-        U.setBotActivity(string.format("Menjalankan SellEmpire (%s · +%d Legacy)...", reason, earn))
+        U.setBotActivity(string.format("🔥 SPAM LEGACY (%d -> %d/%d) [%s]...", curPts, math.min(maxCap, curPts + earn), maxCap, reason))
         local ok, errMsg, ptsEarned, ptsTotal = U.safeInvoke("SellEmpire")
         if ok == true then
             U.resetRunTrackersForPrestige()
+            Runtime.Cooldowns["AutoBuild_main"] = 0
+            Runtime.Cooldowns["AutoBuySub"] = 0
+            Runtime.Cooldowns["DebtKiteBlitz"] = 0
+            Runtime.Cooldowns["AutoIPO"] = 0
             local ePts = math.floor(tonumber(ptsEarned) or earn)
-            local tPts = math.floor(tonumber(ptsTotal) or ((tonumber(leg.points) or 0) + ePts))
-            U.pushLog(string.format("⭐ AUTO SELL EMPIRE [%s] (+%d Legacy | Total %d)! Mulai siklus baru...", reason, ePts, tPts))
-            U.waitForStateUpdate(prevTime, 1.2)
+            local tPts = math.floor(tonumber(ptsTotal) or (curPts + ePts))
+            local multNow = 1 + (tPts * (tonumber(EndgameConfig.LEGACY_INCOME) or 0.1))
+            U.pushLog(string.format("🔥 SPAM LEGACY +%d -> %d/%d (Income x%.1f)! Run baru dimulai...", ePts, tPts, maxCap, multNow))
+            U.waitForStateUpdate(prevTime, 1.0)
             return true
         end
-        U.setCooldown("AutoSellEmpire", 30)
+        U.setCooldown("AutoSellEmpire", 15)
         if errMsg then U.pushLog("SellEmpire wait: " .. tostring(errMsg)) end
         return false
     end
@@ -3563,8 +3736,8 @@ do
         local debt = LogicHelper.getDebtAmount(state)
         if debt <= 0 then return end
         local cid = U.getCid(state)
-        local payAmt = math.floor(math.min(debt, U.getSpendableCash(state, false)))
-        if payAmt < 100 or U.onCooldown("RepayLoan_" .. cid, 8) then return end
+        local payAmt = math.min(math.ceil(debt), math.floor(U.getSpendableCash(state, false)))
+        if payAmt < 1 or U.onCooldown("RepayLoan_" .. cid, 8) then return end
         if Auto.invokeRepayRaw(payAmt) then
             U.trackSpend(state, payAmt, false)
             U.pushLog(((state.isSub == true) and ("[" .. tostring(state.name or "Sub") .. "] ") or "") .. "Repaid Loan: " .. U.formatMoney(payAmt))
@@ -3638,9 +3811,9 @@ do
         local spendable = U.getSpendableCash(state, false)
         if spendable < 500 then return end
         local repayPct = math.clamp(tonumber(Settings.GradualRepayPct) or 0.20, 0.05, 0.60)
-        local payAmt = noDebtUrgent and math.floor(math.min(debt, spendable))
-            or math.floor(math.min(debt, spendable * (snap.isFullyMaxed and math.max(0.40, repayPct) or repayPct)))
-        if payAmt < 250 then return end
+        local payAmt = noDebtUrgent and math.min(math.ceil(debt), math.floor(spendable))
+            or math.min(math.ceil(debt), math.floor(spendable * (snap.isFullyMaxed and math.max(0.40, repayPct) or repayPct)))
+        if payAmt < 1 then return end
 
         if Auto.invokeRepayRaw(payAmt) then
             U.trackSpend(state, payAmt, false)
@@ -3655,7 +3828,7 @@ do
 end
 
 -- ==========================================
--- V5 5-UPGRADE DEBT-KITING BLITZ ENGINE (INTRA-TICK + SHIELD + FINANCE LV10 + ORACLE + INFLATED IPO + AUTO-UNWIND)
+-- V5.4 AUDITED DEBT-KITING BLITZ (VALUATION GATE + NO-DEBT BYPASS + FLOAT-SAFE UNWIND + 7x ∞ PUMP)
 -- ==========================================
 do
     local function switchAndWaitKite(tid)
@@ -3705,9 +3878,10 @@ do
         local readyTxt = m.canExplode
             and string.format("SIAP (%d Prsh · Fin Lv%d · %.0f%% > %.0f%%)", m.compCount, m.finLvl, m.creditRatio * 100, m.minRatio * 100)
             or string.format("BUTUH >=3 Prsh & Fin Lv1+ (skrg %d Prsh, Fin Lv%d)", m.compCount, m.finLvl)
+        local pumpTag = Settings.KiteInfinitePump and (Settings.SubInfiniteSweep and " · 7x∞" or " · ∞") or ""
         local summary = string.format(
-            "Debt-Kiting [%s]: %s · Target %s · Utang Grup %s",
-            Settings.AutoDebtKite and "ON" or "OFF", readyTxt, capStr, U.formatMoney(m.totalDebt)
+            "Debt-Kiting [%s%s]: %s · Target %s · Utang Grup %s",
+            Settings.AutoDebtKite and "ON" or "OFF", pumpTag, readyTxt, capStr, U.formatMoney(m.totalDebt)
         )
         Runtime.KiteLastSummary = summary
         if UI.KiteStatusLabel and UI.KiteStatusLabel.Parent then
@@ -3717,7 +3891,119 @@ do
         end
     end
 
-    -- Upgrade #5: Smart Auto-Unwind (lunasi perusahaan berutang terbesar dulu dari profit/kas surplus Main)
+    function Kite.isHoldingForMegaIPO(state)
+        if not Settings.AutoDebtKite or not Settings.AutoIPO or not Settings.KiteInflatedIPO then return false end
+        if tostring(Settings.IPOTimingMode or "") == "ProxyLowVal" then return false end
+        if type(state) ~= "table" or state.isSub == true or state.ipo then return false end
+        local m = LogicHelper.getDebtKiteMetrics(state)
+        if not m.canExplode then return false end
+        local targetCash = math.max(50000000, tonumber(Settings.KiteTargetCash) or 25000000000)
+        local cashNow = tonumber(state.cash) or 0
+        local worthNow = tonumber(state.netWorth) or 0
+        local valNow = tonumber(state.valuation) or 0
+        return (cashNow < (targetCash * 0.85)) or (worthNow < (targetCash * 0.72)) or (valNow < (targetCash * 0.72))
+    end
+
+    -- Instant Full Unwind pasca Mega-IPO: paksa fresh GetState + proportional float-safe buffer ($10Qa-$1Qi aman!)
+    function Kite.unwindAllAfterIPO(state)
+        if Runtime.BotPaused or not Runtime.Alive or type(state) ~= "table" or state.isSub == true then return false end
+        if (os.clock() - (Runtime.LastStateTime or 0)) > 0.35 then
+            local f0 = U.safeInvoke("GetState")
+            if type(f0) == "table" and f0.isSub ~= true then
+                state = f0
+                Runtime.LatestState, Runtime.LastStateTime, Runtime.LocalSpentCash, Runtime.LocalSpentMain, Runtime.LocalSpentCid = f0, os.clock(), 0, 0, U.getCid(f0)
+            end
+        end
+
+        local m = LogicHelper.getDebtKiteMetrics(state)
+        if m.totalDebt <= 0 then return true end
+
+        local mainId = m.mainId or U.getCid(state)
+        local targets = {}
+        for _, c in ipairs(m.companies) do
+            if c.debt > 0 then table.insert(targets, c) end
+        end
+        table.sort(targets, function(a, b) return a.debt > b.debt end)
+
+        Runtime.KiteActive = true
+        Runtime.KitePhase = "FULL-UNWIND"
+        Runtime.IsCyclingSubs = true
+        local clearedTotal, clearedCount = 0, 0
+
+        pcall(function()
+            local mainSt = switchAndWaitKite(mainId)
+            if mainSt and not Runtime.BotPaused then
+                local mDebt = LogicHelper.getDebtAmount(mainSt)
+                local mCash = tonumber(mainSt.cash) or 0
+                local mainBuf = math.max(50000, math.floor(mCash * 0.0005))
+                local payMain = math.min(math.ceil(mDebt), math.floor(math.max(0, mCash - mainBuf)))
+                if payMain >= 1 then
+                    local prevT = Runtime.LastStateTime
+                    if Auto.invokeRepayRaw(payMain) then
+                        clearedTotal = clearedTotal + payMain
+                        clearedCount = clearedCount + 1
+                        mainSt = U.waitForStateUpdate(prevT, 0.45, mainId) or U.getFreshState() or mainSt
+                    end
+                end
+            end
+
+            for _, c in ipairs(targets) do
+                if not Runtime.Alive or Runtime.BotPaused then break end
+                if c.id ~= mainId then
+                    mainSt = switchAndWaitKite(mainId)
+                    if not mainSt then break end
+                    local mCashNow = tonumber(mainSt.cash) or 0
+                    local mainBuf = math.max(50000, math.floor(mCashNow * 0.0005))
+                    local availMain = math.max(0, mCashNow - mainBuf)
+                    local interestBuf = math.ceil(c.debt * 0.002) + 2000
+                    local needSend = math.ceil(math.max(0, c.debt - c.cash + interestBuf))
+                    local sendAmt = math.floor(math.min(needSend, availMain))
+
+                    if sendAmt >= 1000 then
+                        U.setBotActivity(string.format("🧹 Full Unwind: Transfer %s -> %s...", U.formatMoney(sendAmt), c.name))
+                        U.safeInvoke("TransferCash", mainId, c.id, sendAmt)
+                        task.wait(0.06)
+                    end
+
+                    local subSt = switchAndWaitKite(c.id)
+                    if subSt and not Runtime.BotPaused then
+                        local sDebt = LogicHelper.getDebtAmount(subSt)
+                        local sCash = tonumber(subSt.cash) or 0
+                        local subBuf = math.max(500, math.floor(sCash * 0.0005))
+                        local paySub = math.min(math.ceil(sDebt), math.floor(math.max(0, sCash - subBuf)))
+                        if paySub >= 1 and Auto.invokeRepayRaw(paySub) then
+                            clearedTotal = clearedTotal + paySub
+                            clearedCount = clearedCount + 1
+                            task.wait(0.06)
+                        end
+                    end
+                end
+            end
+
+            if Runtime.Alive then
+                switchAndWaitKite(mainId)
+                local ver = U.safeInvoke("GetState")
+                if type(ver) == "table" then
+                    Runtime.LatestState, Runtime.LastStateTime, Runtime.LocalSpentCash, Runtime.LocalSpentCid = ver, os.clock(), 0, U.getCid(ver)
+                    if ver.isSub ~= true then Runtime.LocalSpentMain = 0 end
+                end
+            end
+        end)
+
+        Runtime.IsCyclingSubs = false
+        Runtime.KiteActive = false
+        Runtime.KitePhase = Runtime.BotPaused and "STOPPED" or "IDLE"
+
+        if Runtime.Alive and type(Runtime.LatestState) == "table" and type(Runtime.OnStateRefreshed) == "function" then
+            pcall(Runtime.OnStateRefreshed, Runtime.LatestState)
+        end
+        if clearedCount > 0 then
+            U.pushLog(string.format("🧹 INSTANT FULL UNWIND: %d prsh lunas (-%s utang)! Sisa kas murni di Main!", clearedCount, U.formatMoney(clearedTotal)))
+        end
+        return clearedCount > 0
+    end
+
+    -- Upgrade #5: Smart Auto-Unwind (float-safe buffer, lunasi perusahaan berutang terbesar dulu)
     function Kite.runAutoUnwind(state, isManual)
         if Runtime.BotPaused or not Runtime.Alive or type(state) ~= "table" or state.isSub == true then return false end
         if not isManual and not Settings.KiteAutoUnwind then return false end
@@ -3731,7 +4017,6 @@ do
         local mainSnap = LogicHelper.buildCompanySnapshot(state)
         local profit = (type(state.pnl) == "table" and tonumber(state.pnl.net)) or 0
 
-        -- Saat auto-unwind: hanya kuras surplus saat Main sudah mapan / profit tinggi / utang > 3x profit atau manual
         local minCashFloor = isManual and 25000 or (mainSnap.isFullyMaxed and 50000 or math.max(5000000, profit * 2))
         if mainCash <= minCashFloor then return false end
 
@@ -3739,8 +4024,8 @@ do
         if repayBudget < 5000 then return false end
 
         local tgt = m.highestDebtComp
-        local payAmt = math.floor(math.min(tgt.debt, repayBudget))
-        if payAmt < 5000 then return false end
+        local payAmt = math.min(math.ceil(tgt.debt), math.floor(repayBudget))
+        if payAmt < 1000 then return false end
 
         Runtime.KiteActive = true
         Runtime.KitePhase = "UNWIND"
@@ -3763,8 +4048,10 @@ do
                     U.trackSpend(state, sendVal, true)
                     local subSt = switchAndWaitKite(tgt.id)
                     if subSt and not Runtime.BotPaused then
-                        local actualPay = math.floor(math.min(LogicHelper.getDebtAmount(subSt), math.max(0, (tonumber(subSt.cash) or 0) - 1000)))
-                        if actualPay >= 1000 and Auto.invokeRepayRaw(actualPay) then
+                        local sCash = tonumber(subSt.cash) or 0
+                        local subBuf = math.max(500, math.floor(sCash * 0.0005))
+                        local actualPay = math.min(math.ceil(LogicHelper.getDebtAmount(subSt)), math.floor(math.max(0, sCash - subBuf)))
+                        if actualPay >= 1 and Auto.invokeRepayRaw(actualPay) then
                             U.pushLog(string.format("🧹 AUTO-UNWIND [%s]: Lunasi Utang -%s", tgt.name, U.formatMoney(actualPay)))
                             unwound = true
                         end
@@ -3776,14 +4063,14 @@ do
         end
 
         Runtime.KiteActive = false
-        Runtime.KitePhase = "IDLE"
+        Runtime.KitePhase = Runtime.BotPaused and "STOPPED" or "IDLE"
         if Runtime.Alive and type(Runtime.LatestState) == "table" and type(Runtime.OnStateRefreshed) == "function" then
             pcall(Runtime.OnStateRefreshed, Runtime.LatestState)
         end
         return unwound
     end
 
-    -- Upgrade #1..#4: Intra-Tick Debt-Kiting Blitz + Shield + Finance Lv 10 + Inflated IPO + Oracle Combo
+    -- V5.4 Intra-Tick Blitz (No-Debt Bypass saat Mega-IPO, Valuation Gate 72%, Near-Legacy Guard, 7x ∞ Ready)
     function Kite.runBlitz(state, isManual)
         if Runtime.BotPaused or not Runtime.Alive or type(state) ~= "table" or state.isSub == true then return false end
         if not isManual and not Settings.AutoDebtKite then return false end
@@ -3791,7 +4078,49 @@ do
             if isManual then U.pushLog("Debt-Kiting butuh Full Repay OFF!") end
             return false
         end
-        if not isManual and Runtime.DirectorNoDebtHold and Settings.KeepDirectorMood then return false end
+
+        local targetCash = math.max(50000000, tonumber(Settings.KiteTargetCash) or 25000000000)
+        local mainCashNow = tonumber(state.cash) or 0
+        local mainWorthNow = tonumber(state.netWorth) or 0
+        local mainValNow = tonumber(state.valuation) or 0
+        local needMegaIPO = (Settings.AutoIPO and Settings.KiteInflatedIPO and not state.ipo and tostring(Settings.IPOTimingMode or "") ~= "ProxyLowVal")
+
+        -- Bypass misi Director "No Debt" saat mengejar Mega-IPO agar spam 0->100 Legacy tidak terhenti 4 menit!
+        if not isManual and not needMegaIPO and Runtime.DirectorNoDebtHold and Settings.KeepDirectorMood then
+            return false
+        end
+
+        -- Post-IPO di mode ∞ Pump: lunasi semua utang jadi $0, lalu stop kiting begitu kas murni siap untuk 7x Oracle Sweep
+        if not isManual and not needMegaIPO and Settings.KiteInfinitePump and state.ipo then
+            local mCheck = LogicHelper.getDebtKiteMetrics(state)
+            if mCheck.totalDebt > 0 and mainCashNow >= (mCheck.totalDebt * 1.02) then
+                return Kite.unwindAllAfterIPO(state)
+            end
+            if LogicHelper.isGroupInfSweepReady(state) or mainCashNow >= 750000000000 then
+                return false
+            end
+            targetCash = math.min(targetCash, 600000000000)
+        end
+
+        -- Jika kas & worth Main sudah lolos gate 85% / 72%: cek valuation >= 72% (tunggu 1 tick jika belum refresh, jangan over-borrow!)
+        if needMegaIPO and mainCashNow >= (targetCash * 0.85) and mainWorthNow >= (targetCash * 0.72) then
+            if mainValNow >= (targetCash * 0.72) then
+                if Auto.goPublic(state, true) then
+                    local freshAfter = U.getFreshState() or state
+                    if Settings.KiteAutoUnwind and not Runtime.BotPaused then
+                        pcall(Kite.unwindAllAfterIPO, freshAfter)
+                        freshAfter = U.getFreshState() or freshAfter
+                    end
+                    if Settings.AutoSellEmpire and not Runtime.BotPaused then
+                        pcall(Auto.checkAndSellEmpire, freshAfter)
+                    end
+                    return true
+                end
+            else
+                U.setBotActivity(string.format("⏳ Mega-IPO Siap: Tunggu Valuasi %s -> >= %s (Tick baru)", U.formatMoney(mainValNow), U.formatMoney(targetCash * 0.72)))
+            end
+            return false
+        end
 
         local secLeft, validTick = U.getSecondsToNextTick(state)
         local minSecNeeded = isManual and 6.0 or 10.0
@@ -3803,24 +4132,20 @@ do
         local m = LogicHelper.getDebtKiteMetrics(state)
         Kite.refreshStatusUI(state)
 
-        -- Auto-Snowball Finance Lv1 dulu bila belum cukup rasio
+        -- Anti-Deadlock: Cairkan saham NPC parkir di Main sebelum mulai Blitz Mega-IPO!
+        if needMegaIPO and m.compCount >= 3 and mainCashNow < (targetCash * 0.50) and type(Stock.liquidateAllNpc) == "function" then
+            if Stock.liquidateAllNpc(state, "Modal Mega-IPO Kiting") then
+                state = U.getFreshState() or state
+                mainCashNow = tonumber(state.cash) or mainCashNow
+                mainWorthNow = tonumber(state.netWorth) or mainWorthNow
+                mainValNow = tonumber(state.valuation) or mainValNow
+                m = LogicHelper.getDebtKiteMetrics(state)
+            end
+        end
+
         if m.finLvl < 1 and Settings.KiteAutoFinance then
             state = pushFinanceDuringKite(state)
             m = LogicHelper.getDebtKiteMetrics(state)
-        end
-
-        -- Cek apakah masih butuh kiting (Smart Cap)
-        local targetCash = math.max(50000000, tonumber(Settings.KiteTargetCash) or 25000000000)
-        local mainCashNow = tonumber(state.cash) or 0
-        if not isManual then
-            -- Jangan kiting lagi jika kas Main sudah tembus Smart Cap, atau Main sudah maxed & profit deras
-            if mainCashNow >= (targetCash * 0.90) or (Runtime.MainIsMaxed and m.totalDebt > 0) then
-                return false
-            end
-            if m.totalDebt >= (targetCash * 1.45) then
-                return false
-            end
-            if U.onCooldown("DebtKiteBlitz", 22) then return false end
         end
 
         if not m.canExplode then
@@ -3830,25 +4155,39 @@ do
             return false
         end
 
+        if not isManual then
+            if not needMegaIPO and (mainCashNow >= (targetCash * 0.90) or (Runtime.MainIsMaxed and m.totalDebt > 0)) then
+                return false
+            end
+            if not needMegaIPO and m.totalDebt >= (targetCash * 1.45) then
+                return false
+            end
+            if U.onCooldown("DebtKiteBlitz", needMegaIPO and 8 or 22) then return false end
+        end
+
         local mainId = m.mainId or U.getCid(state)
-        local ring = {}
-        for _, c in ipairs(m.companies) do table.insert(ring, c) end
+        local mainDebtCur = LogicHelper.getDebtAmount(state)
+        local ring, ringById = {}, {}
+        for _, c in ipairs(m.companies) do
+            table.insert(ring, c)
+            ringById[c.id] = true
+        end
         if #ring < 3 then return false end
 
-        -- Susun ring mulai dari perusahaan yang kasnya paling besar sekarang
         table.sort(ring, function(a, b) return a.cash > b.cash end)
         local cushionPct = math.clamp(tonumber(Settings.KiteShellCushionPct) or 0.015, 0.005, 0.05)
 
         Runtime.KiteActive = true
-        Runtime.KitePhase = "BLITZ"
+        Runtime.KitePhase = needMegaIPO and "MEGA-IPO" or "BLITZ"
         Runtime.IsCyclingSubs = true
         U.refreshBotActivity(state)
 
         local totalBorrowed, hopsDone, finalHolderId = 0, 0, ring[1].id
         local peakCash = ring[1].cash
+        local hardNumCap = 1e290
 
         pcall(function()
-            local maxHops = math.min(24, #ring * 5)
+            local maxHops = math.min(80, #ring * 18)
             for step = 1, maxHops do
                 if not Runtime.Alive or Runtime.BotPaused then break end
                 local sLeft, vTick = U.getSecondsToNextTick(Runtime.LatestState)
@@ -3866,46 +4205,76 @@ do
                 local st = switchAndWaitKite(curComp.id)
                 if not st or Runtime.BotPaused then break end
 
-                -- Upgrade Finance R&D ke Lv 10 tiap kali kas mampir ke Main Company!
-                if curComp.id == mainId and Settings.KiteAutoFinance then
-                    st = pushFinanceDuringKite(st)
-                    -- Cek jika slot sub baru kebuka di $50M / $500M agar ring makin kencang
+                if curComp.id == mainId then
+                    if Settings.KiteAutoFinance then
+                        st = pushFinanceDuringKite(st)
+                    end
                     if Settings.AutoBuySubs and type(st.group) == "table" and (tonumber(st.group.used) or 0) < (tonumber(st.group.slots) or 0) then
                         if type(Auto.tryFoundSubsidiary) == "function" then
-                            pcall(Auto.tryFoundSubsidiary, st, tonumber(st.cash) or 0)
+                            local prevFT = Runtime.LastStateTime
+                            local okF, founded = pcall(Auto.tryFoundSubsidiary, st, tonumber(st.cash) or 0)
+                            if okF and founded == true then
+                                if Runtime.LastStateTime <= prevFT then
+                                    local fSt = U.safeInvoke("GetState")
+                                    if type(fSt) == "table" and tostring(fSt.companyId) == mainId then
+                                        Runtime.LatestState, Runtime.LastStateTime = fSt, os.clock()
+                                    end
+                                end
+                                st = U.getFreshState() or st
+                                local nm = LogicHelper.getDebtKiteMetrics(st)
+                                for _, nc in ipairs(nm.companies) do
+                                    if not ringById[nc.id] then
+                                        ringById[nc.id] = true
+                                        table.insert(ring, nc)
+                                    end
+                                end
+                                maxHops = math.min(80, #ring * 18)
+                            end
                         end
                     end
                 end
 
                 local debt, limit, avail = LogicHelper.getLoanMetrics(st)
                 local rawAvail = math.floor(avail * 0.99)
-                if rawAvail >= 1000 then
+                if rawAvail == rawAvail and rawAvail ~= math.huge and rawAvail >= 1000 then
+                    if rawAvail > hardNumCap then rawAvail = math.floor(hardNumCap) end
                     local prevT = Runtime.LastStateTime
                     if Auto.invokeLoanRaw(rawAvail) then
                         totalBorrowed = totalBorrowed + rawAvail
                         hopsDone = hopsDone + 1
-                        st = U.waitForStateUpdate(prevT, 0.45, curComp.id) or st
+                        local upd = U.waitForStateUpdate(prevT, 0.45, curComp.id)
+                        if not upd or Runtime.LastStateTime <= prevT then
+                            local fSt = U.safeInvoke("GetState")
+                            if type(fSt) == "table" and tostring(fSt.companyId) == curComp.id then
+                                upd = fSt
+                                Runtime.LatestState, Runtime.LastStateTime = fSt, os.clock()
+                            end
+                        end
+                        st = upd or st
                         debt = LogicHelper.getDebtAmount(st)
                     end
                 end
+                if curComp.id == mainId then mainDebtCur = debt end
 
                 local cashNow = tonumber(st.cash) or 0
                 if cashNow > peakCash then peakCash = cashNow end
                 finalHolderId = curComp.id
 
-                -- Sudah mencapai Smart Cap -> berhenti muter & bersiap konsolidasi ke Main!
-                if cashNow >= targetCash then
-                    break
+                -- Anti-Bounce Deadlock: jamin (cash - mainDebtCur) >= 78% target (> gate 72%) saat dikonsolidasi ke Main
+                local stopThreshold = needMegaIPO and math.max(targetCash, math.ceil(targetCash * 0.78) + mainDebtCur) or targetCash
+                if cashNow >= stopThreshold then
+                    if (not needMegaIPO) or (curComp.id ~= mainId) or (step >= maxHops) or (vTick and sLeft <= 7.5) then
+                        break
+                    end
                 end
 
-                -- Anti-Overdraft Shield: sisakan cushionPct dari total utang perusahaan ini sebelum transfer!
-                local shield = math.max(2000, math.floor(debt * cushionPct))
+                local shield = math.max(2000, math.floor(debt * cushionPct), math.floor(cashNow * 0.001))
                 local sendAmt = math.floor(cashNow - shield)
-                if sendAmt >= 5000 then
+                if sendAmt == sendAmt and sendAmt ~= math.huge and sendAmt >= 5000 then
                     local okTr = U.safeInvoke("TransferCash", curComp.id, nxtComp.id, sendAmt)
                     if okTr == true then
                         finalHolderId = nxtComp.id
-                        task.wait(0.06)
+                        task.wait(0.05)
                     else
                         break
                     end
@@ -3914,15 +4283,14 @@ do
                 end
             end
 
-            -- Konsolidasi akhir: pindahkan tumpukan kas ke Main Company (tetap jaga Anti-Overdraft Shield)
             if Runtime.Alive and not Runtime.BotPaused and finalHolderId ~= mainId then
                 local holdSt = switchAndWaitKite(finalHolderId)
                 if holdSt then
                     local hDebt = LogicHelper.getDebtAmount(holdSt)
                     local hCash = tonumber(holdSt.cash) or 0
-                    local shield = math.max(2000, math.floor(hDebt * cushionPct))
+                    local shield = math.max(2000, math.floor(hDebt * cushionPct), math.floor(hCash * 0.001))
                     local sendToMain = math.floor(hCash - shield)
-                    if sendToMain >= 5000 then
+                    if sendToMain == sendToMain and sendToMain ~= math.huge and sendToMain >= 5000 then
                         U.setBotActivity("⚡ Kiting Konsolidasi -> Main (" .. U.formatMoney(sendToMain) .. ")")
                         U.safeInvoke("TransferCash", finalHolderId, mainId, sendToMain)
                         task.wait(0.08)
@@ -3930,7 +4298,6 @@ do
                 end
             end
 
-            -- Kembali ke Main Company
             if Runtime.Alive then
                 switchAndWaitKite(mainId)
                 local ver = U.safeInvoke("GetState")
@@ -3943,7 +4310,7 @@ do
 
         Runtime.IsCyclingSubs = false
         Runtime.KiteActive = false
-        Runtime.KitePhase = "IDLE"
+        Runtime.KitePhase = Runtime.BotPaused and "STOPPED" or "IDLE"
 
         local mainSt = U.getFreshState()
         if mainSt and type(Runtime.OnStateRefreshed) == "function" then
@@ -3951,17 +4318,46 @@ do
         end
 
         if hopsDone > 0 then
-            U.pushLog(string.format("⚡ DEBT-KITING BLITZ: %d hop · +%s modal · Kas Main: %s (Shield %.1f%%)",
-                hopsDone, U.formatMoney(totalBorrowed), U.formatMoney(mainSt and tonumber(mainSt.cash) or peakCash), cushionPct * 100))
+            local mainCashAfter = (mainSt and tonumber(mainSt.cash)) or peakCash
+            local mainWorthAfter = (mainSt and tonumber(mainSt.netWorth)) or 0
+            local mainValAfter = (mainSt and tonumber(mainSt.valuation)) or 0
+            U.pushLog(string.format("⚡ DEBT-KITING BLITZ: %d hop · +%s modal · Kas: %s (Worth %s | Val %s)",
+                hopsDone, U.formatMoney(totalBorrowed), U.formatMoney(mainCashAfter), U.formatMoney(mainWorthAfter), U.formatMoney(mainValAfter)))
 
             if mainSt and not Runtime.BotPaused then
-                -- Combo #4: Inflated Main IPO (sulap kas utang jadi ekuitas gratis dari NPC 30%!)
-                if Settings.AutoIPO and Settings.KiteInflatedIPO and not mainSt.ipo then
-                    pcall(Auto.goPublic, mainSt, true)
-                    mainSt = U.getFreshState() or mainSt
+                -- Combo #4: Gate 85% kas + 72% worth + 72% valuation -> GoPublic + Full Unwind + SellEmpire!
+                if needMegaIPO and not mainSt.ipo then
+                    if mainCashAfter >= (targetCash * 0.85) and mainWorthAfter >= (targetCash * 0.72) and mainValAfter >= (targetCash * 0.72) then
+                        if Auto.goPublic(mainSt, true) then
+                            mainSt = U.getFreshState() or mainSt
+                            if Settings.KiteAutoUnwind and not Runtime.BotPaused then
+                                pcall(Kite.unwindAllAfterIPO, mainSt)
+                                mainSt = U.getFreshState() or mainSt
+                            end
+                            if Settings.AutoSellEmpire and not Runtime.BotPaused then
+                                local okS, didSell = pcall(Auto.checkAndSellEmpire, mainSt)
+                                if okS and didSell == true then
+                                    Kite.refreshStatusUI(U.getFreshState() or state)
+                                    return true
+                                end
+                                mainSt = U.getFreshState() or mainSt
+                            end
+                        end
+                    else
+                        U.pushLog(string.format("⏳ Mega-IPO Hold: Kas %s / Worth %s / Val %s (Target %s · lanjut tick berikut)",
+                            U.formatMoney(mainCashAfter), U.formatMoney(mainWorthAfter), U.formatMoney(mainValAfter), U.formatMoney(targetCash)))
+                    end
                 end
-                -- Combo #3: Debt-Kited Oracle (langsung putar modal raksasa di saham slope tinggi!)
-                if Settings.AutoStocks and Settings.KiteAutoOracleCombo and type(Stock.runTrader) == "function" then
+
+                -- Combo #3: Debt-Kited Oracle (skip jika masih hold Mega-IPO, siap SellEmpire, atau worth >= $900B mendekati $1T!)
+                local grpWorthNow = math.max(tonumber(mainSt.groupWorth) or 0, tonumber(mainSt.netWorth) or 0)
+                local readyToSellNow = Settings.AutoSellEmpire
+                    and type(mainSt.endgame) == "table" and type(mainSt.endgame.legacy) == "table"
+                    and mainSt.endgame.legacy.canSell == true and mainSt.endgame.legacy.maxed ~= true
+                local nearLegacyGate = Settings.AutoSellEmpire and (grpWorthNow >= 9e11)
+
+                if Settings.AutoStocks and Settings.KiteAutoOracleCombo and not readyToSellNow and not nearLegacyGate
+                    and not Kite.isHoldingForMegaIPO(mainSt) and type(Stock.runTrader) == "function" then
                     Runtime.Cooldowns["StockTrader_" .. U.getCid(mainSt)] = 0
                     pcall(Stock.runTrader, mainSt, true)
                 end
@@ -4041,14 +4437,14 @@ function Auto.optimizeStorePrices(state)
         U.pushLog(string.format("%sOptimized price (Exact Crowding) on %d store(s)", (state.isSub == true) and ("[" .. tostring(state.name or "Sub") .. "] ") or "", changed))
     end
 end
--- === AKHIR PART 2 / 4 (V5 DEBT-KITING BLITZ & MASTER STOP ENGINE — TEMPEL PART 3 / 4 V5 DI BAWAH BARIS INI) ===
+-- === AKHIR PART 2 / 4 (V5.4 FINAL — LANJUT TEMPEL PART 3 / 4 DI BAWAH BARIS INI) ===
 -- ==========================================
--- PART 3 / 4 (V5 — DEBT-KITING BLITZ & MASTER STOP ENGINE EDITION)
--- (Tempel tepat di antara Part 2 / 4 V5 dan Part 4 / 4 V5)
+-- PART 3 / 4 (V5.4 FINAL — AUDITED ZERO-BUG · 7x PARALLEL ∞ SWEEP + 5 PRESET INTI)
+-- (Tempel tepat di antara Part 2 / 4 V5.4 dan Part 4 / 4 V5.4)
 -- ==========================================
 
 -- ==========================================
--- CELAH #2 + COMBO #3: DEBT-KITED SLOPE ORACLE & 1:1 EXACT PROXY SNIPER
+-- CELAH #2 + COMBO #3: 7x PARALLEL DEBT-KITED SLOPE ORACLE & 1:1 EXACT PROXY SNIPER
 -- ==========================================
 do
     local NpcStockMap, NpcStockCount = {}, 0
@@ -4118,7 +4514,7 @@ do
     local function getMarketTime()
         local epoch = tonumber(GameConfig.MARKET_EPOCH) or 1760000000
         local tickSec = tonumber(GameConfig.TICK_SECONDS) or 30
-        return (workspace:GetServerTimeNow() - epoch) / tickSec
+        return (U.getServerNow() - epoch) / tickSec
     end
 
     function Stock.predictNpcPrice(def, t)
@@ -4469,6 +4865,35 @@ do
         return out, cnt, totalVal
     end
 
+    -- Anti-Deadlock: Cairkan seluruh saham NPC parkir saat butuh modal cair instan untuk Mega-IPO Kiting
+    function Stock.liquidateAllNpc(state, reasonTag)
+        if Runtime.BotPaused or type(state) ~= "table" then return false end
+        local held = Stock.extractHoldings(state.holdings)
+        if next(held) == nil then return false end
+        local cid = U.getCid(state)
+        local fee = tonumber(GameConfig.SHARE_FEE) or 0.0025
+        local prevTime, soldCnt, raised = Runtime.LastStateTime, 0, 0
+
+        for _, h in pairs(held) do
+            if Runtime.BotPaused or not Runtime.Alive then break end
+            if h.shares > 0 then
+                local ok, r2, r3 = U.safeInvoke("SellShares", h.key, 1.0)
+                if ok == true then
+                    local got = tonumber(r2) or tonumber(r3) or (h.value * (1 - fee))
+                    raised = raised + got
+                    soldCnt = soldCnt + 1
+                    task.wait(0.06)
+                end
+            end
+        end
+        if soldCnt > 0 then
+            U.pushLog(string.format("💰 CAIRKAN %d SAHAM PARKIR (+%s) -> %s", soldCnt, U.formatMoney(raised), tostring(reasonTag or "Blitz")))
+            U.waitForStateUpdate(prevTime, 0.55, cid)
+            return true
+        end
+        return false
+    end
+
     function Stock.liquidateForGoal(state, goalCost, reasonTag)
         if not Settings.StockParkSavings or Runtime.BotPaused or type(state) ~= "table" then return false end
         goalCost = tonumber(goalCost) or 0
@@ -4509,7 +4934,7 @@ do
             if Runtime.BotPaused or not Runtime.Alive or raised >= needed then break end
             local ok, r2, r3 = U.safeInvoke("SellShares", it.key, 1.0)
             if ok == true then
-                local got = ((r2 == nil) and tonumber(r3) or tonumber(r2)) or it.netVal
+                local got = tonumber(r2) or tonumber(r3) or it.netVal
                 raised = raised + got
                 soldCnt = soldCnt + 1
                 task.wait(0.08)
@@ -4537,11 +4962,21 @@ do
     local function getEffAlloc(state, fromKiteCombo)
         local basePct = math.clamp(U.roundStep(tonumber(Settings.StockAllocPct) or 0.20, 0.05), 0.05, 1.00)
         if type(state) ~= "table" then return basePct end
+        if Settings.KiteInfinitePump and state.isSub ~= true and state.ipo then
+            return 1.00
+        end
+        if state.isSub == true and LogicHelper.isGroupInfSweepReady(state) then
+            return 1.00
+        end
         if fromKiteCombo and Settings.KiteAutoOracleCombo then
             return math.max(basePct, 0.90)
         end
         if isParkingSavingsActive(state) then
             return math.max(basePct, 0.95)
+        end
+        -- Early Sprint ($150K -> $5M): gandakan kas idle lewat Slope Oracle sambil sisakan 45% cair buat bangun unit
+        if state.isSub ~= true and LogicHelper.isEarlySprintPhase(state) and Settings.StockUseOracle and Runtime.OracleVerified and (tonumber(state.cash) or 0) >= 150000 then
+            return math.max(basePct, 0.55)
         end
         local cid = U.getCid(state)
         local isMaxed = (state.isSub == true)
@@ -4621,6 +5056,7 @@ do
             allocPct = allocPct, budget = budget,
             oracleActive = (Settings.StockUseOracle and Runtime.OracleVerified),
             parkingActive = isParkingSavingsActive(state),
+            inf7xActive = LogicHelper.isGroupInfSweepReady(state),
             proxyHeldCnt = pCnt, proxyHeldVal = pVal, wlCount = wlCnt,
         }
     end
@@ -4637,7 +5073,9 @@ do
 
         if UI.MarketInfoLabel and UI.MarketInfoLabel.Parent then
             if sm.oracleActive and sm.bestOracle then
-                local pTag = sm.parkingActive and " [PARK 95%]" or ""
+                local pTag = sm.inf7xActive and " [7x ∞ SWEEP]"
+                    or ((Settings.KiteInfinitePump and state.isSub ~= true and state.ipo) and " [∞ SWEEP 100%]"
+                    or (sm.parkingActive and " [PARK 95%]" or ""))
                 UI.MarketInfoLabel.Text = string.format(
                     "%s🔮 Oracle%s: %s (+%.1f%% dlm %dt · %s) · Held: %d/%d",
                     scope, pTag, sm.bestOracle.sym, sm.bestOracle.maxGain * 100, sm.bestOracle.maxTick,
@@ -4654,7 +5092,7 @@ do
         end
         if UI.MarketSubLabel and UI.MarketSubLabel.Parent then
             local plTxt = sm.topSym and string.format("Top: %s (%s%.1f%%)", sm.topSym, sm.topPct >= 0 and "+" or "", sm.topPct * 100) or "Top: --"
-            local modeTxt = sm.oracleActive and (Settings.StockParkSavings and "🔮 Slope+Park" or "🔮 Oracle") or string.format("Dip<=%.0f%%", dipPct * 100)
+            local modeTxt = sm.oracleActive and (sm.inf7xActive and "🔮 7x ∞" or (Settings.StockParkSavings and "🔮 Slope+Park" or "🔮 Oracle")) or string.format("Dip<=%.0f%%", dipPct * 100)
             UI.MarketSubLabel.Text = string.format(
                 "Alloc %.0f%% (%s | TP +%.0f%%): %s · Port: %s · %s",
                 sm.allocPct * 100, modeTxt, minTP * 100, U.formatMoney(sm.budget), U.formatMoney(sm.portVal), plTxt
@@ -4668,13 +5106,14 @@ do
         end
     end
 
-    -- V5 NPC Stock Trader (Slope Rotation + Savings Parking + Debt-Kited Oracle Combo)
+    -- V5.4 NPC Stock Trader (7x Parallel ∞ Sweep + Slope Rotation + Savings Parking + Safe Return Parsing)
     function Stock.runTrader(state, fromKiteCombo)
         if type(state) ~= "table" or Runtime.BotPaused then return false end
         local isSub = (state.isSub == true)
         if isSub and not Settings.SubAutoStocks then return false end
         local cid = U.getCid(state)
-        if not fromKiteCombo and U.onCooldown("StockTrader_" .. cid, 4.5) then return false end
+        local inf7x = LogicHelper.isGroupInfSweepReady(state)
+        if not fromKiteCombo and U.onCooldown("StockTrader_" .. cid, inf7x and 3.5 or 4.5) then return false end
 
         local prices = Stock.getMarketPrices(fromKiteCombo == true)
         if type(prices) ~= "table" or next(prices) == nil then return false end
@@ -4689,7 +5128,8 @@ do
         local shareCap = tonumber(GameConfig.TOTAL_SHARES) or 1000000000
         local compLabel = isSub and tostring(state.name or "Sub") or "Main"
         local tag = isSub and ("[" .. compLabel .. "] ") or ""
-        local parkingMode = isParkingSavingsActive(state) or (fromKiteCombo == true)
+        local isInfSweep = (Settings.KiteInfinitePump and not isSub and state.ipo == true) or (isSub and inf7x)
+        local parkingMode = isParkingSavingsActive(state) or (fromKiteCombo == true) or isInfSweep
         local allocPct = getEffAlloc(state, fromKiteCombo)
         local safeCash, budget = computeBudget(state, allocPct)
         local useOracle = (Settings.StockUseOracle == true and Runtime.OracleVerified == true)
@@ -4697,7 +5137,7 @@ do
         if not Runtime.IsCyclingSubs then Stock.refreshMonitorUI(state, prices) end
         if not Settings.AutoStocks then return false end
 
-        if isParkingSavingsActive(state) and not fromKiteCombo then
+        if isParkingSavingsActive(state) and not fromKiteCombo and not isInfSweep then
             local goalC = (Runtime.SavingForTier[cid] and tonumber(Runtime.SavingForTier[cid].cost))
                 or ((not isSub and Runtime.MainNeedsEmpireCash) and tonumber(Runtime.MainNextMegaCost) or 0)
             if goalC and goalC > 0 and Stock.liquidateForGoal(state, goalC, "Target Tabungan") then
@@ -4723,7 +5163,7 @@ do
                     if oc then
                         local nextDrops = (oc.next1 < info.price * 0.999)
                         local atLocalPeak = nextDrops or (oc.maxPrice <= info.price * 1.006)
-                        if (Settings.StockParkSavings or Settings.KiteAutoOracleCombo) and np >= 0.008 and nextDrops then
+                        if (Settings.StockParkSavings or Settings.KiteAutoOracleCombo or isInfSweep) and np >= 0.008 and nextDrops then
                             shouldSell, reason = true, "Slope Rotate"
                         elseif np >= baseMinTP and atLocalPeak then
                             shouldSell, reason = true, "Oracle Peak"
@@ -4751,7 +5191,7 @@ do
             local ok, r2, r3 = U.safeInvoke("SellShares", it.key, 1.0)
             if ok == true then
                 traded, soldAny = true, true
-                local got = ((r2 == nil) and tonumber(r3) or tonumber(r2)) or (it.lv * (1 - fee))
+                local got = tonumber(r2) or tonumber(r3) or (it.lv * (1 - fee))
                 safeCash = safeCash + got
                 budget = math.floor(safeCash * allocPct)
                 book.lastSellTick[it.sym], held[it.sym] = curTick, nil
@@ -4764,12 +5204,13 @@ do
             end
         end
 
-        -- Fase 2: Slope-Velocity Entry, Savings Parking & Debt-Kited Oracle Combo
+        -- Fase 2: Slope-Velocity Entry, Savings Parking & 7x Parallel ∞ Pump Sweep
         local blockBuyForEmpire = (not isSub) and Runtime.MainNeedsEmpireCash and Settings.AutoMegaproject and (not parkingMode)
-        if not Runtime.BotPaused and not blockBuyForEmpire and budget >= 100 and safeCash >= 100 then
+        local nearLegacyGate = (not isSub) and Settings.AutoSellEmpire and (math.max(tonumber(state.groupWorth) or 0, tonumber(state.netWorth) or 0) >= 9e11)
+        if not Runtime.BotPaused and not blockBuyForEmpire and not nearLegacyGate and budget >= 100 and safeCash >= 100 then
             local buys = {}
             if useOracle then
-                local minNetGain = (Settings.StockParkSavings or fromKiteCombo) and 0.010 or math.max(0.025, baseMinTP * 0.55)
+                local minNetGain = (Settings.StockParkSavings or fromKiteCombo or isInfSweep) and 0.010 or math.max(0.025, baseMinTP * 0.55)
                 for sym, info in pairs(prices) do
                     if not held[sym] then
                         local ls = book.lastSellTick[sym]
@@ -4778,7 +5219,7 @@ do
                             if oc and oc.maxTick >= 1 then
                                 local netUpside = oc.maxGain - roundFee
                                 local atValley = (oc.next1 >= info.price * 0.997) and (oc.minDip >= -0.015 or oc.minTick > oc.maxTick)
-                                if (Settings.StockParkSavings or fromKiteCombo) and oc.bestSlope >= 0.0035 and oc.next1 >= info.price * 1.001 then
+                                if (Settings.StockParkSavings or fromKiteCombo or isInfSweep) and oc.bestSlope >= 0.0035 and oc.next1 >= info.price * 1.001 then
                                     table.insert(buys, {
                                         sym = sym, key = info.key, info = info,
                                         score = (oc.bestSlope * 2000) + (oc.slopeNetGain * 300),
@@ -4818,20 +5259,24 @@ do
             table.sort(buys, function(a, b) return a.score > b.score end)
 
             local rem = math.min(budget, safeCash)
-            local maxPicks = math.min(#buys, fromKiteCombo and 3 or (useOracle and (parkingMode and 2 or ((allocPct >= 0.60) and 3 or 2)) or ((allocPct >= 0.60) and 4 or 3)))
+            local maxPicks = math.min(#buys, isInfSweep and 10 or (fromKiteCombo and 3 or (useOracle and (parkingMode and 2 or ((allocPct >= 0.60) and 3 or 2)) or ((allocPct >= 0.60) and 4 or 3))))
             for i = 1, maxPicks do
                 if Runtime.BotPaused or not Runtime.Alive or rem < 100 then break end
                 local c = buys[i]
-                local capCash = math.floor((shareCap * c.info.price) / math.max(0.01, 1 - fee))
-                local spend = math.floor(math.min(rem, math.max(100, math.floor(rem / (maxPicks - i + 1))), capCash))
-                if spend >= 100 then
+                local capCash = math.floor(((shareCap * 0.98) * c.info.price) / math.max(0.01, 1 - fee))
+                local slice = isInfSweep and rem or math.max(100, math.floor(rem / (maxPicks - i + 1)))
+                local spend = math.floor(math.min(rem, slice, capCash))
+                if spend == spend and spend ~= math.huge and spend >= 100 then
                     local ok, r2, r3, r4 = U.safeInvoke("BuyShares", c.key, spend)
                     if ok == true then
                         traded = true
-                        local used = ((r2 == nil) and tonumber(r4) or tonumber(r3)) or spend
+                        local used = tonumber(r3) or tonumber(r4) or spend
                         U.trackSpend(state, used, false)
                         rem, safeCash = math.max(0, rem - used), math.max(0, safeCash - used)
-                        local modeVerb = fromKiteCombo and "KITE-ORACLE BUY" or (parkingMode and "PARK BUY" or (useOracle and "ORACLE BUY" or "SWING BUY"))
+                        local modeVerb = (isSub and inf7x) and "7x ∞ SUB BUY"
+                            or (isInfSweep and "∞ SWEEP BUY"
+                            or (fromKiteCombo and "KITE-ORACLE BUY"
+                            or (parkingMode and "PARK BUY" or (useOracle and "ORACLE BUY" or "SWING BUY"))))
                         U.setBotActivity(string.format("[%s] %s %s (%s)", compLabel, modeVerb, c.sym, U.formatMoney(used)))
                         U.pushLog(string.format("%s%s %s %s @ %s (%s)", tag, modeVerb, c.sym, U.formatMoney(used), U.formatSharePrice(c.info.price), c.tagTxt))
                         task.wait(0.10)
@@ -4845,7 +5290,6 @@ do
 
         if soldAny then
             U.waitForStateUpdate(prevTime, 0.45, cid)
-            -- Setelah profit Oracle cair di Main, langsung panggil Auto-Unwind untuk memangkas utang kiting terbesar!
             if not isSub and Settings.AutoDebtKite and Settings.KiteAutoUnwind and not Runtime.BotPaused and type(Kite.runAutoUnwind) == "function" then
                 local fresh = U.getFreshState()
                 if fresh and fresh.isSub ~= true then pcall(Kite.runAutoUnwind, fresh, false) end
@@ -4935,7 +5379,7 @@ do
                     end
                     if ok == true then
                         boughtAny = true
-                        local used = ((r2 == nil) and tonumber(r4) or tonumber(r3)) or tryAmt
+                        local used = tonumber(r3) or tonumber(r4) or tryAmt
                         U.trackSpend(state, used, false)
                         rem = math.max(0, rem - used)
                         if t.avail and tryAmt >= maxCash then U.setCooldown("ProxyBuyRetry_" .. t.keyStr, 12) end
@@ -4964,9 +5408,12 @@ do
 end
 
 -- ==========================================
--- V5 EXACT PageGroup SUBSIDIARIES ENGINE (+ SUB FLIPPING + SYNERGY REVIVE)
+-- V5.4 EXACT PageGroup SUBSIDIARIES ENGINE (+ 7x ∞ ORACLE BANKROLL + KITE-SAFE MINSEED)
 -- ==========================================
 do
+    local SUB_INF_TARGET_BANKROLL = 750000000000 -- $750B per Sub utk sapu 100% 10 saham NPC serentak
+    local SUB_INF_SWEEP_FLOOR     = 850000000000 -- Hanya tarik profit di atas $850B balik ke Main
+
     local function getAvailAcq(state)
         local list = {}
         if type(state.acquisitions) == "table" and #state.acquisitions > 0 then
@@ -5040,8 +5487,9 @@ do
         local fee = (grp.fee ~= nil) and math.max(0, tonumber(grp.fee) or 0) or (hasHold and 0 or (tonumber(GameConfig.SUB_FEE) or 25000))
         if spendable < (minSeed + fee) then return false, "Cash kurang (" .. U.formatMoney(minSeed + fee) .. ")" end
 
+        -- Pakai minSeed saat Kiting Blitz / Mega-IPO Hold / menabung Empire agar tidak menyedot 25% kas blitz
         local seed = minSeed
-        if not (Runtime.MainNeedsEmpireCash and Settings.AutoMegaproject) then
+        if not Runtime.KiteActive and not (Runtime.MainNeedsEmpireCash and Settings.AutoMegaproject) and not (type(Kite.isHoldingForMegaIPO) == "function" and Kite.isHoldingForMegaIPO(state)) then
             local highT = LogicHelper.getHighestUnlockedTier("factory", LogicHelper.getUnlockWorth(state))
             local cap = math.max(25000000, pairCost(highT) * 8)
             seed = math.floor(math.min(spendable - fee, math.max(minSeed, math.min(spendable * 0.25, cap))))
@@ -5078,13 +5526,17 @@ do
         if not mainId or mainId == "" or mainId == subId or U.onCooldown("SweepSub_" .. subId, 12) then return false end
 
         local keepFloor = 0
+        if LogicHelper.isGroupInfSweepReady(subState) then
+            keepFloor = SUB_INF_SWEEP_FLOOR
+        end
+
         if type(subState.group) == "table" and type(subState.group.companies) == "table" then
             local grpWorth = math.max(tonumber(subState.groupWorth) or 0, tonumber(subState.group.worth) or 0)
             local synKeep = grpWorth * ((tonumber(BoardroomConfig.SYNERGY_KEEP) or 0.02) * 1.10)
             for _, c in ipairs(subState.group.companies) do
                 if type(c) == "table" and tostring(c.id) == subId and type(c.bought) == "table" and (c.bought.active == true or c.bought.syn == true) then
                     local nonCashWorth = math.max(0, (tonumber(c.netWorth) or 0) - (tonumber(c.cash) or 0))
-                    if nonCashWorth < synKeep then keepFloor = math.max(0, synKeep - nonCashWorth) end
+                    if nonCashWorth < synKeep then keepFloor = math.max(keepFloor, synKeep - nonCashWorth) end
                     break
                 end
             end
@@ -5121,6 +5573,7 @@ do
         local spendMain = U.getSpendableCash(state, true)
         local grpWorth = math.max(tonumber(state.groupWorth) or 0, tonumber(grp.worth) or 0)
         local synKeepTarget = math.ceil(grpWorth * ((tonumber(BoardroomConfig.SYNERGY_KEEP) or 0.02) * 1.12))
+        local inf7x = LogicHelper.isGroupInfSweepReady(state)
         local mode, now, sent = isManual and "Aggressive" or (Settings.SubFundMode or "MaxedOverflow"), os.clock(), 0
 
         if mode == "MaxedOverflow" or mode == "Aggressive" then
@@ -5133,20 +5586,20 @@ do
                     end
                 end
             end
-            if needCash then
+            if needCash or inf7x then
                 for _, c in ipairs(grp.companies) do
                     if Runtime.BotPaused or not Runtime.Alive then break end
                     if type(c) == "table" and c.id and c.isMain ~= true then
                         local sid, t = tostring(c.id), Runtime.SubTelemetry[tostring(c.id)]
                         local lc, ld = tonumber(c.cash) or 0, math.max(0, tonumber(c.debt) or 0)
                         local isSyn = (type(c.bought) == "table" and (c.bought.active == true or c.bought.syn == true))
-                        local keepSyn = 0
+                        local keepFloor = inf7x and SUB_INF_SWEEP_FLOOR or 0
                         if isSyn then
                             local nonCash = math.max(0, (tonumber(c.netWorth) or 0) - lc)
-                            if nonCash < synKeepTarget then keepSyn = synKeepTarget - nonCash end
+                            if nonCash < synKeepTarget then keepFloor = math.max(keepFloor, synKeepTarget - nonCash) end
                         end
                         if t and t.isFullyMaxed and (tonumber(c.building) or 0) == 0 and lc >= 25000 and (isManual or U.isCooldownReady("SweepSub_" .. sid)) then
-                            local pull = math.floor((lc - (lc * Settings.ReservePct) - ld - keepSyn) * 0.95)
+                            local pull = math.floor((lc - (lc * Settings.ReservePct) - ld - keepFloor) * 0.95)
                             if pull >= 15000 then
                                 local ok, _, moved = transferCash(sid, mainId, pull)
                                 if ok then
@@ -5173,7 +5626,9 @@ do
         local effPct = isManual and math.max(0.50, math.clamp(tonumber(Settings.SubFundPct) or 0.50, 0.05, 1.00))
             or ((mainMaxed and (mode == "MaxedOverflow" or mode == "Aggressive")) and 1.00
             or ((not mainMaxed and mode == "MaxedOverflow") and 0.35 or math.clamp(tonumber(Settings.SubFundPct) or 0.35, 0.05, 1.00)))
-        local fundBudget, cands = math.floor(spendMain * effPct), {}
+        local fundBudget = math.floor(spendMain * effPct)
+        local inf7xPool = (inf7x and spendMain > 2e12) and math.floor(spendMain - 1.5e12) or 0
+        local cands = {}
 
         for _, c in ipairs(grp.companies) do
             if type(c) == "table" and c.id and c.isMain ~= true then
@@ -5189,17 +5644,23 @@ do
                 local sMaxT = (fresh and t.maxOwnedTier) or 0
                 local sMaxed = (fresh and t.isFullyMaxed == true and (tonumber(c.building) or 0) == 0)
                 local sMaxNeed = (fresh and tonumber(t.estMaxOutCost)) or 0
+                local sStockVal = (fresh and tonumber(t.npcStockVal)) or 0
                 local badDebt = (sDebt > 0) and (not Settings.AutoTakeLoan or sProf < 0)
                 local synPaused = (type(c.bought) == "table" and c.bought.syn == true and c.bought.active ~= true)
                 local prio, need, reason = 0, 0, ""
 
-                -- Anti-Overdraft rescue untuk cangkang kiting yang kehabisan bantalan bunga
                 local kiteShieldNeed = (Settings.AutoDebtKite and sDebt > 0) and math.floor(sDebt * math.clamp(tonumber(Settings.KiteShellCushionPct) or 0.015, 0.005, 0.05)) or 0
 
                 if sCash < 0 or (kiteShieldNeed > 0 and sCash < (kiteShieldNeed * 0.5)) or badDebt or sPen > 0 then
                     prio, need, reason = 100, math.max(0, -sCash) + math.max(0, kiteShieldNeed - sCash) + (badDebt and not Settings.AutoDebtKite and sDebt or 0) + math.max(30000, sPen * 2), "rescue/shield"
                 elseif synPaused and synKeepTarget > sWorth then
                     prio, need, reason = 95, math.max(20000, synKeepTarget - sWorth), "revive +5% synergy"
+                elseif not empireHold and sMaxed and inf7x and Settings.AutoStocks and Settings.SubAutoStocks and inf7xPool >= 1e9 then
+                    -- 7x Parallel ∞ Sweep: bekali tiap Sub maxed modal $750B agar 7 perusahaan putar Oracle serentak!
+                    local curWarChest = sCash + sStockVal
+                    if curWarChest < (SUB_INF_TARGET_BANKROLL * 0.85) then
+                        prio, need, reason = 75, math.floor(SUB_INF_TARGET_BANKROLL - curWarChest), "7x ∞ Oracle modal"
+                    end
                 elseif not empireHold and not sMaxed then
                     if mode == "KeepHealthy" then
                         local ms = math.max(50000, pairCost(math.max(1, math.min(2, sMaxT))))
@@ -5231,7 +5692,7 @@ do
                     end
                 end
                 if need >= ((prio >= 95) and 2000 or 15000) then
-                    table.insert(cands, { id = sid, name = sName, prio = prio, need = need, reason = reason, sCash = sCash })
+                    table.insert(cands, { id = sid, name = sName, prio = prio, need = need, reason = reason, sCash = sCash, isInf7x = (reason == "7x ∞ Oracle modal") })
                 end
             end
         end
@@ -5246,14 +5707,16 @@ do
         for i, tgt in ipairs(cands) do
             if Runtime.BotPaused or not Runtime.Alive then break end
             local isUrgentFund = tgt.prio >= 95
-            local pool, minT = isUrgentFund and rescBud or remBud, isUrgentFund and 1000 or 15000
+            local pool = isUrgentFund and rescBud or (tgt.isInf7x and math.min(inf7xPool, remBud) or remBud)
+            local minT = isUrgentFund and 1000 or 15000
             if pool >= minT then
-                local share = isUrgentFund and tgt.need or math.max(15000, math.floor(pool / (#cands - i + 1)))
-                local amt = math.floor(math.min((isManual or mainMaxed or isUrgentFund) and tgt.need or math.min(tgt.need, share), pool))
+                local share = (isUrgentFund or tgt.isInf7x) and tgt.need or math.max(15000, math.floor(pool / (#cands - i + 1)))
+                local amt = math.floor(math.min((isManual or mainMaxed or isUrgentFund or tgt.isInf7x) and tgt.need or math.min(tgt.need, share), pool))
                 if amt >= minT then
                     local ok, err, moved = transferCash(mainId, tgt.id, amt)
                     if ok then
                         rescBud, remBud = math.max(0, rescBud - moved), math.max(0, remBud - moved)
+                        if tgt.isInf7x then inf7xPool = math.max(0, inf7xPool - moved) end
                         U.trackSpend(state, moved, true)
                         sent = sent + 1
                         if Runtime.SubTelemetry[tgt.id] then Runtime.SubTelemetry[tgt.id].cash = (Runtime.SubTelemetry[tgt.id].cash or 0) + moved end
@@ -5282,7 +5745,8 @@ do
         local slots, used = tonumber(state.group.slots) or 0, tonumber(state.group.used) or 0
         if slots <= 0 or used >= slots then return end
 
-        if Settings.AutoSynergyDeals and type(Auto.hasQualifyingSynergyDeal) == "function" and Auto.hasQualifyingSynergyDeal(state) then
+        local holdMega = (type(Kite.isHoldingForMegaIPO) == "function") and Kite.isHoldingForMegaIPO(state)
+        if not holdMega and Settings.AutoSynergyDeals and type(Auto.hasQualifyingSynergyDeal) == "function" and Auto.hasQualifyingSynergyDeal(state) then
             return
         end
 
@@ -5299,7 +5763,7 @@ do
             end
         end
 
-        if Settings.SubBuyMode == "FoundOnly" then
+        if Settings.SubBuyMode == "FoundOnly" or holdMega then
             tryFoundNow()
             return
         end
@@ -5465,6 +5929,7 @@ do
         if type(grp) ~= "table" or type(grp.companies) ~= "table" or #grp.companies <= 1 then return end
 
         local now = os.clock()
+        local inf7x = LogicHelper.isGroupInfSweepReady(state)
         local prices = (Settings.AutoStocks and Settings.SubAutoStocks) and Stock.getMarketPrices(false) or nil
         local hasMarketDip = (prices ~= nil) and Stock.hasMarketDipOpportunity(prices) or false
 
@@ -5497,7 +5962,7 @@ do
             return
         end
 
-        if U.onCooldown("CycleSubs", anyUnmaxed and 6 or 14) then return end
+        if U.onCooldown("CycleSubs", anyUnmaxed and 6 or (inf7x and 8 or 14)) then return end
 
         local origId = tostring(grp.active or state.companyId or "")
         if origId == "" then return end
@@ -5788,7 +6253,7 @@ do
 
         UIKit.mk("TextLabel", {
             BackgroundTransparency = 1, Position = UDim2.fromOffset(32, 0), Size = UDim2.new(1, -158, 1, 0),
-            Font = Enum.Font.GothamBold, Text = "CORPORATE HUB V5  |  Kiting Blitz",
+            Font = Enum.Font.GothamBold, Text = "CORPORATE HUB V5.4  |  0->100 -> 7x ∞",
             TextColor3 = Theme.Text, TextSize = 15, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
         }, TopBar)
 
@@ -5823,7 +6288,7 @@ do
             Name = "MasterStopEngineBtn", AutoButtonColor = true,
             BackgroundColor3 = Theme.Red, BorderSizePixel = 0,
             Position = UDim2.fromOffset(10, 45), Size = UDim2.new(1, -20, 0, 28),
-            Font = Enum.Font.GothamBold, Text = "⏹  STOP MESIN  (MESIN SEDANG BERJALAN)",
+            Font = Enum.Font.GothamBold, Text = "⏹  STOP MESIN  (STATUS: MESIN AKTIF BERJALAN)",
             TextColor3 = Theme.Text, TextSize = 12, TextTruncate = Enum.TextTruncate.AtEnd,
         }, Main)
         UIKit.addCorner(MasterStopBtn, 7)
@@ -5974,7 +6439,9 @@ do
         local valLbl = UIKit.mk("TextLabel", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -12, 0, 0), Size = UDim2.new(0.48, -12, 1, 0), Font = Enum.Font.GothamBold, Text = tostring(options[idx].label), TextColor3 = Theme.Gold, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Right, TextTruncate = Enum.TextTruncate.AtEnd }, row)
         local function setValue(targetVal, triggerCb)
             for i, opt in ipairs(options) do
-                if opt.value == targetVal or (type(opt.value) == "number" and type(targetVal) == "number" and math.abs(opt.value - targetVal) < 1e-4) then
+                local numMatch = (type(opt.value) == "number" and type(targetVal) == "number")
+                    and (math.abs(opt.value - targetVal) <= math.max(1e-4, math.abs(opt.value) * 1e-9))
+                if opt.value == targetVal or numMatch then
                     local ch = (idx ~= i); idx = i; valLbl.Text = tostring(opt.label)
                     if settingKey then Settings[settingKey] = opt.value end
                     if triggerCb ~= false and callback and ch then task.spawn(callback, opt.value, idx) end
@@ -5982,6 +6449,7 @@ do
                     return true
                 end
             end
+            if settingKey and targetVal ~= nil then Settings[settingKey] = targetVal end
             return false
         end
         U.addConn(row.Activated:Connect(function()
@@ -6083,26 +6551,29 @@ do
 end
 
 -- ==========================================
--- SEMUA 7 PRESET V5 (UPGRADED TO 5-UPGRADE DEBT-KITING BLITZ + ALL 7-META)
+-- 5 PRESET INTI RAPI V5.4 (TANPA DUPLIKAT · 100% RELEVAN)
 -- ==========================================
 local Presets = {
     {
-        name = "Preset 1: Fast Legacy + IPO (Kiting Blitz)",
-        short = "⚡ Debt-Kiting $25B + Shield 1.5% + Fin Lv10 + Inflated IPO + 🔮 Kited Oracle + Auto-Unwind + Fast1.",
-        desc = "Panen Legacy Point paling brutal! Begitu 3 perusahaan kebuka ($5M), langsung jalankan Intra-Tick Debt-Kiting Blitz (Shield 1.5% anti-overdraft) + Snowball Finance Lv 10 + Inflated Main IPO (sulap utang jadi modal gratis NPC) + Debt-Kited Oracle + Auto-Unwind, langsung lompat borong Pharma T6 dan reset di +1 Legacy ($1T).",
+        name = "Preset 1: 🚀 Auto 0->100 Legacy -> 7x ∞ Pump",
+        short = "ALL-IN-ONE (Rek): Spam 0->100 Legacy (11x) via $10T Mega-IPO -> Auto-Switch $10Qa CEO -> 7x ∞ Oracle Sweep!",
+        desc = "1 Preset penuh dari awal sampai tak terbatas! Fase 1 (0-100): Early Sprint (<$5M) -> tahan IPO -> FoundOnly 3-7 Prsh HQ ME + Fin Lv10 -> Kiting $10T (cek kas 85%, worth & val 72%, bypass NoDebt) -> GoPublic 50% -> Instant Full Unwind ($0 utang) -> SellEmpire (+1 Legacy) hingga 100/100 (11x Income). Fase 2 (100/100): auto-switch matikan reset -> Synergy 5/5 (+25% Rev) -> Kiting $10Qa -> Mega-IPO Interplanetary CEO -> 24/24 Megaprojects + 7 Perusahaan serentak putar 100% Slope Oracle ($5.25T aktif)!",
         values = {
             ReservePct = 0, LoopDelay = 1.5, AutoDailyGoals = true, AutoFreeRewards = true, BuffStackClubWarp = true,
-            AutoDeclineDuel = true, AutoAds = false, AutoCloseAd = true, AutoBuild = true, AutoBuildMode = "Smart",
-            AutoCoLocateFactories = true, AutoPropertyArbitrage = true, AutoReplaceOld = true, AutoUpgrade = true,
-            AutoContracts = true, SubContractMode = "SafeSurplus", AutoResearch = true, AutoMegaproject = true,
-            AutoIPO = true, IPOFloatPct = 0.50, IPOTimingMode = "MaxValuation", AutoSellEmpire = true, AutoSellEmpireMode = "Fast1",
+            AutoDeclineDuel = true, AutoCreateCompany = false, AutoAds = false, AutoCloseAd = true,
+            AutoBuild = true, AutoBuildMode = "Smart", AutoCoLocateFactories = true, AutoPropertyArbitrage = true,
+            AutoReplaceOld = true, AutoUpgrade = true, AutoContracts = true, SubContractMode = "SafeSurplus",
+            AutoResearch = true, AutoMegaproject = true,
+            AutoIPO = true, IPOFloatPct = 0.50, IPOTimingMode = "MaxValuation",
+            AutoSellEmpire = true, AutoSellEmpireMode = "Fast1", LegacyTargetPts = 100, AutoSwitchEndgameAtCap = true,
             AutoRaceReset = false, AutoBoardroom = true, KeepDirectorMood = true, DirectorMoodTarget = 80,
             AutoRepayLoan = false, AutoTakeLoan = true, LoanTargetPct = 1.00, SmartGradualRepay = true,
             GradualRepayPct = 0.20, GradualRepayEveryTicks = 8,
-            AutoDebtKite = true, KiteTargetCash = 25000000000, KiteShellCushionPct = 0.015, KiteAutoFinance = true,
+            AutoDebtKite = true, KiteTargetCash = 10000000000000, KiteShellCushionPct = 0.015, KiteAutoFinance = true,
             KiteAutoOracleCombo = true, KiteInflatedIPO = true, KiteAutoUnwind = true,
+            KiteInfinitePump = true, SubInfiniteSweep = true, EndgameMegaIPOCap = 10000000000000000,
             AutoCycleSubs = true, AutoFundSubs = true, SubFundMode = "MaxedOverflow", SubFundPct = 1.00,
-            AutoBuySubs = true, SubBuyMode = "AcquireAndFound", AutoSynergyDeals = true, SynergyMaxBudgetPct = 0.50,
+            AutoBuySubs = true, SubBuyMode = "FoundOnly", AutoSynergyDeals = false, SynergyMaxBudgetPct = 0.50,
             AutoFlipSubs = false, AutoSellSubs = false, AutoPricing = true, PriceMode = "Auto",
             AutoStocks = true, StockUseOracle = true, StockParkSavings = true, SubAutoStocks = true,
             StockAllocPct = 0.25, StockBuyDipPct = 0.90, StockSellMinProfitPct = 0.05,
@@ -6110,137 +6581,103 @@ local Presets = {
         },
     },
     {
-        name = "Preset 2: Fast Legacy Privat (Kiting Blitz)",
-        short = "⚡ Privat + Debt-Kiting $25B + Shield 1.5% + Fin Lv10 + 🔮 Kited Oracle + Auto-Unwind + Fast1.",
-        desc = "Versi 100% Privat tanpa bagi dividen dari Debt-Kiting Blitz! Snowball Finance Lv 10 + putar utang aman (Shield 1.5%) sampai $25B, cetak ekuitas murni lewat Debt-Kited Oracle, langsung borong full Pharma T6 Co-Location + Early Synergy (+25%), Auto-Unwind lunasi utang tercepat, lalu reset di +1 Legacy ($1T).",
+        name = "Preset 2: 🏛️ Endgame 7x ∞ Pump (No Reset)",
+        short = "Sudah 100/100 Legacy atau sudah Public: Max 80/80 T6 Lvl 5 + 5/5 Synergy + 24/24 + 7x ∞ Oracle Sweep.",
+        desc = "Khusus push endgame tanpa reset (AutoSellEmpire OFF)! Jika masih Privat langsung tembak Mega-IPO $10Qa -> Interplanetary CEO; jika sudah Public otomatis kiting aman $600B lalu unwind ke $0 utang. Mengisi penuh 80/80 T6 Lvl 5, kunci 5/5 Synergy (+25% Rev), borong 24/24 Megaprojects, dan membekali Main + 6 Subsidiari masing-masing $750B untuk 7x Parallel ∞ Oracle Sweep permanen.",
         values = {
             ReservePct = 0, LoopDelay = 1.5, AutoDailyGoals = true, AutoFreeRewards = true, BuffStackClubWarp = true,
-            AutoDeclineDuel = true, AutoAds = false, AutoCloseAd = true, AutoBuild = true, AutoBuildMode = "Smart",
-            AutoCoLocateFactories = true, AutoPropertyArbitrage = true, AutoReplaceOld = true, AutoUpgrade = true,
-            AutoContracts = true, SubContractMode = "SafeSurplus", AutoResearch = true, AutoMegaproject = true,
-            AutoIPO = false, IPOFloatPct = 0.50, IPOTimingMode = "Instant", AutoSellEmpire = true, AutoSellEmpireMode = "Fast1",
+            AutoDeclineDuel = true, AutoCreateCompany = false, AutoAds = false, AutoCloseAd = true,
+            AutoBuild = true, AutoBuildMode = "Smart", AutoCoLocateFactories = true, AutoPropertyArbitrage = true,
+            AutoReplaceOld = true, AutoUpgrade = true, AutoContracts = true, SubContractMode = "SafeSurplus",
+            AutoResearch = true, AutoMegaproject = true,
+            AutoIPO = true, IPOFloatPct = 0.50, IPOTimingMode = "MaxValuation",
+            AutoSellEmpire = false, AutoSellEmpireMode = "Max24", LegacyTargetPts = 100, AutoSwitchEndgameAtCap = true,
             AutoRaceReset = false, AutoBoardroom = true, KeepDirectorMood = true, DirectorMoodTarget = 80,
             AutoRepayLoan = false, AutoTakeLoan = true, LoanTargetPct = 1.00, SmartGradualRepay = true,
             GradualRepayPct = 0.20, GradualRepayEveryTicks = 8,
-            AutoDebtKite = true, KiteTargetCash = 25000000000, KiteShellCushionPct = 0.015, KiteAutoFinance = true,
-            KiteAutoOracleCombo = true, KiteInflatedIPO = false, KiteAutoUnwind = true,
-            AutoCycleSubs = true, AutoFundSubs = true, SubFundMode = "MaxedOverflow", SubFundPct = 1.00,
-            AutoBuySubs = true, SubBuyMode = "AcquireAndFound", AutoSynergyDeals = true, SynergyMaxBudgetPct = 0.50,
-            AutoFlipSubs = false, AutoSellSubs = false, AutoPricing = true, PriceMode = "Auto",
-            AutoStocks = true, StockUseOracle = true, StockParkSavings = true, SubAutoStocks = true,
-            StockAllocPct = 0.25, StockBuyDipPct = 0.90, StockSellMinProfitPct = 0.05,
-            AntiAFK = true, UltraFPS = false, LowMotion = false,
-        },
-    },
-    {
-        name = "Preset 3: Endgame Max 24/24 (Kiting $150B)",
-        short = "⚡ Privat + Debt-Kiting $150B + 🔮 Kited Oracle + Auto-Unwind + Early Synergy + 24/24 Empire.",
-        desc = "Push endgame mentok 100% sampai 24/24 Megaprojects tanpa reset! Memakai Smart Cap Debt-Kiting $150B (cukup untuk langsung max-out 80/80 T6 Lvl 5 + putar Oracle ratusan miliar), Shield 1.5% anti-overdraft, Finance Lv 10, Auto-Unwind otomatis, dan AutoSellEmpire OFF.",
-        values = {
-            ReservePct = 0, LoopDelay = 1.5, AutoDailyGoals = true, AutoFreeRewards = true, BuffStackClubWarp = true,
-            AutoDeclineDuel = true, AutoAds = false, AutoCloseAd = true, AutoBuild = true, AutoBuildMode = "Smart",
-            AutoCoLocateFactories = true, AutoPropertyArbitrage = true, AutoReplaceOld = true, AutoUpgrade = true,
-            AutoContracts = true, SubContractMode = "SafeSurplus", AutoResearch = true, AutoMegaproject = true,
-            AutoIPO = false, IPOFloatPct = 0.50, IPOTimingMode = "Instant", AutoSellEmpire = false, AutoSellEmpireMode = "Max24",
-            AutoRaceReset = false, AutoBoardroom = true, KeepDirectorMood = true, DirectorMoodTarget = 80,
-            AutoRepayLoan = false, AutoTakeLoan = true, LoanTargetPct = 1.00, SmartGradualRepay = true,
-            GradualRepayPct = 0.20, GradualRepayEveryTicks = 8,
-            AutoDebtKite = true, KiteTargetCash = 150000000000, KiteShellCushionPct = 0.015, KiteAutoFinance = true,
-            KiteAutoOracleCombo = true, KiteInflatedIPO = false, KiteAutoUnwind = true,
-            AutoCycleSubs = true, AutoFundSubs = true, SubFundMode = "MaxedOverflow", SubFundPct = 1.00,
-            AutoBuySubs = true, SubBuyMode = "AcquireAndFound", AutoSynergyDeals = true, SynergyMaxBudgetPct = 0.50,
-            AutoFlipSubs = false, AutoSellSubs = false, AutoPricing = true, PriceMode = "Auto",
-            AutoStocks = true, StockUseOracle = true, StockParkSavings = true, SubAutoStocks = true,
-            StockAllocPct = 0.25, StockBuyDipPct = 0.90, StockSellMinProfitPct = 0.05,
-            AntiAFK = true, UltraFPS = false, LowMotion = false,
-        },
-    },
-    {
-        name = "Preset 4: Fast Legacy + IPO (Non-Saham Blitz)",
-        short = "⚡ Fisik Murni + Debt-Kiting $25B + Inflated IPO + Fin Lv10 + Co-Location + Auto-Unwind + Fast1.",
-        desc = "Versi murni Non-Saham dengan Debt-Kiting Blitz! 100% modal kiting ($25B) + Inflated Main IPO langsung digelontorkan untuk borong pabrik & toko Pharma T6 Co-Location 0% ongkir, Early Synergy (+25%), Auto-Unwind, dan reset +1 Legacy.",
-        values = {
-            ReservePct = 0, LoopDelay = 1.5, AutoDailyGoals = true, AutoFreeRewards = true, BuffStackClubWarp = true,
-            AutoDeclineDuel = true, AutoAds = false, AutoCloseAd = true, AutoBuild = true, AutoBuildMode = "Smart",
-            AutoCoLocateFactories = true, AutoPropertyArbitrage = true, AutoReplaceOld = true, AutoUpgrade = true,
-            AutoContracts = true, SubContractMode = "SafeSurplus", AutoResearch = true, AutoMegaproject = true,
-            AutoIPO = true, IPOFloatPct = 0.50, IPOTimingMode = "MaxValuation", AutoSellEmpire = true, AutoSellEmpireMode = "Fast1",
-            AutoRaceReset = false, AutoBoardroom = true, KeepDirectorMood = true, DirectorMoodTarget = 80,
-            AutoRepayLoan = false, AutoTakeLoan = true, LoanTargetPct = 1.00, SmartGradualRepay = true,
-            GradualRepayPct = 0.20, GradualRepayEveryTicks = 8,
-            AutoDebtKite = true, KiteTargetCash = 25000000000, KiteShellCushionPct = 0.015, KiteAutoFinance = true,
-            KiteAutoOracleCombo = false, KiteInflatedIPO = true, KiteAutoUnwind = true,
-            AutoCycleSubs = true, AutoFundSubs = true, SubFundMode = "MaxedOverflow", SubFundPct = 1.00,
-            AutoBuySubs = true, SubBuyMode = "AcquireAndFound", AutoSynergyDeals = true, SynergyMaxBudgetPct = 0.50,
-            AutoFlipSubs = false, AutoSellSubs = false, AutoPricing = true, PriceMode = "Auto",
-            AutoStocks = false, StockUseOracle = true, StockParkSavings = false, SubAutoStocks = false,
-            StockAllocPct = 0.20, StockBuyDipPct = 0.90, StockSellMinProfitPct = 0.05,
-            AntiAFK = true, UltraFPS = false, LowMotion = false,
-        },
-    },
-    {
-        name = "Preset 5: Fast Legacy Privat (Non-Saham Blitz)",
-        short = "⚡ Fisik Murni + Privat + Debt-Kiting $25B + Fin Lv10 + Co-Location + Auto-Unwind + Fast1.",
-        desc = "Versi Privat Non-Saham dengan Debt-Kiting Blitz! Langsung putar kredit sampai $25B (Shield 1.5%), borong pabrik+toko Pharma T6 Co-Location 0% ongkir, Early Synergy (+25%), Auto-Unwind lunasi utang tercepat, lalu reset di +1 Legacy ($1T).",
-        values = {
-            ReservePct = 0, LoopDelay = 1.5, AutoDailyGoals = true, AutoFreeRewards = true, BuffStackClubWarp = true,
-            AutoDeclineDuel = true, AutoAds = false, AutoCloseAd = true, AutoBuild = true, AutoBuildMode = "Smart",
-            AutoCoLocateFactories = true, AutoPropertyArbitrage = true, AutoReplaceOld = true, AutoUpgrade = true,
-            AutoContracts = true, SubContractMode = "SafeSurplus", AutoResearch = true, AutoMegaproject = true,
-            AutoIPO = false, IPOFloatPct = 0.50, IPOTimingMode = "Instant", AutoSellEmpire = true, AutoSellEmpireMode = "Fast1",
-            AutoRaceReset = false, AutoBoardroom = true, KeepDirectorMood = true, DirectorMoodTarget = 80,
-            AutoRepayLoan = false, AutoTakeLoan = true, LoanTargetPct = 1.00, SmartGradualRepay = true,
-            GradualRepayPct = 0.20, GradualRepayEveryTicks = 8,
-            AutoDebtKite = true, KiteTargetCash = 25000000000, KiteShellCushionPct = 0.015, KiteAutoFinance = true,
-            KiteAutoOracleCombo = false, KiteInflatedIPO = false, KiteAutoUnwind = true,
-            AutoCycleSubs = true, AutoFundSubs = true, SubFundMode = "MaxedOverflow", SubFundPct = 1.00,
-            AutoBuySubs = true, SubBuyMode = "AcquireAndFound", AutoSynergyDeals = true, SynergyMaxBudgetPct = 0.50,
-            AutoFlipSubs = false, AutoSellSubs = false, AutoPricing = true, PriceMode = "Auto",
-            AutoStocks = false, StockUseOracle = true, StockParkSavings = false, SubAutoStocks = false,
-            StockAllocPct = 0.20, StockBuyDipPct = 0.90, StockSellMinProfitPct = 0.05,
-            AntiAFK = true, UltraFPS = false, LowMotion = false,
-        },
-    },
-    {
-        name = "Preset 6: Proxy LowVal IPO -> Kiting Rocket",
-        short = "⚡ Khusus Proxy: IPO 50% Termurah ($1M) dulu -> Baru Kiting Blitz $150B biar saham Main meledak!",
-        desc = "Khusus untuk Akun Proxy/Alt! Sengaja GoPublic 50% di $1M pada valuasi termurah (ProxyLowVal, Inflated IPO OFF) agar Akun Main borong 50% saham semurah mungkin, lalu SETELAH IPO langsung tancap Debt-Kiting Blitz $150B + Co-Location T6 Lvl 5 supaya dividen & harga saham yang dipegang Main meledak ribuan kali lipat!",
-        values = {
-            ReservePct = 0, LoopDelay = 1.5, AutoDailyGoals = true, AutoFreeRewards = true, BuffStackClubWarp = true,
-            AutoDeclineDuel = true, AutoAds = false, AutoCloseAd = true, AutoBuild = true, AutoBuildMode = "Smart",
-            AutoCoLocateFactories = true, AutoPropertyArbitrage = true, AutoReplaceOld = true, AutoUpgrade = true,
-            AutoContracts = true, SubContractMode = "SafeSurplus", AutoResearch = true, AutoMegaproject = true,
-            AutoIPO = true, IPOFloatPct = 0.50, IPOTimingMode = "ProxyLowVal", AutoSellEmpire = false, AutoSellEmpireMode = "Max24",
-            AutoRaceReset = false, AutoBoardroom = true, KeepDirectorMood = true, DirectorMoodTarget = 80,
-            AutoRepayLoan = false, AutoTakeLoan = true, LoanTargetPct = 1.00, SmartGradualRepay = true,
-            GradualRepayPct = 0.20, GradualRepayEveryTicks = 8,
-            AutoDebtKite = true, KiteTargetCash = 150000000000, KiteShellCushionPct = 0.015, KiteAutoFinance = true,
-            KiteAutoOracleCombo = false, KiteInflatedIPO = false, KiteAutoUnwind = true,
-            AutoCycleSubs = true, AutoFundSubs = true, SubFundMode = "MaxedOverflow", SubFundPct = 1.00,
-            AutoBuySubs = true, SubBuyMode = "AcquireAndFound", AutoSynergyDeals = true, SynergyMaxBudgetPct = 0.50,
-            AutoFlipSubs = false, AutoSellSubs = false, AutoPricing = true, PriceMode = "Auto",
-            AutoStocks = false, StockUseOracle = true, StockParkSavings = false, SubAutoStocks = false,
-            StockAllocPct = 0.20, StockBuyDipPct = 0.90, StockSellMinProfitPct = 0.05,
-            AntiAFK = true, UltraFPS = false, LowMotion = false,
-        },
-    },
-    {
-        name = "Gemini Pro V5 (Ultimate Kiting Blitz)",
-        short = "⚡ ALL 5 KITING UPGRADES + ALL 7-META: Blitz $150B + Shield 1.5% + Fin Lv10 + Kited Oracle + Inflated IPO 10% + Unwind.",
-        desc = "Preset V5 puncak menggabungkan 5 Upgrade Debt-Kiting Blitz (Intra-Tick + Anti-Overdraft Shield 1.5%, Snowball Finance Lv 10, Combo Debt-Kited Oracle 90%, Inflated Main IPO 10%, Smart Auto-Unwind) + seluruh 7 celah matematika server (Co-Location 0%, Slope Parking, Early Synergy +25%, Prop Arbitrage, Buff-Stack Warp, Bulk 10x, 24/24 Megaprojects).",
-        values = {
-            ReservePct = 0, LoopDelay = 1.5, AutoDailyGoals = true, AutoFreeRewards = true, BuffStackClubWarp = true,
-            AutoDeclineDuel = true, AutoAds = false, AutoCloseAd = true, AutoBuild = true, AutoBuildMode = "Smart",
-            AutoCoLocateFactories = true, AutoPropertyArbitrage = true, AutoReplaceOld = true, AutoUpgrade = true,
-            AutoContracts = true, SubContractMode = "SafeSurplus", AutoResearch = true, AutoMegaproject = true,
-            AutoIPO = true, IPOFloatPct = 0.10, IPOTimingMode = "MaxValuation", AutoSellEmpire = false, AutoSellEmpireMode = "Max24",
-            AutoRaceReset = false, AutoBoardroom = true, KeepDirectorMood = true, DirectorMoodTarget = 80,
-            AutoRepayLoan = false, AutoTakeLoan = true, LoanTargetPct = 1.00, SmartGradualRepay = true,
-            GradualRepayPct = 0.20, GradualRepayEveryTicks = 8,
-            AutoDebtKite = true, KiteTargetCash = 150000000000, KiteShellCushionPct = 0.015, KiteAutoFinance = true,
+            AutoDebtKite = true, KiteTargetCash = 10000000000000000, KiteShellCushionPct = 0.015, KiteAutoFinance = true,
             KiteAutoOracleCombo = true, KiteInflatedIPO = true, KiteAutoUnwind = true,
+            KiteInfinitePump = true, SubInfiniteSweep = true, EndgameMegaIPOCap = 10000000000000000,
             AutoCycleSubs = true, AutoFundSubs = true, SubFundMode = "MaxedOverflow", SubFundPct = 1.00,
             AutoBuySubs = true, SubBuyMode = "FoundOnly", AutoSynergyDeals = true, SynergyMaxBudgetPct = 0.50,
+            AutoFlipSubs = false, AutoSellSubs = false, AutoPricing = true, PriceMode = "Auto",
+            AutoStocks = true, StockUseOracle = true, StockParkSavings = true, SubAutoStocks = true,
+            StockAllocPct = 0.25, StockBuyDipPct = 0.90, StockSellMinProfitPct = 0.05,
+            AntiAFK = true, UltraFPS = false, LowMotion = false,
+        },
+    },
+    {
+        name = "Preset 3: 🛡️ Privat Blitz (Anti-Patch Mega-IPO)",
+        short = "100% Privat tanpa IPO: Kiting $25B + Fin Lv10 + 🔮 Kited Oracle 90% + Co-Location + Auto-Unwind + Fast1.",
+        desc = "Alternatif 100% Privat tanpa bergantung pada celah GoPublic! Memutar utang aman (Shield 1.5%) sampai $25B + Finance Lv 10, mencetak ekuitas murni via Debt-Kited Slope Oracle (90%) + Co-Location Pharma T6 + Early Synergy (+25%), Auto-Unwind lunasi utang, lalu reset di +1 Legacy ($1T) hingga 100/100 sebelum lanjut Endgame 24/24.",
+        values = {
+            ReservePct = 0, LoopDelay = 1.5, AutoDailyGoals = true, AutoFreeRewards = true, BuffStackClubWarp = true,
+            AutoDeclineDuel = true, AutoCreateCompany = false, AutoAds = false, AutoCloseAd = true,
+            AutoBuild = true, AutoBuildMode = "Smart", AutoCoLocateFactories = true, AutoPropertyArbitrage = true,
+            AutoReplaceOld = true, AutoUpgrade = true, AutoContracts = true, SubContractMode = "SafeSurplus",
+            AutoResearch = true, AutoMegaproject = true,
+            AutoIPO = false, IPOFloatPct = 0.50, IPOTimingMode = "Instant",
+            AutoSellEmpire = true, AutoSellEmpireMode = "Fast1", LegacyTargetPts = 100, AutoSwitchEndgameAtCap = true,
+            AutoRaceReset = false, AutoBoardroom = true, KeepDirectorMood = true, DirectorMoodTarget = 80,
+            AutoRepayLoan = false, AutoTakeLoan = true, LoanTargetPct = 1.00, SmartGradualRepay = true,
+            GradualRepayPct = 0.20, GradualRepayEveryTicks = 8,
+            AutoDebtKite = true, KiteTargetCash = 25000000000, KiteShellCushionPct = 0.015, KiteAutoFinance = true,
+            KiteAutoOracleCombo = true, KiteInflatedIPO = false, KiteAutoUnwind = true,
+            KiteInfinitePump = false, SubInfiniteSweep = true, EndgameMegaIPOCap = 10000000000000000,
+            AutoCycleSubs = true, AutoFundSubs = true, SubFundMode = "MaxedOverflow", SubFundPct = 1.00,
+            AutoBuySubs = true, SubBuyMode = "AcquireAndFound", AutoSynergyDeals = true, SynergyMaxBudgetPct = 0.50,
+            AutoFlipSubs = false, AutoSellSubs = false, AutoPricing = true, PriceMode = "Auto",
+            AutoStocks = true, StockUseOracle = true, StockParkSavings = true, SubAutoStocks = true,
+            StockAllocPct = 0.25, StockBuyDipPct = 0.90, StockSellMinProfitPct = 0.05,
+            AntiAFK = true, UltraFPS = false, LowMotion = false,
+        },
+    },
+    {
+        name = "Preset 4: 🎯 Proxy Alt Feeder (Multi-Akun)",
+        short = "Khusus Akun Alt: AutoCreate HQ ME -> IPO 50% Termurah ($1M) -> Kiting $150B pompa saham & dividen Main!",
+        desc = "Khusus Akun Proxy/Alt pendamping Akun Main! Auto-CreateCompany (HQ ME 15%), sengaja GoPublic 50% di valuasi termurah $1M (ProxyLowVal) agar Akun Main borong 50% saham semurah mungkin. Begitu sudah Public, Proxy langsung tancap Debt-Kiting $150B + 80/80 T6 Lvl 5 untuk meledakkan dividen & harga saham yang dipegang Akun Main.",
+        values = {
+            ReservePct = 0, LoopDelay = 1.5, AutoDailyGoals = true, AutoFreeRewards = true, BuffStackClubWarp = true,
+            AutoDeclineDuel = true, AutoCreateCompany = true, AutoAds = false, AutoCloseAd = true,
+            AutoBuild = true, AutoBuildMode = "Smart", AutoCoLocateFactories = true, AutoPropertyArbitrage = true,
+            AutoReplaceOld = true, AutoUpgrade = true, AutoContracts = true, SubContractMode = "SafeSurplus",
+            AutoResearch = true, AutoMegaproject = true,
+            AutoIPO = true, IPOFloatPct = 0.50, IPOTimingMode = "ProxyLowVal",
+            AutoSellEmpire = false, AutoSellEmpireMode = "Max24", LegacyTargetPts = 100, AutoSwitchEndgameAtCap = true,
+            AutoRaceReset = false, AutoBoardroom = true, KeepDirectorMood = true, DirectorMoodTarget = 80,
+            AutoRepayLoan = false, AutoTakeLoan = true, LoanTargetPct = 1.00, SmartGradualRepay = true,
+            GradualRepayPct = 0.20, GradualRepayEveryTicks = 8,
+            AutoDebtKite = true, KiteTargetCash = 150000000000, KiteShellCushionPct = 0.015, KiteAutoFinance = true,
+            KiteAutoOracleCombo = false, KiteInflatedIPO = false, KiteAutoUnwind = true,
+            KiteInfinitePump = false, SubInfiniteSweep = false, EndgameMegaIPOCap = 10000000000000000,
+            AutoCycleSubs = true, AutoFundSubs = true, SubFundMode = "MaxedOverflow", SubFundPct = 1.00,
+            AutoBuySubs = true, SubBuyMode = "AcquireAndFound", AutoSynergyDeals = true, SynergyMaxBudgetPct = 0.50,
+            AutoFlipSubs = false, AutoSellSubs = false, AutoPricing = true, PriceMode = "Auto",
+            AutoStocks = false, StockUseOracle = true, StockParkSavings = false, SubAutoStocks = false,
+            StockAllocPct = 0.20, StockBuyDipPct = 0.90, StockSellMinProfitPct = 0.05,
+            AntiAFK = true, UltraFPS = false, LowMotion = false,
+        },
+    },
+    {
+        name = "Preset 5: 🌿 Pure Legit 7-Meta (Tanpa Kiting)",
+        short = "100% Tanpa Debt-Kiting: Co-Location 0% Ongkir + Exact Crowding + 🔮 Slope Oracle 95% + Early Synergy + Buff Warp.",
+        desc = "Mode 100% organik bebas Debt-Kiting (aman jika mekanik kiting suatu saat di-patch)! Mengandalkan 7-Meta resmi: Pabrik Co-Location 0% ongkir, harga Exact Crowding, Slope Oracle + Parkir 95% tabungan, Early Synergy (+25% Rev), Credit Surfing +3% & Cicil Berkala, Property Arbitrage, dan Buff-Stacking Club Warp.",
+        values = {
+            ReservePct = 0, LoopDelay = 1.5, AutoDailyGoals = true, AutoFreeRewards = true, BuffStackClubWarp = true,
+            AutoDeclineDuel = true, AutoCreateCompany = false, AutoAds = false, AutoCloseAd = true,
+            AutoBuild = true, AutoBuildMode = "Smart", AutoCoLocateFactories = true, AutoPropertyArbitrage = true,
+            AutoReplaceOld = true, AutoUpgrade = true, AutoContracts = true, SubContractMode = "SafeSurplus",
+            AutoResearch = true, AutoMegaproject = true,
+            AutoIPO = false, IPOFloatPct = 0.25, IPOTimingMode = "MaxValuation",
+            AutoSellEmpire = true, AutoSellEmpireMode = "Fast1", LegacyTargetPts = 100, AutoSwitchEndgameAtCap = true,
+            AutoRaceReset = false, AutoBoardroom = true, KeepDirectorMood = true, DirectorMoodTarget = 80,
+            AutoRepayLoan = false, AutoTakeLoan = true, LoanTargetPct = 1.00, SmartGradualRepay = true,
+            GradualRepayPct = 0.20, GradualRepayEveryTicks = 8,
+            AutoDebtKite = false, KiteTargetCash = 25000000000, KiteShellCushionPct = 0.015, KiteAutoFinance = false,
+            KiteAutoOracleCombo = false, KiteInflatedIPO = false, KiteAutoUnwind = false,
+            KiteInfinitePump = false, SubInfiniteSweep = false, EndgameMegaIPOCap = 10000000000000000,
+            AutoCycleSubs = true, AutoFundSubs = true, SubFundMode = "MaxedOverflow", SubFundPct = 1.00,
+            AutoBuySubs = true, SubBuyMode = "AcquireAndFound", AutoSynergyDeals = true, SynergyMaxBudgetPct = 0.50,
             AutoFlipSubs = false, AutoSellSubs = false, AutoPricing = true, PriceMode = "Auto",
             AutoStocks = true, StockUseOracle = true, StockParkSavings = true, SubAutoStocks = true,
             StockAllocPct = 0.25, StockBuyDipPct = 0.90, StockSellMinProfitPct = 0.05,
@@ -6292,16 +6729,16 @@ function UIKit.applyPreset(preset)
     U.setBotActivity("Preset aktif: " .. Runtime.ActivePresetName)
     U.pushLog("Preset aktif (1x Klik): " .. Runtime.ActivePresetName)
 end
--- === AKHIR PART 3 / 4 (V5 DEBT-KITING BLITZ & MASTER STOP ENGINE — TEMPEL PART 4 / 4 V5 DI BAWAH BARIS INI) ===
+-- === AKHIR PART 3 / 4 (V5.4 FINAL — LANJUT TEMPEL PART 4 / 4 DI BAWAH BARIS INI) ===
 -- ==========================================
--- PART 4 / 4 (V5 — DEBT-KITING BLITZ & MASTER STOP ENGINE — COMPLETE FINAL)
--- (Tempel tepat di bawah Part 3 / 4 V5 — Penutup Skrip Lengkap)
+-- PART 4 / 4 (V5.4 FINAL — AUDITED ZERO-BUG · 0->100 LEGACY -> 7x ∞ PUMP — COMPLETE FINAL)
+-- (Tempel tepat di bawah Part 3 / 4 V5.4 — Penutup Skrip Lengkap)
 -- ==========================================
 
--- Shared Dump F9 Helper V5 (dipakai oleh Tab Misc & Black-Screen Visualizer)
+-- Shared Dump F9 Helper V5.4 (dipakai oleh Tab Misc & Black-Screen Visualizer)
 local function runFullDumpF9()
     local st = Runtime.LatestState or U.safeInvoke("GetState")
-    print("=== [CorporateHub V5] STATE SNAPSHOT (" .. CONFIG_FILE .. ") ===")
+    print("=== [CorporateHub V5.4] STATE SNAPSHOT (" .. CONFIG_FILE .. ") ===")
     if type(st) == "table" and st.hasCompany == true then
         local snap = LogicHelper.buildCompanySnapshot(st)
         local syn = LogicHelper.getSynergyMetrics(st)
@@ -6311,21 +6748,24 @@ local function runFullDumpF9()
         local boostMat = LogicHelper.getBoostValue(st, "materials", 1.0)
         local wkNum, secRace = LogicHelper.getWeeklyRaceInfo(st)
         print(string.format(
-            "Active[%s] isSub=%s hq=%s listed=%s units=%d/%d minT=%d maxT=%d upgLeft=%d needMax=%s maxed=%s | MainMax=%s EmpireNeed=%s Public=%s NextTick=%ds Paused=%s",
+            "Active[%s] isSub=%s hq=%s listed=%s units=%d/%d minT=%d maxT=%d upgLeft=%d needMax=%s maxed=%s | MainMax=%s EmpireNeed=%s Public=%s Val=%s NextTick=%ds Paused=%s",
             tostring(st.name or U.getCid(st)), tostring(st.isSub == true), tostring(st.hq),
             tostring(LogicHelper.isCompanyListed(st)),
             snap.totalUnits, snap.maxUnits, snap.minOwnedTier, snap.maxOwnedTier,
             snap.upgradableCount, U.formatMoney(snap.estMaxOutCost), tostring(snap.isFullyMaxed),
             tostring(Runtime.MainIsMaxed), tostring(Runtime.MainNeedsEmpireCash),
-            tostring(st.ipo ~= nil and st.ipo ~= false), math.floor(U.getSecondsToNextTick(st) + 0.5),
-            tostring(Runtime.BotPaused)
+            tostring(st.ipo ~= nil and st.ipo ~= false), U.formatMoney(tonumber(st.valuation) or 0),
+            math.floor(U.getSecondsToNextTick(st) + 0.5), tostring(Runtime.BotPaused)
         ))
         print(string.format(
-            "=== [CorporateHub V5] DEBT-KITING BLITZ === enabled=%s canExplode=%s comps=%d finLv=%d ratio=%.0f%%>%.0f%% target=%s totalDebt=%s shield=%.1f%% autoFin=%s oracleCombo=%s inflatedIPO=%s unwind=%s",
-            tostring(Settings.AutoDebtKite), tostring(km.canExplode), km.compCount, km.finLvl,
-            km.creditRatio * 100, km.minRatio * 100, U.formatMoney(km.targetCash), U.formatMoney(km.totalDebt),
+            "=== [CorporateHub V5.4] DEBT-KITING & 7x ∞ PUMP === enabled=%s infPump=%s sub7x=%s ready7x=%s earlySprint=%s canExplode=%s comps=%d finLv=%d ratio=%.0f%%>%.0f%% target=%s endgameCap=%s totalDebt=%s shield=%.1f%% autoFin=%s oracleCombo=%s inflatedIPO=%s unwind=%s holdMegaIPO=%s",
+            tostring(Settings.AutoDebtKite), tostring(Settings.KiteInfinitePump), tostring(Settings.SubInfiniteSweep),
+            tostring(LogicHelper.isGroupInfSweepReady(st)), tostring(LogicHelper.isEarlySprintPhase(st)),
+            tostring(km.canExplode), km.compCount, km.finLvl,
+            km.creditRatio * 100, km.minRatio * 100, U.formatMoney(km.targetCash), U.formatMoney(Settings.EndgameMegaIPOCap), U.formatMoney(km.totalDebt),
             (tonumber(Settings.KiteShellCushionPct) or 0.015) * 100, tostring(Settings.KiteAutoFinance),
-            tostring(Settings.KiteAutoOracleCombo), tostring(Settings.KiteInflatedIPO), tostring(Settings.KiteAutoUnwind)
+            tostring(Settings.KiteAutoOracleCombo), tostring(Settings.KiteInflatedIPO), tostring(Settings.KiteAutoUnwind),
+            tostring(Kite.isHoldingForMegaIPO(st))
         ))
         print(string.format(
             "Boosts: total=x%.2f demand=x%.2f mat=x%.2f | Synergy=%d/%d (+%.0f%% | minBuy=%s | keepMin=%s) | Oracle=%s (Park=%s) | RaceWk=%d (End %s)",
@@ -6372,10 +6812,11 @@ local function runFullDumpF9()
             end
             local leg = type(eg.legacy) == "table" and eg.legacy or {}
             print(string.format(
-                "=== [CorporateHub] EMPIRE & LEGACY === unlocked=%s (gate=%s) | megaprojects=%d/%d | building=%s | pts=%d | earn=+%d | canSell=%s | maxed=%s",
+                "=== [CorporateHub] EMPIRE & LEGACY === unlocked=%s (gate=%s) | megaprojects=%d/%d | building=%s | pts=%d/%d | earn=+%d | canSell=%s | maxed=%s | autoSwitch=%s",
                 tostring(eg.unlocked), U.formatMoney(tonumber(eg.unlockAt) or EMPIRE_START_WORTH),
                 lvSum, lvMax, type(eg.building) == "table" and tostring(eg.building.id) or "nil",
-                tonumber(leg.points) or 0, tonumber(leg.earn) or 0, tostring(leg.canSell), tostring(leg.maxed)
+                tonumber(leg.points) or 0, tonumber(Settings.LegacyTargetPts) or 100, tonumber(leg.earn) or 0,
+                tostring(leg.canSell), tostring(leg.maxed), tostring(Settings.AutoSwitchEndgameAtCap)
             ))
         end
         if type(st.board) == "table" then
@@ -6410,9 +6851,10 @@ local function runFullDumpF9()
     end
     print("=== [CorporateHub] SUB TELEMETRY ===")
     for cid, t in pairs(Runtime.SubTelemetry) do
-        print(string.format("Sub[%s] %s | cash=%s needMax=%s debt=%s units=%d/%d minT=%d maxT=%d maxed=%s",
-            tostring(cid), tostring(t.name), U.formatMoney(t.cash), U.formatMoney(t.estMaxOutCost or 0),
-            U.formatMoney(t.debt), tonumber(t.totalUnits) or 0, tonumber(t.maxUnits) or 80,
+        print(string.format("Sub[%s] %s | cash=%s stock=%s needMax=%s debt=%s units=%d/%d minT=%d maxT=%d maxed=%s",
+            tostring(cid), tostring(t.name), U.formatMoney(t.cash), U.formatMoney(t.npcStockVal or 0),
+            U.formatMoney(t.estMaxOutCost or 0), U.formatMoney(t.debt),
+            tonumber(t.totalUnits) or 0, tonumber(t.maxUnits) or 80,
             tonumber(t.minOwnedTier) or 0, tonumber(t.maxOwnedTier) or 0, tostring(t.isFullyMaxed)))
     end
     local npcPrices, rawMarket = Stock.getMarketData(true)
@@ -6441,7 +6883,7 @@ local function runFullDumpF9()
     end
     print("=== [CorporateHub] REMOTES ===")
     print(table.concat(Auto.getAllRemoteNames(), ", "))
-    U.pushLog("Dumped V5 Debt-Kiting Blitz, Slope Oracle & Synergy ke F9")
+    U.pushLog("Dumped V5.4 Debt-Kiting Blitz, 7x ∞ Pump & Synergy ke F9")
 end
 
 -- Helper refresh UI bar Synergy Deals
@@ -6460,7 +6902,7 @@ local function refreshSynergyStatusUI(state)
 end
 
 -- ==========================================
--- UI LAWAS BAGIAN B: 5 TAB IDENTIK PANEL LAMAMU + KONTROL DEBT-KITING BLITZ V5
+-- UI LAWAS BAGIAN B: 5 TAB IDENTIK PANEL LAMAMU + 5 PRESET INTI & KONTROL V5.4
 -- ==========================================
 do
     local PageAuto     = UIKit.Pages.Auto
@@ -6470,9 +6912,9 @@ do
     local PageMisc     = UIKit.Pages.Misc
     local mk, addCorner, addStroke = UIKit.mk, UIKit.addCorner, UIKit.addStroke
 
-    -- === QUICK 1-CLICK PRESET DROPDOWN CARD (7 PRESET V5 — ALL DEBT-KITING BLITZ) ===
+    -- === QUICK 1-CLICK PRESET DROPDOWN CARD (5 PRESET INTI V5.4 — DEFAULT: PRESET 1) ===
     do
-        local selectedIdx, dropdownOpen, applyVer = #Presets, false, 0
+        local selectedIdx, dropdownOpen, applyVer = 1, false, 0
         local optionButtons = {}
 
         local PresetCard = mk("Frame", { Name = "PresetCard", BackgroundColor3 = Theme.Header, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y }, PageAuto)
@@ -6480,7 +6922,7 @@ do
         mk("UIPadding", { PaddingTop = UDim.new(0, 10), PaddingBottom = UDim.new(0, 10), PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10) }, PresetCard)
         mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 7) }, PresetCard)
 
-        mk("TextLabel", { LayoutOrder = 1, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 16), Font = Enum.Font.GothamBold, Text = "QUICK SETUP V5  •  " .. tostring(#Presets) .. " PRESET (DEBT-KITING BLITZ · 1x KLIK)", TextColor3 = Theme.Gold, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, PresetCard)
+        mk("TextLabel", { LayoutOrder = 1, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 16), Font = Enum.Font.GothamBold, Text = "QUICK SETUP V5.4  •  " .. tostring(#Presets) .. " PRESET INTI (0->100 -> 7x ∞ PUMP)", TextColor3 = Theme.Gold, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, PresetCard)
 
         local DropTrigger = mk("TextButton", { LayoutOrder = 2, AutoButtonColor = false, BackgroundColor3 = Theme.CardDark, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 36), Text = "" }, PresetCard)
         addCorner(DropTrigger, 7); local DropTriggerStroke = addStroke(DropTrigger, Theme.Border, 1)
@@ -6554,7 +6996,7 @@ do
         end
     end
 
-    -- Status Bar 1: Debt-Kiting Blitz Monitor (V5)
+    -- Status Bar 1: Debt-Kiting Blitz Monitor (V5.4)
     UI.KiteStatusLabel = mk("TextLabel", {
         Name = "DebtKiteMonitor", BackgroundColor3 = Theme.CardDark, BorderSizePixel = 0,
         Size = UDim2.new(1, 0, 0, 34), Font = Enum.Font.GothamBold,
@@ -6584,26 +7026,51 @@ do
     addCorner(UI.SynergyStatusLabel, 7); addStroke(UI.SynergyStatusLabel, Theme.Gold, 1)
     mk("UIPadding", { PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12) }, UI.SynergyStatusLabel)
 
-    -- === V5 DEBT-KITING BLITZ CONTROLS ===
-    UIKit.addToggle(PageAuto, "⚡ V5: Auto Debt-Kiting Blitz (3+ Prsh Leverage Loop)", Settings.AutoDebtKite, function(v)
+    -- === V5.4 DEBT-KITING BLITZ & 7x ∞ PUMP CONTROLS ===
+    UIKit.addToggle(PageAuto, "⚡ V5.4: Auto Debt-Kiting Blitz (3+ Prsh Leverage Loop)", Settings.AutoDebtKite, function(v)
         Settings.AutoDebtKite = v
         if v and Settings.AutoRepayLoan and UIControls.AutoRepayLoan then
             UIControls.AutoRepayLoan.set(false, false)
         end
         pcall(Kite.refreshStatusUI, Runtime.LatestState)
-        U.pushLog(v and "⚡ Debt-Kiting Blitz AKTIF (Intra-Tick + Anti-Overdraft Shield)" or "Debt-Kiting Blitz NONAKTIF")
+        U.pushLog(v and "⚡ Debt-Kiting Blitz V5.4 AKTIF (Valuation Gate + Shield)" or "Debt-Kiting Blitz NONAKTIF")
     end, "AutoDebtKite")
 
     UIKit.addCycle(PageAuto, "Smart Cap Target Kas Kiting", {
         { label = "$500M (Cepat T6 Awal)", value = 500000000 },
         { label = "$5B (Full Pair T6)", value = 5000000000 },
-        { label = "$25B (Fast Legacy / Rek)", value = 25000000000 },
-        { label = "$150B (Endgame 80/80 + Oracle)", value = 150000000000 },
+        { label = "$25B (Privat Blitz)", value = 25000000000 },
+        { label = "$150B (Proxy / Endgame)", value = 150000000000 },
         { label = "$600B (Max Oracle Sweep)", value = 600000000000 },
+        { label = "$10T (Mega-IPO +1 Legacy Instan)", value = 10000000000000 },
+        { label = "$100T (Global Titan $15T)", value = 100000000000000 },
+        { label = "$1Qa (Mega-IPO $150T)", value = 1000000000000000 },
+        { label = "$10Qa (🚀 Interplanetary CEO)", value = 10000000000000000 },
+        { label = "$100Qa (🚀 Super CEO $15Qa)", value = 100000000000000000 },
+        { label = "$1Qi (🚀 Infinite Cap $150Qa)", value = 1000000000000000000 },
     }, 3, function(v)
         Settings.KiteTargetCash = v
         pcall(Kite.refreshStatusUI, Runtime.LatestState)
     end, "KiteTargetCash")
+
+    UIKit.addToggle(PageAuto, "∞ Mode Infinite Pumping (Pasca 100/100 Legacy)", Settings.KiteInfinitePump, function(v)
+        Settings.KiteInfinitePump = v
+        pcall(Kite.refreshStatusUI, Runtime.LatestState)
+        pcall(Stock.refreshMonitorUI, Runtime.LatestState)
+    end, "KiteInfinitePump")
+
+    UIKit.addToggle(PageAuto, "🔮 7x Parallel ∞ Oracle Sweep (6 Sub Tahan $750B)", Settings.SubInfiniteSweep, function(v)
+        Settings.SubInfiniteSweep = v
+        pcall(Kite.refreshStatusUI, Runtime.LatestState)
+        pcall(Stock.refreshMonitorUI, Runtime.LatestState)
+        U.pushLog(v and "🔮 7x Parallel ∞ Sweep AKTIF (Main + 6 Sub = $5.25T aktif)" or "7x Parallel Sub Sweep OFF")
+    end, "SubInfiniteSweep")
+
+    UIKit.addCycle(PageAuto, "🚀 Target Mega-IPO saat 100/100 Legacy", {
+        { label = "$10Qa (+$1.5Qa · Interplanetary CEO)", value = 10000000000000000 },
+        { label = "$100Qa (+$15Qa · Super Push)", value = 100000000000000000 },
+        { label = "$1Qi (+$150Qa · Ultra Push)", value = 1000000000000000000 },
+    }, 1, function(v) Settings.EndgameMegaIPOCap = v end, "EndgameMegaIPOCap")
 
     UIKit.addCycle(PageAuto, "Anti-Overdraft Shield Cangkang", {
         { label = "1.0% Utang (Ketat)", value = 0.010 },
@@ -6613,9 +7080,9 @@ do
     }, 2, function(v) Settings.KiteShellCushionPct = v end, "KiteShellCushionPct")
 
     UIKit.addToggle(PageAuto, "🏦 Kiting Snowball: Auto Finance R&D -> Lv 10", Settings.KiteAutoFinance, function(v) Settings.KiteAutoFinance = v end, "KiteAutoFinance")
-    UIKit.addToggle(PageAuto, "🔮 Combo Debt-Kited Oracle (Putar 90% Kas Kiting)", Settings.KiteAutoOracleCombo, function(v) Settings.KiteAutoOracleCombo = v end, "KiteAutoOracleCombo")
-    UIKit.addToggle(PageAuto, "🚀 Combo Inflated Main IPO (Modal NPC Gratis)", Settings.KiteInflatedIPO, function(v) Settings.KiteInflatedIPO = v end, "KiteInflatedIPO")
-    UIKit.addToggle(PageAuto, "🧹 Smart Auto-Unwind (Lunasi Utang Terbesar Dulu)", Settings.KiteAutoUnwind, function(v) Settings.KiteAutoUnwind = v end, "KiteAutoUnwind")
+    UIKit.addToggle(PageAuto, "🔮 Combo Debt-Kited Oracle (Putar 90-100% Kas)", Settings.KiteAutoOracleCombo, function(v) Settings.KiteAutoOracleCombo = v end, "KiteAutoOracleCombo")
+    UIKit.addToggle(PageAuto, "🚀 Combo Mega-Inflated Main IPO (Gate 85%/72% Val)", Settings.KiteInflatedIPO, function(v) Settings.KiteInflatedIPO = v end, "KiteInflatedIPO")
+    UIKit.addToggle(PageAuto, "🧹 Smart Auto-Unwind & Instant Full Unwind", Settings.KiteAutoUnwind, function(v) Settings.KiteAutoUnwind = v end, "KiteAutoUnwind")
 
     UIKit.addButton(PageAuto, "⚡ Jalankan Debt-Kiting Blitz Sekarang (1x)", Theme.Gold, function()
         local st = U.getFreshState()
@@ -6698,11 +7165,11 @@ do
     end)
 
     -- Celah #4: IPO Valuation Timing
-    UIKit.addToggle(PageAuto, "Auto IPO (GoPublic di $1M)", Settings.AutoIPO, function(v) Settings.AutoIPO = v end, "AutoIPO")
+    UIKit.addToggle(PageAuto, "Auto IPO (GoPublic di $1M / Mega-IPO)", Settings.AutoIPO, function(v) Settings.AutoIPO = v end, "AutoIPO")
     UIKit.addCycle(PageAuto, "IPO Float % (GoPublic)", {
         { label = "10% Float (Tahan 90% Profit)", value = 0.10 },
         { label = "25% Float (Seimbang)", value = 0.25 },
-        { label = "50% Float (Max Modal / Proxy)", value = 0.50 },
+        { label = "50% Float (Max Modal / Mega-IPO)", value = 0.50 },
     }, 3, function(v) Settings.IPOFloatPct = v end, "IPOFloatPct")
     UIKit.addCycle(PageAuto, "📈 Celah #4: IPO Valuation Timing", {
         { label = "Instant (Segera di $1M)", value = "Instant" },
@@ -6710,7 +7177,7 @@ do
         { label = "ProxyLowVal (50% Float Murah)", value = "ProxyLowVal" },
     }, 1, function(v) Settings.IPOTimingMode = v end, "IPOTimingMode")
 
-    -- Celah #6: Megaprojects, Legacy & Weekly Race Reset
+    -- Celah #6: Megaprojects, Legacy 0->100 Auto-Switch & Weekly Race Reset
     UIKit.addToggle(PageAuto, "Auto Build Megaprojects ($1T Gate)", Settings.AutoMegaproject, function(v)
         Settings.AutoMegaproject = v; if not v then Runtime.MainNeedsEmpireCash, Runtime.MainNextMegaCost = false, 0 end
     end, "AutoMegaproject")
@@ -6723,6 +7190,14 @@ do
     }, 1, function(v)
         Settings.AutoSellEmpireMode = v; if Settings.AutoSellEmpire and v ~= "Max24" then Runtime.MainNeedsEmpireCash, Runtime.MainNextMegaCost = false, 0 end
     end, "AutoSellEmpireMode")
+    UIKit.addCycle(PageAuto, "🔥 Batas Stop Spam Legacy", {
+        { label = "25 Poin (3.5x Income)", value = 25 },
+        { label = "50 Poin (6.0x Income)", value = 50 },
+        { label = "100 Poin (11x MAX / Rek)", value = 100 },
+    }, 3, function(v) Settings.LegacyTargetPts = v end, "LegacyTargetPts")
+    UIKit.addToggle(PageAuto, "🏆 Auto-Switch 7x ∞ Pumping saat Legacy Mentok", Settings.AutoSwitchEndgameAtCap, function(v)
+        Settings.AutoSwitchEndgameAtCap = v
+    end, "AutoSwitchEndgameAtCap")
     UIKit.addToggle(PageAuto, "🏆 Celah #6: Weekly Race Pre-Reset (Medali #1)", Settings.AutoRaceReset, function(v)
         Settings.AutoRaceReset = v
         U.pushLog(v and "Celah #6 Weekly Race Pre-Reset AKTIF (reset <=5 mnt sebelum ganti minggu)" or "Weekly Race Pre-Reset OFF")
@@ -6786,7 +7261,7 @@ do
 
     -- Subsidiaries + Celah #5 Sub Flipping
     UIKit.addToggle(PageAuto, "Auto Manage Subsidiaries (Safe Skip-Maxed)", Settings.AutoCycleSubs, function(v) Settings.AutoCycleSubs = v end, "AutoCycleSubs")
-    UIKit.addToggle(PageAuto, "Auto Fund Subsidiaries (2-Way + Revive Synergy)", Settings.AutoFundSubs, function(v) Settings.AutoFundSubs = v end, "AutoFundSubs")
+    UIKit.addToggle(PageAuto, "Auto Fund Subsidiaries (2-Way + 7x Modal + Synergy)", Settings.AutoFundSubs, function(v) Settings.AutoFundSubs = v end, "AutoFundSubs")
     UIKit.addCycle(PageAuto, "Sub Fund Strategy", {
         { label = "SmartTier (Pair Tier Naik)", value = "SmartTier" }, { label = "Aggressive (Boost Max Tier)", value = "Aggressive" },
         { label = "MaxedOverflow (Kickstart+Overflow)", value = "MaxedOverflow" }, { label = "KeepHealthy (Anti-Minus)", value = "KeepHealthy" },
@@ -6863,16 +7338,16 @@ do
         U.pushLog(U.safeInvoke("UpgradeAll", nil) == true and "UpgradeAll executed!" or "UpgradeAll: tidak cukup cash / max")
     end)
 
-    -- === MARKET TAB (+ DEBT-KITED SLOPE ORACLE + EXACT PROXY PICKER) ===
+    -- === MARKET TAB (+ 7x PARALLEL SLOPE ORACLE + EXACT PROXY PICKER) ===
     do
         local MarketCard = mk("Frame", { Name = "MarketMonitorCard", BackgroundColor3 = Theme.Header, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 56) }, PageMarket)
         addCorner(MarketCard, 8); addStroke(MarketCard, Theme.Accent, 1.2)
-        UI.MarketInfoLabel = mk("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(12, 7), Size = UDim2.new(1, -24, 0, 20), Font = Enum.Font.GothamBold, Text = "🔮 Debt-Kited Slope Oracle V5 siap...", TextColor3 = Theme.Gold, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, MarketCard)
-        UI.MarketSubLabel = mk("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(12, 29), Size = UDim2.new(1, -24, 0, 18), Font = Enum.Font.GothamMedium, Text = "Alokasi: -- · Main + Subsidiari Siap", TextColor3 = Theme.SubText, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, MarketCard)
+        UI.MarketInfoLabel = mk("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(12, 7), Size = UDim2.new(1, -24, 0, 20), Font = Enum.Font.GothamBold, Text = "🔮 7x Parallel Slope Oracle V5.4 siap...", TextColor3 = Theme.Gold, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, MarketCard)
+        UI.MarketSubLabel = mk("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(12, 29), Size = UDim2.new(1, -24, 0, 18), Font = Enum.Font.GothamMedium, Text = "Alokasi: -- · Main + 6 Subsidiari Siap", TextColor3 = Theme.SubText, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, MarketCard)
 
         UIKit.addToggle(PageMarket, "Auto NPC Stock Bot (Oracle Peak/Valley)", Settings.AutoStocks, function(v)
             Settings.AutoStocks = v
-            U.pushLog(v and "NPC Stock Bot V5 AKTIF" or "NPC Stock Bot V5 NONAKTIF")
+            U.pushLog(v and "NPC Stock Bot V5.4 AKTIF" or "NPC Stock Bot V5.4 NONAKTIF")
             pcall(Stock.refreshMonitorUI, Runtime.LatestState)
             if Runtime.VisualizerOpen and type(Vis.syncButtons) == "function" then pcall(Vis.syncButtons) end
         end, "AutoStocks")
@@ -7048,7 +7523,7 @@ do
                 if btnRef and btnRef.Parent then btnRef.Text = "⚡ Beli" end
 
                 if ok == true then
-                    local used = ((r2 == nil) and tonumber(r4) or tonumber(r3)) or tryAmt
+                    local used = tonumber(r3) or tonumber(r4) or tryAmt
                     U.trackSpend(st, used, false)
                     U.setBotActivity(string.format("Beli Instan Proxy %s (%s)", item.displayName, U.formatMoney(used)))
                     U.pushLog(string.format("PROXY BELI INSTAN %s (%s) @ %s [HOLD]", item.displayName, U.formatMoney(used), U.formatSharePrice(item.price)))
@@ -7358,25 +7833,25 @@ do
             end
         end))
 
-        UIKit.addButton(PageMisc, "⬛ Buka Black-Screen Visualizer V5 (Full-Fit)", Theme.Accent, function() if type(Vis.toggle) == "function" then Vis.toggle() end end)
+        UIKit.addButton(PageMisc, "⬛ Buka Black-Screen Visualizer V5.4 (Full-Fit)", Theme.Accent, function() if type(Vis.toggle) == "function" then Vis.toggle() end end)
         UIKit.addToggle(PageMisc, "Ultra FPS Mode (Disable 3D Render)", Settings.UltraFPS, function(v) U.applyUltraFPS(v, false) end, "UltraFPS")
         UIKit.addToggle(PageMisc, "Game Low-Motion & Hide Ticker", Settings.LowMotion, function(v) U.applyLowMotion(v, false) end, "LowMotion")
         UIKit.addButton(PageMisc, "Reset Ukuran Panel (Default)", Theme.Card, function()
             UIKit.Main.Size, UIKit.Main.Position = UDim2.fromOffset(UIKit.DEFAULT_W, UIKit.DEFAULT_H), UDim2.fromScale(0.5, 0.5)
             UIKit.updateResponsiveScale(); scheduleConfigSave(); U.pushLog("Ukuran panel di-reset ke default")
         end)
-        UIKit.addButton(PageMisc, "Dump V5 Debt-Kiting Blitz & State (F9)", Theme.Header, runFullDumpF9)
+        UIKit.addButton(PageMisc, "Dump V5.4 Debt-Kiting, 7x ∞ & State (F9)", Theme.Header, runFullDumpF9)
 
         local LogBox = mk("Frame", { BackgroundColor3 = Theme.CardDark, BorderSizePixel = 0, ClipsDescendants = true, Size = UDim2.new(1, 0, 0, 155) }, PageMisc)
         addCorner(LogBox, 7); addStroke(LogBox, Theme.Border, 1)
-        UI.LogLabel = mk("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(10, 8), Size = UDim2.new(1, -20, 1, -16), Font = Enum.Font.Code, Text = "[Ready] Corporate Hub V5 (Debt-Kiting Blitz) initialized (" .. USER_ID_TAG .. ").", TextColor3 = Theme.SubText, TextSize = 12, LineHeight = 1.15, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, TextWrapped = true }, LogBox)
+        UI.LogLabel = mk("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(10, 8), Size = UDim2.new(1, -20, 1, -16), Font = Enum.Font.Code, Text = "[Ready] Corporate Hub V5.4 (0->100 Legacy -> 7x ∞ Pump) initialized (" .. USER_ID_TAG .. ").", TextColor3 = Theme.SubText, TextSize = 12, LineHeight = 1.15, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, TextWrapped = true }, LogBox)
     end
 
     UIKit.selectTab("Auto")
 end
 
 -- ==========================================
--- FULL-FIT ZERO-SCROLL INTERACTIVE BLACK-SCREEN VISUALIZER V5
+-- FULL-FIT ZERO-SCROLL INTERACTIVE BLACK-SCREEN VISUALIZER V5.4
 -- ==========================================
 do
     local mk, addCorner, addStroke = UIKit.mk, UIKit.addCorner, UIKit.addStroke
@@ -7429,7 +7904,7 @@ do
     U.addConn(workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(bindVisCamera))
 
     local visHorizonTicks = 60
-    local visPresetIdx = #Presets
+    local visPresetIdx = 1
     local V = {}
 
     local function mkFlexBtn(parent, txt, col, sizeUDim2, cb)
@@ -7472,8 +7947,8 @@ do
     -- TOP BAR (40px fixed · Tombol STOP MESIN tersinkron penuh)
     local TopBar = mk("Frame", { BackgroundColor3 = VC.Bar, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 40) }, Root)
     addStroke(TopBar, VC.Stroke, 1)
-    V.HeaderTitle = mk("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(14, 3), Size = UDim2.new(1, -390, 0, 18), Font = Enum.Font.GothamBold, Text = "CORPORATE VISUALIZER V5 · Menunggu State...", TextColor3 = VC.Text, TextSize = 14, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, TopBar)
-    V.HeaderSub = mk("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(14, 21), Size = UDim2.new(1, -390, 0, 15), Font = Enum.Font.GothamMedium, Text = "UserId: " .. USER_ID_TAG .. " · Debt-Kiting Blitz V5", TextColor3 = VC.Muted, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, TopBar)
+    V.HeaderTitle = mk("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(14, 3), Size = UDim2.new(1, -390, 0, 18), Font = Enum.Font.GothamBold, Text = "CORPORATE VISUALIZER V5.4 · Menunggu State...", TextColor3 = VC.Text, TextSize = 14, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, TopBar)
+    V.HeaderSub = mk("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(14, 21), Size = UDim2.new(1, -390, 0, 15), Font = Enum.Font.GothamMedium, Text = "UserId: " .. USER_ID_TAG .. " · 0->100 Legacy -> 7x ∞ Pump", TextColor3 = VC.Muted, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, TopBar)
 
     local TopBtns = mk("Frame", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -12, 0.5, 0), Size = UDim2.fromOffset(374, 26) }, TopBar)
     mk("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, HorizontalAlignment = Enum.HorizontalAlignment.Right, VerticalAlignment = Enum.VerticalAlignment.Center, Padding = UDim.new(0, 6) }, TopBtns)
@@ -7578,7 +8053,7 @@ do
     addCorner(tTrack, 2)
     V.TickBar = mk("Frame", { BackgroundColor3 = VC.Green, BorderSizePixel = 0, Size = UDim2.fromScale(0, 1) }, tTrack)
 
-    -- BAND 2 (14.2% -> 30.2%): LIVE ACTIVITY + QUICK PRESET BAR
+    -- BAND 2 (14.2% -> 30.2%): LIVE ACTIVITY + QUICK PRESET BAR (5 PRESET INTI · PRESET 1 DEFAULT)
     local ActCard = mkFitCard(MainArea, nil, VC.Blue, UDim2.fromScale(0, 0.142), UDim2.fromScale(1, 0.160))
     V.ActPhase = mk("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromScale(0, 0), Size = UDim2.new(0.48, -4, 0, 16), Font = Enum.Font.GothamBold, Text = Runtime.BotActivity.phaseText, TextColor3 = Runtime.BotActivity.phaseColor, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, ActCard)
     V.ActProgress = mk("TextLabel", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0), Position = UDim2.fromScale(1, 0), Size = UDim2.new(0.52, -4, 0, 16), Font = Enum.Font.GothamMedium, Text = Runtime.BotActivity.progressText, TextColor3 = VC.Muted, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Right, TextTruncate = Enum.TextTruncate.AtEnd }, ActCard)
@@ -7600,9 +8075,9 @@ do
         visPresetIdx = (visPresetIdx % #Presets) + 1
         Vis.syncButtons()
     end)
-    V.BtnGeminiQuick = mkFlexBtn(PresetBar, "⚡ 1-Klik Gemini V5", VC.Green, UDim2.new(0.32, -6, 1, 0), function()
-        visPresetIdx = #Presets
-        UIKit.applyPreset(Presets[#Presets])
+    V.BtnGeminiQuick = mkFlexBtn(PresetBar, "⚡ 1-Klik 0->100 -> 7x∞", VC.Green, UDim2.new(0.32, -6, 1, 0), function()
+        visPresetIdx = 1
+        UIKit.applyPreset(Presets[1])
         refreshSynergyStatusUI(Runtime.LatestState)
         pcall(Kite.refreshStatusUI, Runtime.LatestState)
         Vis.syncButtons()
@@ -7652,8 +8127,8 @@ do
         Vis.syncButtons()
     end)
 
-    -- LEFT BOTTOM (40%): Boardroom, Rival, Slope Oracle & Proxy
-    local BrdCard = mkFitCard(LeftCol, "BOARDROOM, 🔮 SLOPE ORACLE & PROXY", VC.Stroke, UDim2.new(0, 0, 0.60, 3), UDim2.new(1, 0, 0.40, -3), 5)
+    -- LEFT BOTTOM (40%): Boardroom, Rival, 7x Slope Oracle & Proxy
+    local BrdCard = mkFitCard(LeftCol, "BOARDROOM, 🔮 7x SLOPE ORACLE & PROXY", VC.Stroke, UDim2.new(0, 0, 0.60, 3), UDim2.new(1, 0, 0.40, -3), 5)
     local BrdBody = mk("Frame", { BackgroundTransparency = 1, Position = UDim2.fromOffset(0, 15), Size = UDim2.new(1, 0, 1, -43) }, BrdCard)
     mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 2) }, BrdBody)
     V.BoardText = mk("TextLabel", { LayoutOrder = 1, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 14), Font = Enum.Font.GothamBold, Text = "Directors: --", TextColor3 = VC.SubText, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, BrdBody)
@@ -7772,7 +8247,7 @@ do
             V.BtnPresetApply.Text = (isCur and "✓ Aktif: " or "▶ Pakai: ") .. pChoice.name
             V.BtnPresetApply.BackgroundColor3 = isCur and VC.Green or VC.Blue
         end
-        V.BtnGeminiQuick.BackgroundColor3 = (Runtime.ActivePresetName == "Gemini Pro V5 (Ultimate Kiting Blitz)") and VC.Purple or VC.Green
+        V.BtnGeminiQuick.BackgroundColor3 = (Runtime.ActivePresetName == Presets[1].name) and VC.Purple or VC.Green
     end
 
     function Vis.updateActivityOnly()
@@ -7890,15 +8365,16 @@ do
         end
         local leg = (eg and type(eg.legacy) == "table") and eg.legacy or {}
         local bStr = (eg and type(eg.building) == "table") and (" · Build: " .. tostring(eg.building.name or eg.building.id)) or ""
-        V.MegaLbl.Text = string.format("Megaprojects: %d/%d%s · Legacy: %d (+%d)", lvSum, lvMax, bStr, tonumber(leg.points) or 0, tonumber(leg.earn) or 0)
+        V.MegaLbl.Text = string.format("Megaprojects: %d/%d%s · Legacy: %d/%d (+%d)", lvSum, lvMax, bStr, tonumber(leg.points) or 0, tonumber(Settings.LegacyTargetPts) or 100, tonumber(leg.earn) or 0)
 
         local km = LogicHelper.getDebtKiteMetrics(state)
         local kCap = math.max(1, km.targetCash)
         local lRatio = math.clamp(km.totalDebt / kCap, 0, 1)
+        local infTag = Settings.KiteInfinitePump and (Settings.SubInfiniteSweep and " 7x∞" or " ∞") or ""
         V.LoanLbl.Text = string.format(
-            "Utang Grup: %s · Kite [%s · Fin Lv%d · Cap %s]",
+            "Utang Grup: %s · Kite [%s%s · Fin Lv%d · Cap %s]",
             U.formatMoney(km.totalDebt), Settings.AutoDebtKite and (km.canExplode and "SIAP" or "WAIT") or "OFF",
-            km.finLvl, U.formatMoney(km.targetCash)
+            infTag, km.finLvl, U.formatMoney(km.targetCash)
         )
         V.LoanBar.Size = UDim2.fromScale(lRatio, 1)
 
@@ -7940,7 +8416,9 @@ do
             local sigStr = (sm.oracleActive and sm.bestOracle)
                 and string.format(" · 🔮 %s +%.1f%%", sm.bestOracle.sym, sm.bestOracle.maxGain * 100)
                 or (sm.bestDip and string.format(" · Dip %s %.0f%%", sm.bestDip.sym, sm.bestDip.ratio * 100) or "")
-            local modeLbl = sm.oracleActive and (sm.parkingActive and "🔮 Park 95%" or "🔮 Oracle") or "NPC Swing"
+            local modeLbl = sm.oracleActive and (sm.inf7xActive and "🔮 7x ∞"
+                or ((Settings.KiteInfinitePump and state.isSub ~= true and state.ipo) and "🔮 ∞ 100%"
+                or (sm.parkingActive and "🔮 Park 95%" or "🔮 Oracle"))) or "NPC Swing"
             V.MarketText.Text = string.format("%s (%.0f%%): Held %d/%d · Port %s%s%s", modeLbl, sm.allocPct * 100, sm.heldCnt, sm.npcCount, U.formatMoney(sm.portVal), topStr, sigStr)
             V.ProxyText.Text = string.format("Proxy Follow [%s]: %d target · Pegang %d (%s)", Settings.AutoBuyProxy and "SNIPE 1.5s" or "OFF", sm.wlCount, sm.proxyHeldCnt, U.formatMoney(sm.proxyHeldVal))
         end
@@ -8166,7 +8644,7 @@ task.spawn(function()
     local st = U.safeInvoke("GetState")
     if type(st) == "table" then
         acceptNewState(st)
-        U.pushLog("Connected V5 (Debt-Kiting Blitz): " .. tostring(st.name or "New Account"))
+        U.pushLog("Connected V5.4 (0->100 Legacy -> 7x ∞ Pump): " .. tostring(st.name or "New Account"))
         task.delay(0.5, function()
             if Runtime.Alive and Runtime.LatestState and Runtime.LatestState.hasCompany == true then
                 local prices = Stock.getMarketData(true)
@@ -8201,7 +8679,7 @@ task.spawn(function()
 end)
 
 -- ==========================================
--- V5 MAIN AUTOMATION LOOP (DEBT-KITING BLITZ + ALL 7-META + MASTER STOP ENGINE)
+-- V5.4 MAIN AUTOMATION LOOP (0->100 LEGACY -> 7x ∞ PUMP + VALUATION GATE + MASTER STOP ENGINE)
 -- ==========================================
 task.spawn(function()
     while Runtime.Alive do
@@ -8246,7 +8724,7 @@ task.spawn(function()
             -- 0. Tolak otomatis popup PvP Duel agar tidak ganggu AFK
             runStep(Settings.AutoDeclineDuel, Auto.declineDuels)
 
-            -- 1. Auto SellEmpire & Celah #6 Weekly Race Pre-Reset PALING AWAL sebelum belanja
+            -- 1. Auto SellEmpire (0->100 Legacy + Auto-Switch 7x ∞ Pump) & Weekly Race Pre-Reset PALING AWAL
             local soldEmpire = false
             if (Settings.AutoSellEmpire or Settings.AutoRaceReset) and Runtime.Alive and not Runtime.BotPaused then
                 local st = U.getFreshState()
@@ -8270,7 +8748,7 @@ task.spawn(function()
                     runStep(Settings.AutoBuyProxy, Stock.runProxyBuyer)
                     U.refreshBotActivity(U.getFreshState())
                 else
-                    -- 3. Klaim gratis, Profit Rush Ad (Celah #7 Buff-Stack), & Celah #4 IPO Timing ($1M)
+                    -- 3. Klaim gratis, Profit Rush Ad, Club Warp (Sprint <$5M), & IPO Gate (kas 85% + worth/val 72%)
                     runStep(Settings.AutoDailyGoals, Auto.claimDailyAndGoals)
                     runStep(Settings.AutoAds, Auto.watchAds)
                     runStep(Settings.AutoFreeRewards, Auto.claimFreeRewards)
@@ -8279,13 +8757,16 @@ task.spawn(function()
                     -- 4. Proxy Auto-Follow Snipe 1.5s (prioritas tinggi sebelum belanja lain!)
                     runStep(Settings.AutoBuyProxy, Stock.runProxyBuyer)
 
-                    -- 5. V5 DEBT-KITING BLITZ (Intra-Tick + Shield + Finance Lv 10 + Inflated IPO + Oracle Combo)
+                    -- 5. V5.4 DEBT-KITING BLITZ (No-Debt Bypass saat Mega-IPO + Valuation Gate + Full Unwind + 7x ∞)
                     if Settings.AutoDebtKite and not Settings.AutoRepayLoan then
                         runStep(true, function(st) Kite.runBlitz(st, false) end)
                     end
 
+                    -- Tahan sementara belanja/unwind/transfer jika sedang mengumpulkan kas/valuasi menuju Mega-IPO
+                    local holdMegaIPO = Kite.isHoldingForMegaIPO(U.getFreshState())
+
                     -- 6. Smart Auto-Unwind (lunasi perusahaan berutang terbesar dulu dari profit/Oracle)
-                    if Settings.AutoDebtKite and Settings.KiteAutoUnwind and not Settings.AutoRepayLoan then
+                    if Settings.AutoDebtKite and Settings.KiteAutoUnwind and not Settings.AutoRepayLoan and not holdMegaIPO then
                         runStep(true, function(st) Kite.runAutoUnwind(st, false) end)
                     end
 
@@ -8293,47 +8774,47 @@ task.spawn(function()
                     if Settings.AutoRepayLoan then
                         runStep(true, Auto.repayLoan)
                     else
-                        runStep(Settings.SmartGradualRepay, Auto.smartGradualRepay)
-                        if Settings.AutoTakeLoan then
+                        runStep(Settings.SmartGradualRepay and not holdMegaIPO, Auto.smartGradualRepay)
+                        if Settings.AutoTakeLoan and not holdMegaIPO then
                             runStep(true, function(st) Auto.autoTakeLoan(st, false) end)
                         end
                     end
 
                     -- 8. Boardroom (Inbox Exact card.cost/card.k, Rival 60% Buyout + Request 3-4 Directors)
-                    runStep(Settings.AutoBoardroom, Auto.handleBoardroom)
-                    runStep(Settings.KeepDirectorMood, Auto.maintainDirectorMoods)
+                    runStep(Settings.AutoBoardroom and not holdMegaIPO, Auto.handleBoardroom)
+                    runStep(Settings.KeepDirectorMood and not holdMegaIPO, Auto.maintainDirectorMoods)
 
-                    -- 9. Megaproject ($1T Official Gate + Celah #2 Liquidate Parkir saat cukup)
-                    runStep(Settings.AutoMegaproject, Auto.buildMegaprojects)
+                    -- 9. Megaproject ($1T Official Gate + Liquidate Parkir saat cukup)
+                    runStep(Settings.AutoMegaproject and not holdMegaIPO, Auto.buildMegaprojects)
 
-                    -- 10. Celah #5 Sub Flipping (+40% Prem) -> Jual Sub -> Celah #3 Early Synergy (+25%) -> Beli/Dirikan Sub
-                    runStep(Settings.AutoFlipSubs, Auto.autoFlipSubsidiaries)
-                    runStep(Settings.AutoSellSubs, Auto.autoSellSubsidiary)
-                    runStep(Settings.AutoSynergyDeals, function(st)
+                    -- 10. Sub Flipping -> Jual Sub -> Early Synergy (tahan saat holdMegaIPO) -> Beli/Dirikan Sub (tetap aktif buat buka 6 slot!)
+                    runStep(Settings.AutoFlipSubs and not holdMegaIPO, Auto.autoFlipSubsidiaries)
+                    runStep(Settings.AutoSellSubs and not holdMegaIPO, Auto.autoSellSubsidiary)
+                    runStep(Settings.AutoSynergyDeals and not holdMegaIPO, function(st)
                         Auto.buySynergyDeals(st)
                         refreshSynergyStatusUI(U.getFreshState() or st)
                     end)
                     runStep(Settings.AutoBuySubs, Auto.autoBuySubsidiary)
 
-                    -- 11. Kontrak (+10% Bonus), Exact Crowding Pricing, Celah #7 Prop Arbitrage & Celah #2 Slope Oracle
-                    runStep(Settings.AutoContracts, Auto.acceptContracts)
+                    -- 11. Kontrak (+10% Bonus), Exact Crowding Pricing, Prop Arbitrage & 7x Parallel Slope Oracle
+                    runStep(Settings.AutoContracts and not holdMegaIPO, Auto.acceptContracts)
                     runStep(Settings.AutoPricing, Auto.optimizeStorePrices)
-                    runStep(Settings.AutoPropertyArbitrage, Auto.runPropertyArbitrage)
-                    runStep(Settings.AutoStocks, function(st) Stock.runTrader(st, false) end)
+                    runStep(Settings.AutoPropertyArbitrage and not holdMegaIPO, Auto.runPropertyArbitrage)
+                    runStep(Settings.AutoStocks and not holdMegaIPO, function(st) Stock.runTrader(st, false) end)
 
-                    -- 12. Ekspansi (Celah #1 Co-Location + Bulk 10x), Wave Upgrade & Exact Payback-Tick R&D
-                    runStep(Settings.AutoBuild, Auto.autoBuild)
-                    runStep(Settings.AutoUpgrade, Auto.upgradeUnits)
-                    runStep(Settings.AutoResearch, Auto.buyResearch)
+                    -- 12. Ekspansi (Co-Location + Bulk 10x), Wave Upgrade & Exact Payback-Tick R&D
+                    runStep(Settings.AutoBuild and not holdMegaIPO, Auto.autoBuild)
+                    runStep(Settings.AutoUpgrade and not holdMegaIPO, Auto.upgradeUnits)
+                    runStep(Settings.AutoResearch and not holdMegaIPO, Auto.buyResearch)
 
                     -- 13. Double-Pass TakeLoan setelah Build/Upgrade langsung cairkan kenaikan credit limit
-                    if Settings.AutoTakeLoan and not Settings.AutoRepayLoan then
+                    if Settings.AutoTakeLoan and not Settings.AutoRepayLoan and not holdMegaIPO then
                         runStep(true, function(st) Auto.autoTakeLoan(st, true) end)
                     end
 
-                    -- 14. Cycle Subsidiari (Safe Skip-Maxed) & Transfer 2 Arah (+ Revive Synergy + Shield Rescue)
-                    runStep(Settings.AutoCycleSubs, Auto.cycleCompanies)
-                    runStep(Settings.AutoFundSubs, Auto.autoFundSubsidiaries)
+                    -- 14. Cycle Subsidiari (Safe Skip-Maxed + 7x ∞ Sweep) & Transfer 2 Arah (+ Modal $750B/Sub)
+                    runStep(Settings.AutoCycleSubs and not holdMegaIPO, Auto.cycleCompanies)
+                    runStep(Settings.AutoFundSubs and not holdMegaIPO, Auto.autoFundSubsidiaries)
 
                     pcall(Kite.refreshStatusUI, U.getFreshState())
                     U.refreshBotActivity(U.getFreshState())
@@ -8388,4 +8869,4 @@ end
 
 Env.__CorporateHubCleanup = cleanup
 U.addConn(UIKit.CloseBtn.Activated:Connect(cleanup))
--- === SELESAI: GABUNGKAN PART 1/4 + PART 2/4 + PART 3/4 + PART 4/4 (V5 DEBT-KITING BLITZ + MASTER STOP ENGINE) ===
+-- === SELESAI: GABUNGKAN PART 1/4 + PART 2/4 + PART 3/4 + PART 4/4 (V5.4 FINAL · ZERO-BUG · 7x ∞ PUMP) ===
