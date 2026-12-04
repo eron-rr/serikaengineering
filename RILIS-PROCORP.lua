@@ -1,11 +1,12 @@
 --[[
     ===========================================================================
-    CORPORATE: BUSINESS EMPIRE — NEXUS AUTO-MANAGER HUB (v1.0)
+    CORPORATE: BUSINESS EMPIRE — NEXUS AUTO-MANAGER HUB (v4.0 PURE QUANT)
     Built from scratch against [UPDATE] Corporate: Business Empire (47 Remotes)
     - Clean Single-File Modular Architecture (Zero-Deadlock · Low-Overhead)
-    - 1-Click Preset System (5 Original Strategies) + Per-Account Config Save
+    - 100% No-Debt Quant Engine + 3 Clean 1-Click Presets + Per-Account Config
     - Full Operations, Co-Location, Contracts, R&D ROI, Boardroom, Synergy 5/5,
-      Subsidiaries, Bank, Stock Market, Megaprojects & Legacy 0->100 Auto-Switch
+      Subsidiaries (Group A-Z), Zero-Debt Bank, 7x Quant Stocks, Live Player
+      Stock Sweep + Anti-Repeat Server Hop, Megaprojects & Legacy 0->100 Switch
     - Resizable/Draggable Modern Dark UI + Black-Screen AFK Visualizer
     ===========================================================================
 ]]
@@ -271,32 +272,21 @@ local Settings = {
     SubFundMode = "SmartScale",       -- "SmartScale" | "MaxedOverflow" | "Balanced"
     AutoCycleSubs = false,
 
-    -- Bank, Debt-Kiting & IPO
-    AutoTakeLoan = false,
-    LoanTargetPct = 0.95,
-    SmartGradualRepay = true,
-    GradualRepayPct = 0.20,
-    GradualRepayEveryTicks = 8,
-    AutoRepayLoan = false,
-    AutoDebtKite = false,
-    KiteTargetCash = 25000000000,     -- $1B | $25B | $150B | $1T | $25T
-    KiteShellCushionPct = 0.015,      -- 1.5% anti-overdraft cushion per shell
-    KiteAutoFinance = true,           -- Prioritize Finance R&D -> Lv 10 (80% limit, 0.08% interest)
-    KiteAutoNpcArbitrage = true,      -- Deploy kited cash into Top-2 rising NPC stocks immediately
-    KiteAutoUnwind = true,            -- Auto-repay all group debt once cash > 1.08x total debt
+    -- Bank (100% No Debt) & IPO
+    AutoRepayLoan = true,
     AutoIPO = false,
     IPOFloatPct = 0.50,
     IPOTimingMode = "MaxValuation",   -- "Instant" | "MaxValuation" | "ProxyLowVal"
 
-    -- Stock Market
+    -- Stock Market (Pure Quant Curve)
     AutoStocks = false,
     StockUseCurve = true,
     StockParkSavings = true,
     StockIdleSweep = true,
     SubAutoStocks = true,
-    StockAllocPct = 0.35,
+    StockAllocPct = 0.55,
     StockBuyDipPct = 0.92,
-    StockMinProfitPct = 0.03,
+    StockMinProfitPct = 0.025,
     AutoBuyProxy = false,
     ProxyWhitelist = "",
     ProxyAllocPct = 0.75,
@@ -337,7 +327,13 @@ local State = {
     DirectorNoDebt = false,
     DirectorSummary = "--",
     SubTelemetry = {},
-    LastGradualTick = {},
+    CompanyHoldings = {},
+    StockRealizedProfit = 0,
+    StockTradesSold = 0,
+    StockWins = 0,
+    TradeHistory = {},
+    SellHistory = {},
+    LastChartSampleAt = 0,
     CachedMarket = nil,
     CachedMarketAt = 0,
     CachedDeals = nil,
@@ -367,10 +363,6 @@ local State = {
     OnLogUpdate = nil,
     OnPauseSync = nil,
     OnVisRefresh = nil,
-    -- Hedge-Fund Debt-Kiting state
-    KiteActive = false,
-    KiteStalled = false,
-    KiteSummary = "Siap (butuh >=3 prsh & Finance Lv1+)",
     -- Server Hop & All-Player Sweep state
     JoinedServerAt = os.clock(),
     Hopping = false,
@@ -378,6 +370,7 @@ local State = {
     SweepEmptyConfirms = 0,
     SweepLastCheckAt = 0,
     SweepBoughtThisServer = 0,
+    SubNpcDrained = {},
     SweepSummary = "Siap — aktifkan untuk borong semua saham player + auto Server Hop",
 }
 
@@ -386,7 +379,6 @@ local Util = {}
 local ConfigStore = {}
 local Economy = {}
 local Engine = {}
-local Kite = {}
 local Market = {}
 local ServerHop = {}
 local Presets = {}
@@ -669,7 +661,8 @@ end
 function Util.resetRunTrackers()
     table.clear(State.SavingFor)
     table.clear(State.SubTelemetry)
-    table.clear(State.LastGradualTick)
+    table.clear(State.CompanyHoldings)
+    table.clear(State.SubNpcDrained)
     for k in pairs(State.Cooldowns) do
         if type(k) == "string" and k:sub(1, 5) ~= "Free_" then
             State.Cooldowns[k] = nil
@@ -690,8 +683,6 @@ function Util.resetRunTrackers()
     State.LastProjWorth = nil
     State.EmaDelta = nil
     State.ProjSamples = 0
-    State.KiteActive = false
-    State.KiteStalled = false
 end
 
 -- ============================================================================
@@ -2107,26 +2098,13 @@ function Engine.contracts(st, forDirector)
     return acc > 0
 end
 
--- 7.5 Payback-Tick R&D Engine (+ Priority Finance Lv 10 Snowball during Debt-Kiting)
+-- 7.5 Payback-Tick R&D Engine (Pure ROI, 100% No Debt)
 function Engine.research(st)
     if not Settings.AutoResearch or State.Paused or type(st) ~= "table" or type(st.research) ~= "table" then return end
     if st.isSub ~= true and State.MainNeedsMegaCash and Settings.AutoMegaproject then return end
     if Util.onCooldown("Research", 4) then return end
     local spendable = Util.spendableCash(st, true)
     if spendable <= 0 then return end
-
-    -- Priority Finance R&D -> Lv 10 (pushes credit limit from 50% -> 80% and cuts interest to 0.08%/tick!)
-    if Settings.AutoDebtKite and Settings.KiteAutoFinance and not State.KiteStalled then
-        local fin = Economy.researchEntry(st, "finance")
-        local maxLv = (fin and tonumber(fin.max)) or (GameData.Config.RESEARCH_MAX or 10)
-        if fin and not fin.maxed and (tonumber(fin.level) or 0) < maxLv and type(fin.cost) == "number" and fin.cost > 0 and fin.cost <= spendable then
-            if Util.invoke("BuyResearch", fin.id or "finance") == true then
-                Util.trackSpend(st, fin.cost, true)
-                Util.log(string.format("R&D Finance -> Lv %d (Limit +3%% · Bunga -6%%)", (tonumber(fin.level) or 0) + 1))
-                return
-            end
-        end
-    end
 
     local pnl = type(st.pnl) == "table" and st.pnl or {}
     local mainRev = math.max(1, tonumber(pnl.revenue) or 0)
@@ -2159,10 +2137,7 @@ function Engine.research(st)
                 elseif low == "realestate" then gain = math.max(0, tonumber(pnl.rent) or 0) * gScale * per
                 elseif low == "construction" then gain = (not snap.isFullyMaxed) and (grpRev * 0.018) or 0
                 elseif low == "finance" then
-                    local intSave = math.max(0, tonumber(pnl.interest) or 0) * gScale * per
-                    local levBonus = (Settings.AutoTakeLoan and not Settings.AutoRepayLoan)
-                        and (math.max(tonumber(st.groupWorth) or 0, tonumber(st.netWorth) or 0) * 0.03 * 0.005) or 0
-                    gain = intSave + levBonus
+                    gain = math.max(0, tonumber(pnl.interest) or 0) * gScale * per
                 end
 
                 if gain > 1 then
@@ -2531,11 +2506,33 @@ function Engine.buySubsidiaries(st)
         end
         if spend >= (minSeed + fee) then
             local seed = math.floor(math.clamp(spend * 0.25, minSeed, spend - fee))
-            local name = string.format("Nexus Sub %d", State.SubNameIndex)
-            State.SubNameIndex = State.SubNameIndex + 1
+            local usedNames = {}
+            if type(grp.companies) == "table" then
+                for _, c in ipairs(grp.companies) do
+                    if type(c) == "table" and type(c.name) == "string" then
+                        usedNames[string.lower(c.name)] = true
+                    end
+                end
+            end
+            local name = nil
+            local pickedIdx = State.SubNameIndex
+            for i = 1, 26 do
+                local cand = "Group " .. string.char(64 + i)
+                if not usedNames[string.lower(cand)] then
+                    name = cand
+                    pickedIdx = i
+                    break
+                end
+            end
+            if not name then
+                local letter = string.char(65 + ((State.SubNameIndex - 1) % 26))
+                local round = math.floor((State.SubNameIndex - 1) / 26) + 2
+                name = string.format("Group %s%d", letter, round)
+            end
+            State.SubNameIndex = pickedIdx + 1
             local logos = (type(GameData.Config.LOGOS) == "table" and #GameData.Config.LOGOS > 0) and GameData.Config.LOGOS or FallbackConfig.LOGOS
-            local logo = logos[((State.SubNameIndex - 1) % #logos) + 1] or "🏢"
-            local color = ((State.SubNameIndex - 1) % 6) + 1
+            local logo = logos[((pickedIdx - 1) % #logos) + 1] or "🏢"
+            local color = ((pickedIdx - 1) % 6) + 1
             local prev = State.LastStateAt
             local ok, err = Util.invoke("FoundSubsidiary", name, "ME", logo, color, seed)
             if ok == true then
@@ -2615,7 +2612,7 @@ function Engine.fundSubsidiaries(st)
 end
 
 function Engine.cycleSubsidiaries(st)
-    if not Settings.AutoCycleSubs or State.Paused or State.KiteActive or type(st) ~= "table" or st.isSub == true then return end
+    if not Settings.AutoCycleSubs or State.Paused or type(st) ~= "table" or st.isSub == true then return end
     local grp = type(st.group) == "table" and st.group or nil
     if not grp or type(grp.companies) ~= "table" then return end
 
@@ -2676,7 +2673,7 @@ function Engine.cycleSubsidiaries(st)
     end
 end
 
--- 7.8 Bank (Smart Leverage, Gradual Repay, Zero-Debt) & IPO
+-- 7.8 Bank (100% Zero-Debt Auto Repay) & IPO
 function Engine.repayLoan(st, forced)
     if State.Paused or type(st) ~= "table" then return end
     if not forced and not Settings.AutoRepayLoan then return end
@@ -2697,51 +2694,68 @@ function Engine.repayLoan(st, forced)
     end
 end
 
-function Engine.manageLoan(st, skipCd)
+function Engine.manageLoan(st)
     if State.Paused or type(st) ~= "table" then return end
     if Settings.AutoRepayLoan or (st.isSub ~= true and State.DirectorNoDebt) then
         Engine.repayLoan(st, true)
-        return
     end
-    if not Settings.AutoTakeLoan then return end
-    local cid = Util.cid(st)
-    if not skipCd and Util.onCooldown("Loan_" .. cid, 3.5) then return end
+end
 
-    local debt, lim, avail, rate = Economy.loanMetrics(st)
-    local net = (type(st.pnl) == "table" and tonumber(st.pnl.net)) or 0
-    local curTick = tonumber(st.tick) or 0
+function Engine.repayAllGroupDebt(st)
+    if State.Paused or not State.Alive or type(st) ~= "table" or st.isSub == true then return false end
+    local grp = type(st.group) == "table" and st.group or nil
+    local mainId = Util.cid(st)
+    local mainCash = tonumber(st.cash) or 0
+    local repaidTotal = 0
 
-    -- Smart Gradual Repay every N ticks to keep credit utilization healthy
-    if Settings.SmartGradualRepay and debt > 1000 and net > 0 then
-        local lastT = State.LastGradualTick[cid] or 0
-        if (curTick - lastT) >= math.max(2, math.floor(tonumber(Settings.GradualRepayEveryTicks) or 8)) then
-            local spend = Util.spendableCash(st, false)
-            local pay = math.floor(math.min(debt * math.clamp(Settings.GradualRepayPct or 0.20, 0.05, 0.80), spend * 0.45))
-            if pay >= 1000 and Util.invoke("RepayLoan", pay) == true then
-                State.LastGradualTick[cid] = curTick
-                Util.trackSpend(st, pay, false)
-                Util.log("Gradual Repay: " .. Util.money(pay))
-                return
-            end
+    local mainDebt = Economy.debtAmount(st)
+    if mainDebt > 0 and mainCash >= 100 then
+        local pay = math.floor(math.min(mainDebt, mainCash))
+        if Util.invoke("RepayLoan", pay) == true then
+            repaidTotal = repaidTotal + pay
+            mainCash = mainCash - pay
+            Util.waitState(State.LastStateAt, 0.5, mainId)
         end
     end
 
-    -- Turbo Safe Leverage Borrow (Anti-Overdraft Shield in spendableCash guarantees 3x tick interest safety)
-    local targetDebt = math.floor(lim * math.clamp(tonumber(Settings.LoanTargetPct) or 0.95, 0.10, 1.00))
-    local borrow = math.floor(math.min(avail, math.max(0, targetDebt - debt)))
-    if borrow >= math.max(2000, lim * 0.03) then
-        local estInt = (debt + borrow) * math.max(0.0005, rate)
-        local cashNow = tonumber(st.cash) or 0
-        if net >= (estInt * 1.1) or (cashNow + borrow) >= (estInt * 6) then
-            local prev = State.LastStateAt
-            if Util.invoke("TakeLoan", borrow) == true then
-                Util.log(string.format("TakeLoan: +%s (Debt %s / %s)", Util.money(borrow), Util.money(debt + borrow), Util.money(lim)))
-                Util.waitState(prev, 0.45, cid)
-            else
-                Util.setCooldown("Loan_" .. cid, 12)
+    if grp and type(grp.companies) == "table" then
+        for _, c in ipairs(grp.companies) do
+            if not State.Alive or State.Paused then break end
+            if type(c) == "table" and c.id and c.isMain ~= true and (tonumber(c.debt) or 0) > 0 then
+                local cid = tostring(c.id)
+                local need = math.max(0, math.ceil((tonumber(c.debt) or 0) - (tonumber(c.cash) or 0) + 100))
+                if need > 0 and mainCash >= need then
+                    if Util.invoke("TransferCash", mainId, cid, need) == true then
+                        mainCash = mainCash - need
+                        task.wait(0.08)
+                    end
+                end
+                local prev = State.LastStateAt
+                if Util.invoke("SwitchCompany", cid) == true then
+                    local sSt = Util.waitState(prev, 0.70, cid)
+                    if sSt then
+                        local sd = Economy.debtAmount(sSt)
+                        local sc = math.floor(tonumber(sSt.cash) or 0)
+                        local pay = math.floor(math.min(sd, sc))
+                        if pay >= 100 and Util.invoke("RepayLoan", pay) == true then
+                            repaidTotal = repaidTotal + pay
+                            Util.waitState(State.LastStateAt, 0.45, cid)
+                        end
+                    end
+                end
             end
         end
+        local prev = State.LastStateAt
+        Util.invoke("SwitchCompany", mainId)
+        Util.waitState(prev, 0.70, mainId)
     end
+
+    if repaidTotal > 0 then
+        Util.log("🧹 Utang seluruh grup dilunasi: " .. Util.money(repaidTotal))
+    else
+        Util.log("🧹 Grup sudah 100% bebas utang!")
+    end
+    return repaidTotal > 0
 end
 
 function Engine.goPublic(st)
@@ -2847,22 +2861,30 @@ function Engine.sellEmpire(st)
     local curPts = math.floor(tonumber(leg.points) or 0)
     local capPts = math.min(tonumber(GameData.Endgame.LEGACY_MAX) or 100, math.max(1, math.floor(tonumber(Settings.LegacyTargetPts) or 100)))
 
-    -- Auto-switch cleanly to Endgame Builder when Legacy cap is reached!
+    -- Auto-switch cleanly to FULL QUANT SAHAM (Endgame, 100% No Debt) when Legacy cap is reached!
     if leg.maxed == true or curPts >= capPts then
         if Settings.AutoSellEmpire and Settings.AutoSwitchEndgameAtCap then
             local function setOpt(k, v)
                 Settings[k] = v
-                if Controls[k] and type(Controls[k].set) == "function" then Controls[k].set(v, false) end
+                if Controls[k] and type(Controls[k].set) == "function" then pcall(Controls[k].set, v, false) end
             end
             setOpt("AutoSellEmpire", false)
             setOpt("AutoSellEmpireMode", "Max24")
+            setOpt("AutoRepayLoan", true)
             setOpt("AutoMegaproject", true)
             setOpt("AutoStocks", true)
+            setOpt("StockUseCurve", true)
+            setOpt("StockParkSavings", true)
+            setOpt("StockIdleSweep", true)
             setOpt("SubAutoStocks", true)
+            setOpt("StockAllocPct", 0.95)
+            setOpt("StockMinProfitPct", 0.025)
             setOpt("AutoSynergyDeals", true)
             State.MainNeedsMegaCash = false
             State.MainNextMegaCost = 0
-            Util.log(string.format("LEGACY %d/%d TERCAPAI! Auto-Switch -> Endgame Builder (24/24 + Compounding)", curPts, capPts))
+            State.ActivePreset = "Preset 2: 📈 Endgame Full Quant Saham (No Legacy Farm)"
+            if type(UI.syncPresetDropdown) == "function" then pcall(UI.syncPresetDropdown, State.ActivePreset) end
+            Util.log(string.format("🏆 LEGACY %d/%d TERCAPAI! Auto-Switch -> FULL MAIN SAHAM QUANT (No Debt · 95%% 7x Compounding)!", curPts, capPts))
             ConfigStore.scheduleSave()
         end
         return false
@@ -2912,320 +2934,6 @@ function Engine.sellEmpire(st)
     Util.setCooldown("SellEmpire", 15)
     if err then Util.log("SellEmpire: " .. tostring(err)) end
     return false
-end
-
--- ============================================================================
--- 7.10 HEDGE-FUND DEBT-KITING RING -> LEVERAGED NPC ARBITRAGE & AUTO-UNWIND
--- ============================================================================
-do
-    local function switchKite(targetId)
-        local cur = Util.freshState()
-        if cur and Util.cid(cur) == targetId then return cur end
-        local prev = State.LastStateAt
-        if Util.invoke("SwitchCompany", targetId) ~= true then return nil end
-        return Util.waitState(prev, 0.70, targetId)
-    end
-
-    local function pushFinanceRD(st)
-        if not Settings.KiteAutoFinance or type(st) ~= "table" or st.isSub == true or type(st.research) ~= "table" then
-            return st
-        end
-        for _ = 1, 10 do
-            if State.Paused or not State.Alive then break end
-            local fin = Economy.researchEntry(st, "finance")
-            local maxLv = (fin and tonumber(fin.max)) or (GameData.Config.RESEARCH_MAX or 10)
-            local cost = fin and tonumber(fin.cost) or 0
-            local cash = tonumber(st.cash) or 0
-            if fin and not fin.maxed and (tonumber(fin.level) or 0) < maxLv and cost > 0 and cost <= (cash * 0.90) then
-                local prev = State.LastStateAt
-                if Util.invoke("BuyResearch", fin.id or "finance") == true then
-                    Util.log(string.format("⚡ Kite Finance R&D -> Lv %d", (tonumber(fin.level) or 0) + 1))
-                    st = Util.waitState(prev, 0.55, Util.cid(st)) or st
-                else break end
-            else break end
-        end
-        return st
-    end
-
-    function Kite.metrics(st)
-        local out = {
-            compCount = 0, finLvl = 0, creditRatio = 0.50, minRatio = 1.0,
-            canExplode = false, totalCash = 0, totalDebt = 0, mainId = nil,
-            companies = {}, targetCash = math.max(50000000, tonumber(Settings.KiteTargetCash) or 25000000000),
-        }
-        if type(st) ~= "table" then return out end
-        out.finLvl = Economy.researchLevel(st, "finance")
-        out.creditRatio = (GameData.Config.LOAN_MAX_RATIO or 0.50) + (out.finLvl * (GameData.Config.FINANCE_CREDIT or 0.03))
-
-        local grp = type(st.group) == "table" and st.group or nil
-        if grp and type(grp.companies) == "table" then
-            for _, c in ipairs(grp.companies) do
-                if type(c) == "table" and c.id then
-                    local cid = tostring(c.id)
-                    local isMain = (c.isMain == true)
-                    if isMain then out.mainId = cid end
-                    local isPublic = (c.public == true) or (st.listed ~= nil and tostring(st.listed) == cid)
-                    if isMain then out.mainPrivate = not isPublic end
-                    if not isPublic then
-                        local entry = {
-                            id = cid, name = tostring(c.name or cid), isMain = isMain,
-                            cash = math.max(0, tonumber(c.cash) or 0),
-                            debt = math.max(0, tonumber(c.debt) or 0),
-                        }
-                        table.insert(out.companies, entry)
-                        out.totalCash = out.totalCash + entry.cash
-                        out.totalDebt = out.totalDebt + entry.debt
-                    end
-                end
-            end
-        end
-        out.compCount = #out.companies
-        out.minRatio = (out.compCount >= 2) and (1 / (out.compCount - 1)) or 1.0
-        out.canExplode = (out.compCount >= 3) and (out.creditRatio > (out.minRatio + 0.005))
-        return out
-    end
-
-    function Kite.refreshStatusUI(st)
-        local m = Kite.metrics(st)
-        local statusTxt
-        if State.KiteActive then
-            statusTxt = string.format("⚡ BLITZ AKTIF | %d Prsh · Fin Lv%d (%.0f%%) | Debt %s", m.compCount, m.finLvl, m.creditRatio * 100, Util.money(m.totalDebt))
-        elseif State.KiteStalled then
-            statusTxt = string.format("⏸ Backoff Anti-Spin (120s) | %d Prsh · Fin Lv%d | Debt %s", m.compCount, m.finLvl, Util.money(m.totalDebt))
-        elseif m.canExplode then
-            statusTxt = string.format("✓ SIAP BLITZ | %d Prsh · Fin Lv%d (%.0f%% > %.0f%%) | Target %s | Debt %s",
-                m.compCount, m.finLvl, m.creditRatio * 100, m.minRatio * 100, Util.money(m.targetCash), Util.money(m.totalDebt))
-        else
-            statusTxt = string.format("Belum Siap: %d/3 Prsh · Fin Lv%d (%.0f%% vs min %.0f%%)",
-                m.compCount, m.finLvl, m.creditRatio * 100, m.minRatio * 100)
-        end
-        State.KiteSummary = statusTxt
-        if UI.KiteStatus and UI.KiteStatus.Parent then
-            UI.KiteStatus.Text = statusTxt
-        end
-    end
-
-    function Kite.unwindDebt(st, isManual)
-        if State.Paused or not State.Alive or type(st) ~= "table" or st.isSub == true then return false end
-        local m = Kite.metrics(st)
-        if m.totalDebt <= 0 then
-            if isManual then Util.log("Unwind: Grup sudah 100% bebas utang!") end
-            return false
-        end
-        local mainId = m.mainId or Util.cid(st)
-        local mainCash = tonumber(st.cash) or 0
-        if not isManual and mainCash < (m.totalDebt * 1.08) then return false end
-        if not isManual and Util.onCooldown("KiteUnwind", 20) then return false end
-
-        State.KiteActive = true
-        Util.setActivity("🧹 Unwind Debt: Melunasi utang grup (" .. Util.money(m.totalDebt) .. ")...")
-        local repaidTotal = 0
-
-        pcall(function()
-            -- First repay Main's own debt
-            local mainDebt = Economy.debtAmount(st)
-            if mainDebt > 0 and mainCash >= 100 then
-                local pay = math.floor(math.min(mainDebt, mainCash))
-                if Util.invoke("RepayLoan", pay) == true then
-                    repaidTotal = repaidTotal + pay
-                    mainCash = mainCash - pay
-                    Util.waitState(State.LastStateAt, 0.5, mainId)
-                end
-            end
-
-            -- Fund & repay each indebted Subsidiary
-            for _, c in ipairs(m.companies) do
-                if not State.Alive or State.Paused then break end
-                if not c.isMain and c.debt > 0 then
-                    local need = math.max(0, math.ceil(c.debt - c.cash + 100))
-                    if need > 0 and mainCash >= need then
-                        if Util.invoke("TransferCash", mainId, c.id, need) == true then
-                            mainCash = mainCash - need
-                            task.wait(0.08)
-                        end
-                    end
-                    local sSt = switchKite(c.id)
-                    if sSt then
-                        local sd = Economy.debtAmount(sSt)
-                        local sc = math.floor(tonumber(sSt.cash) or 0)
-                        local pay = math.floor(math.min(sd, sc))
-                        if pay >= 100 and Util.invoke("RepayLoan", pay) == true then
-                            repaidTotal = repaidTotal + pay
-                            Util.waitState(State.LastStateAt, 0.45, c.id)
-                        end
-                    end
-                end
-            end
-            switchKite(mainId)
-        end)
-
-        State.KiteActive = false
-        if repaidTotal > 0 then
-            Util.log("🧹 UNWIND SELESAI: Lunas " .. Util.money(repaidTotal) .. " utang grup!")
-        end
-        Kite.refreshStatusUI(Util.freshState() or st)
-        return repaidTotal > 0
-    end
-
-    function Kite.runBlitz(st, isManual)
-        if State.Paused or not State.Alive or type(st) ~= "table" or st.isSub == true then return false end
-        if not isManual and not Settings.AutoDebtKite then return false end
-        if Settings.AutoRepayLoan then
-            if isManual then Util.log("Debt-Kiting butuh Zero-Debt Auto Repay OFF!") end
-            return false
-        end
-        if isManual then State.KiteStalled = false end
-
-        -- Auto-Unwind first if Main cash comfortably covers all group debt
-        if not isManual and Settings.KiteAutoUnwind then
-            local mc = Kite.metrics(st)
-            if mc.totalDebt > 0 and (tonumber(st.cash) or 0) >= (mc.totalDebt * 1.12) then
-                return Kite.unwindDebt(st, false)
-            end
-        end
-
-        local targetCash = math.max(50000000, tonumber(Settings.KiteTargetCash) or 25000000000)
-        local mainCashNow = tonumber(st.cash) or 0
-        if not isManual then
-            if State.KiteStalled and not Util.cdReady("KiteStallBackoff") then return false end
-            State.KiteStalled = false
-            if mainCashNow >= (targetCash * 0.85) then return false end
-            local mPre = Kite.metrics(st)
-            if mPre.totalDebt >= (targetCash * 1.40) then return false end
-            if Util.onCooldown("KiteBlitz", 22) then return false end
-        end
-
-        local secLeft, validTick = Util.secondsToNextTick(st)
-        if validTick and secLeft < (isManual and 6.5 or 10.0) then
-            if isManual then Util.log(string.format("Tunggu tick baru (sisa %ds) biar 0 bunga!", math.ceil(secLeft))) end
-            return false
-        end
-
-        if Settings.KiteAutoFinance then
-            st = pushFinanceRD(st)
-        end
-        local m = Kite.metrics(st)
-        Kite.refreshStatusUI(st)
-        if not m.canExplode then
-            if isManual then
-                Util.log(string.format("Kite belum siap: butuh >=3 Prsh & Finance Lv1+ (skrg %d Prsh, Fin Lv%d)", m.compCount, m.finLvl))
-            end
-            return false
-        end
-
-        local mainId = m.mainId or Util.cid(st)
-        local ring = {}
-        for _, c in ipairs(m.companies) do table.insert(ring, c) end
-        table.sort(ring, function(a, b) return a.cash > b.cash end)
-        local cushionPct = math.clamp(tonumber(Settings.KiteShellCushionPct) or 0.015, 0.005, 0.05)
-
-        State.KiteActive = true
-        Kite.refreshStatusUI(st)
-
-        local totalBorrowed, hopsDone, stallHops = 0, 0, 0
-        local peakCash = math.max(1, ring[1].cash)
-        local finalHolderId = ring[1].id
-
-        pcall(function()
-            local maxHops = math.min(20, #ring * 5)
-            for step = 1, maxHops do
-                if not State.Alive or State.Paused then break end
-                local sLeft, vTick = Util.secondsToNextTick(State.Latest)
-                if vTick and sLeft <= 5.5 then
-                    Util.log(string.format("⚡ Kite stop aman di T-%ds (Anti-Overdraft)", math.ceil(sLeft)))
-                    break
-                end
-
-                local curComp = ring[((step - 1) % #ring) + 1]
-                local nxtComp = ring[(step % #ring) + 1]
-                Util.setActivity(string.format("⚡ Kite Hop %d: %s -> %s (%s / %s)", step, curComp.name, nxtComp.name, Util.money(peakCash), Util.money(targetCash)))
-
-                local curSt = switchKite(curComp.id)
-                if not curSt or State.Paused then break end
-
-                if curComp.id == mainId and Settings.KiteAutoFinance then
-                    curSt = pushFinanceRD(curSt)
-                end
-
-                local debt, _, avail = Economy.loanMetrics(curSt)
-                local borrowWant = math.floor(avail * 0.99)
-                local cashBefore = tonumber(curSt.cash) or 0
-                local realAdded = 0
-
-                if borrowWant >= 1000 and borrowWant < 1e290 then
-                    local prev = State.LastStateAt
-                    if Util.invoke("TakeLoan", borrowWant) == true then
-                        curSt = Util.waitState(prev, 0.45, curComp.id) or curSt
-                        local cashAfter = tonumber(curSt.cash) or cashBefore
-                        realAdded = math.max(0, cashAfter - cashBefore)
-                        totalBorrowed = totalBorrowed + realAdded
-                    end
-                end
-
-                local curCash = tonumber(curSt.cash) or 0
-                local curDebt = Economy.debtAmount(curSt)
-                if curCash > peakCash then peakCash = curCash end
-                finalHolderId = curComp.id
-
-                if realAdded < math.max(1000, peakCash * 0.01) then
-                    stallHops = stallHops + 1
-                    if stallHops >= 3 then
-                        State.KiteStalled = true
-                        Util.setCooldown("KiteStallBackoff", 120)
-                        Util.log("⚡ Anti-Spin Guard: 3 hop tanpa tambahan kas -> istirahat 120s (bot tetap lanjut build & saham!)")
-                        break
-                    end
-                else
-                    stallHops = 0
-                end
-
-                if curCash >= targetCash then break end
-
-                -- Leave anti-overdraft interest cushion on this shell, transfer rest to next shell
-                local keepCushion = math.ceil(curDebt * cushionPct)
-                local sendAmt = math.floor(curCash - keepCushion)
-                if sendAmt >= 1000 and curComp.id ~= nxtComp.id then
-                    local prev = State.LastStateAt
-                    if Util.invoke("TransferCash", curComp.id, nxtComp.id, sendAmt) == true then
-                        hopsDone = hopsDone + 1
-                        finalHolderId = nxtComp.id
-                        Util.waitState(prev, 0.35, curComp.id)
-                    end
-                end
-            end
-
-            -- Consolidate kited capital onto Main company cleanly (only if Main is private/unlisted)
-            if State.Alive and m.mainPrivate == true and finalHolderId ~= mainId then
-                local holdSt = switchKite(finalHolderId)
-                if holdSt then
-                    local hCash = tonumber(holdSt.cash) or 0
-                    local hDebt = Economy.debtAmount(holdSt)
-                    local sendBack = math.floor(hCash - math.ceil(hDebt * cushionPct))
-                    if sendBack >= 1000 then
-                        Util.invoke("TransferCash", finalHolderId, mainId, sendBack)
-                        task.wait(0.15)
-                    end
-                end
-            end
-            switchKite(mainId)
-        end)
-
-        State.KiteActive = false
-        local freshMain = Util.freshState() or st
-        Kite.refreshStatusUI(freshMain)
-
-        if totalBorrowed > 0 then
-            Util.log(string.format("⚡ KITE BLITZ SELESAI (%d hop): +%s -> Kas Main %s", hopsDone, Util.money(totalBorrowed), Util.money(freshMain.cash or 0)))
-            -- Immediate Hedge-Fund Exit: push Finance R&D + build T6 + deploy surplus into Leveraged NPC Arbitrage!
-            if Settings.KiteAutoFinance then freshMain = pushFinanceRD(freshMain) end
-            if Settings.AutoBuild then pcall(Engine.build, freshMain); freshMain = Util.freshState() or freshMain end
-            if Settings.KiteAutoNpcArbitrage and type(Market.tradeCycle) == "function" then
-                pcall(Market.tradeCycle, freshMain, true)
-            end
-            return true
-        end
-        return false
-    end
 end
 
 -- ============================================================================
@@ -3403,6 +3111,192 @@ do
             end
         end
         return map, count, totalVal
+    end
+
+    function Market.recordHoldings(st)
+        if type(st) ~= "table" or st.hasCompany ~= true then return nil end
+        local cid = Util.cid(st)
+        if cid == "" then return nil end
+        local count, npcCount, playerCount = 0, 0, 0
+        local val, cost = 0, 0
+        local npcVal, npcCost, playerVal, playerCost = 0, 0, 0, 0
+        if type(st.holdings) == "table" then
+            for _, h in ipairs(st.holdings) do
+                if type(h) == "table" and (tonumber(h.shares) or 0) > 0 then
+                    local hv = math.max(0, tonumber(h.value) or 0)
+                    local rawC = tonumber(h.cost)
+                    local hc = (rawC and rawC > 0) and rawC or hv
+                    count = count + 1
+                    val = val + hv
+                    cost = cost + hc
+                    if h.kind == "npc" then
+                        npcCount = npcCount + 1
+                        npcVal = npcVal + hv
+                        npcCost = npcCost + hc
+                    else
+                        playerCount = playerCount + 1
+                        playerVal = playerVal + hv
+                        playerCost = playerCost + hc
+                    end
+                end
+            end
+        end
+        local snap = {
+            cid = cid,
+            name = tostring(st.name or cid),
+            isSub = (st.isSub == true),
+            count = count,
+            npcCount = npcCount,
+            playerCount = playerCount,
+            val = val,
+            cost = cost,
+            unrealized = val - cost,
+            npcVal = npcVal,
+            npcCost = npcCost,
+            playerVal = playerVal,
+            playerCost = playerCost,
+            cash = math.max(0, tonumber(st.cash) or 0),
+            updatedAt = os.clock(),
+        }
+        State.CompanyHoldings[cid] = snap
+        return snap
+    end
+
+    function Market.getGroupStockSummary(st)
+        if type(st) == "table" then Market.recordHoldings(st) end
+        local activeCid = (type(st) == "table") and Util.cid(st) or ""
+        local validIds, totalCompanies, groupCash = nil, 0, 0
+        local grp = (type(st) == "table" and type(st.group) == "table") and st.group or nil
+        if grp and type(grp.companies) == "table" and #grp.companies > 0 then
+            validIds = {}
+            for _, c in ipairs(grp.companies) do
+                if type(c) == "table" and c.id then
+                    local cid = tostring(c.id)
+                    validIds[cid] = true
+                    totalCompanies = totalCompanies + 1
+                    if cid == activeCid and type(st) == "table" then
+                        groupCash = groupCash + math.max(0, tonumber(st.cash) or 0)
+                    else
+                        groupCash = groupCash + math.max(0, tonumber(c.cash) or 0)
+                    end
+                end
+            end
+            for cid in pairs(State.CompanyHoldings) do
+                if not validIds[cid] then State.CompanyHoldings[cid] = nil end
+            end
+        else
+            totalCompanies = (type(st) == "table" and st.hasCompany == true) and 1 or 0
+            groupCash = (type(st) == "table") and math.max(0, tonumber(st.cash) or 0) or 0
+        end
+
+        local totalCount, npcCount, playerCount = 0, 0, 0
+        local totalVal, totalCost = 0, 0
+        local npcVal, npcCost, playerVal, playerCost = 0, 0, 0, 0
+        local activeWithStocks = 0
+        for cid, h in pairs(State.CompanyHoldings) do
+            if type(h) == "table" and (not validIds or validIds[cid]) then
+                totalCount = totalCount + (h.count or 0)
+                npcCount = npcCount + (h.npcCount or 0)
+                playerCount = playerCount + (h.playerCount or 0)
+                totalVal = totalVal + (h.val or 0)
+                totalCost = totalCost + (h.cost or 0)
+                npcVal = npcVal + (h.npcVal or 0)
+                npcCost = npcCost + (h.npcCost or 0)
+                playerVal = playerVal + (h.playerVal or 0)
+                playerCost = playerCost + (h.playerCost or 0)
+                if (h.count or 0) > 0 then activeWithStocks = activeWithStocks + 1 end
+            end
+        end
+
+        local unrealized = totalVal - totalCost
+        local unrealizedPct = (totalCost > 0) and ((unrealized / totalCost) * 100) or 0
+        local realized = tonumber(State.StockRealizedProfit) or 0
+        local totalProfit = unrealized + realized
+        local totalLiquid = groupCash + totalVal
+        local allocUsedPct = (totalLiquid > 0) and ((totalVal / totalLiquid) * 100) or 0
+
+        local targetAllocPct = 0
+        if Settings.AutoSweepAllPlayers then
+            targetAllocPct = math.clamp(tonumber(Settings.ProxyAllocPct) or 1.00, 0.05, 1.00) * 100
+        elseif Settings.AutoStocks then
+            if Settings.StockIdleSweep and State.MainMaxed then
+                targetAllocPct = 95
+            else
+                targetAllocPct = math.clamp(tonumber(Settings.StockAllocPct) or 0.55, 0.05, 0.95) * 100
+            end
+        elseif Settings.AutoBuyProxy then
+            targetAllocPct = math.clamp(tonumber(Settings.ProxyAllocPct) or 1.00, 0.05, 1.00) * 100
+        end
+
+        return {
+            totalCount = totalCount,
+            npcCount = npcCount,
+            playerCount = playerCount,
+            totalVal = totalVal,
+            totalCost = totalCost,
+            unrealized = unrealized,
+            unrealizedPct = unrealizedPct,
+            realized = realized,
+            tradesSold = tonumber(State.StockTradesSold) or 0,
+            totalProfit = totalProfit,
+            npcVal = npcVal,
+            npcCost = npcCost,
+            npcPnL = npcVal - npcCost,
+            playerVal = playerVal,
+            playerCost = playerCost,
+            playerPnL = playerVal - playerCost,
+            groupCash = groupCash,
+            totalLiquid = totalLiquid,
+            allocUsedPct = allocUsedPct,
+            targetAllocPct = targetAllocPct,
+            activeWithStocks = activeWithStocks,
+            totalCompanies = math.max(totalCompanies, activeWithStocks),
+            byCid = State.CompanyHoldings,
+        }
+    end
+
+    function Market.recordTradeEvent(evType, sym, amount, profitDelta, st)
+        local refSt = (type(st) == "table" and st) or State.Latest
+        if type(refSt) ~= "table" or refSt.hasCompany ~= true then return end
+        local stk = Market.getGroupStockSummary(refSt)
+        local now = os.clock()
+        local ev = tostring(evType or "LIVE")
+        if ev == "LIVE" then
+            local n = #State.TradeHistory
+            if n > 0 then
+                if (now - (State.LastChartSampleAt or 0)) < 15 then return end
+                local prev = State.TradeHistory[n]
+                if math.abs((prev.totalVal or 0) - stk.totalVal) < 1
+                    and math.abs((prev.totalCost or 0) - stk.totalCost) < 1
+                    and math.abs((prev.cumProfit or 0) - stk.totalProfit) < 1
+                    and (now - (prev.ts or 0)) < 45 then
+                    return
+                end
+            elseif stk.totalVal <= 0 and stk.realized == 0 then
+                return
+            end
+            State.LastChartSampleAt = now
+        end
+        local rec = {
+            ev = ev,
+            sym = tostring(sym or "-"),
+            amt = tonumber(amount) or 0,
+            pnl = tonumber(profitDelta) or 0,
+            totalVal = stk.totalVal,
+            totalCost = stk.totalCost,
+            unrealized = stk.unrealized,
+            realized = stk.realized,
+            cumProfit = stk.totalProfit,
+            timeStr = os.date("%H:%M:%S"),
+            ts = now,
+        }
+        table.insert(State.TradeHistory, rec)
+        if #State.TradeHistory > 60 then table.remove(State.TradeHistory, 1) end
+        if ev == "SELL" then
+            if rec.pnl > 0 then State.StockWins = (State.StockWins or 0) + 1 end
+            table.insert(State.SellHistory, rec)
+            if #State.SellHistory > 40 then table.remove(State.SellHistory, 1) end
+        end
     end
 
     local function parseRawWhitelistList()
@@ -3676,6 +3570,7 @@ do
                 Util.setActivity(string.format("⚡ Beli Instan %s (%s)...", tostring(item.displayName), Util.money(wantAmt)))
                 Util.log(string.format("⚡ BELI INSTAN PLAYER: %s (%s @ %s) [HOLD]", tostring(item.displayName), Util.money(wantAmt), Util.sharePrice(price)))
                 Util.waitState(prev, 0.50, Util.cid(st))
+                pcall(Market.recordTradeEvent, "BUY", tostring(item.displayName or item.sym or "PLY"), wantAmt, 0, State.Latest or st)
                 State.CachedMarketAt = 0
                 task.delay(0.25, function()
                     if State.Alive and type(Market.refreshProxyPicker) == "function" then
@@ -3783,6 +3678,7 @@ do
                     Util.setActivity(string.format("🤝 Auto-Buy Saham %s (%s)...", t.name, Util.money(wantAmt)))
                     Util.log(string.format("🤝 AUTO-BUY PLAYER [HOLD]: %s (%s · Cap %s)", t.name, Util.money(wantAmt), Util.money(t.cap)))
                     st = Util.waitState(prev, 0.45, Util.cid(st)) or st
+                    pcall(Market.recordTradeEvent, "BUY", tostring(t.name or t.sym or "PLY"), wantAmt, 0, st)
                     State.CachedMarketAt = 0
                     if type(Market.refreshProxyPicker) == "function" then
                         pcall(Market.refreshProxyPicker, false, true)
@@ -3867,7 +3763,7 @@ do
                 local netProf = ((v * (1 - fee)) / c) - 1
                 if hKey ~= "" and v > 100 and (allowLoss == true or netProf >= 0.002) then
                     totalVal = totalVal + (v * (1 - fee))
-                    table.insert(npcHoldings, { key = hKey, sym = symFromKey(hKey, h.sym), shares = tonumber(h.shares) or 0, value = v, netProf = netProf })
+                    table.insert(npcHoldings, { key = hKey, sym = symFromKey(hKey, h.sym), shares = tonumber(h.shares) or 0, value = v, cost = c, netProf = netProf })
                 end
             end
         end
@@ -3881,25 +3777,157 @@ do
             local frac = (h.value <= need * 1.10) and 1 or math.clamp(need / h.value, 0.25, 1)
             local sendFrac = (frac >= 0.75) and 1 or ((frac >= 0.38) and 0.5 or 0.25)
             if sendFrac < 1 and math.floor(h.shares * sendFrac) < 1 then sendFrac = 1 end
+            local prevSell = State.LastStateAt
             local ok = Util.invoke("SellShares", h.key, sendFrac)
             if ok == true then
+                local netGain = (h.value * sendFrac * (1 - fee)) - ((h.cost or h.value) * sendFrac)
+                State.StockRealizedProfit = (State.StockRealizedProfit or 0) + netGain
+                State.StockTradesSold = (State.StockTradesSold or 0) + 1
                 need = need - (h.value * sendFrac * (1 - fee))
                 soldAny = true
                 Util.log(string.format("Cairkan %s (%.0f%% · %+.1f%%) -> %s", h.sym, sendFrac * 100, h.netProf * 100, tostring(label or "target")))
-                task.wait(0.08)
+                st = Util.waitState(prevSell, 0.45, cid) or st
+                pcall(Market.recordTradeEvent, "SELL", h.sym, h.value * sendFrac, netGain, st)
+                task.wait(0.05)
             end
         end
-        if soldAny then Util.waitState(State.LastStateAt, 0.50, cid) end
         return soldAny
     end
 
-    -- Zero-Loss, Zero-Churn Quant NPC Trader (supports Leveraged Kite Combo + 7x Parallel Sweep)
-    function Market.tradeCycle(st, fromKiteCombo)
-        if (not Settings.AutoStocks and not fromKiteCombo) or State.Paused or type(st) ~= "table" then return end
-        local cid = Util.cid(st)
-        if not fromKiteCombo and Util.onCooldown("Stocks_" .. cid, 4.5) then return end
+    -- Preset 3 / Auto-Borong: Jual 100% SEMUA saham NPC (Main + seluruh Subsidiary) & tarik kas Sub ke Main!
+    -- TIDAK PERNAH menyentuh saham player (h.kind ~= "npc").
+    function Market.liquidateAllNpcForSweep(st)
+        if State.Paused or not State.Alive or type(st) ~= "table" or st.isSub == true then return false, st end
+        local mainId = Util.cid(st)
+        local fee = tonumber(GameData.Config.SHARE_FEE) or 0.0025
+        local changed = false
 
-        local mkt = Market.fetch(fromKiteCombo == true)
+        -- 1. Jual 100% SEMUA saham NPC di Main (langsung cair jadi kas buat borong saham player!)
+        if type(st.holdings) == "table" and Util.cdReady("SweepNpcMain") then
+            local soldMain = false
+            for _, h in ipairs(st.holdings) do
+                if State.Paused or not State.Alive or not Settings.AutoSweepAllPlayers then break end
+                if type(h) == "table" and h.kind == "npc" and (tonumber(h.shares) or 0) > 0 then
+                    local hKey = tostring(h.key or h.id or h.sym or "")
+                    local sym = symFromKey(hKey, h.sym)
+                    local val = tonumber(h.value) or 0
+                    local cost = math.max(1, tonumber(h.cost) or val)
+                    if hKey ~= "" then
+                        local prevSell = State.LastStateAt
+                        local ok = Util.invoke("SellShares", hKey, 1)
+                        if ok == true then
+                            local netGain = (val * (1 - fee)) - cost
+                            State.StockRealizedProfit = (State.StockRealizedProfit or 0) + netGain
+                            State.StockTradesSold = (State.StockTradesSold or 0) + 1
+                            soldMain = true
+                            changed = true
+                            Util.setActivity(string.format("💰 Jual NPC %s (%s) -> kas borong player...", sym, Util.money(val)))
+                            Util.log(string.format("💰 [BORONG] Jual SEMUA NPC %s (%s) -> kas buat borong saham player!", sym, Util.money(val)))
+                            st = Util.waitState(prevSell, 0.45, mainId) or st
+                            pcall(Market.recordTradeEvent, "SELL", sym, val, netGain, st)
+                            task.wait(0.05)
+                        end
+                    end
+                end
+            end
+            Util.setCooldown("SweepNpcMain", soldMain and 2.5 or 6.0)
+        end
+
+        -- 2. Jual SEMUA saham NPC di seluruh Subsidiary (Group A-Z) & tarik 98% kas Sub ke Main untuk nabung cepat!
+        local grp = type(st.group) == "table" and st.group or nil
+        if grp and type(grp.companies) == "table" and Util.cdReady("SweepDrainSubs") then
+            local switchedAny = false
+            for _, c in ipairs(grp.companies) do
+                if State.Paused or not State.Alive or not Settings.AutoSweepAllPlayers then break end
+                if type(c) == "table" and c.id and c.isMain ~= true then
+                    local subId = tostring(c.id)
+                    local subName = tostring(c.name or subId)
+                    local ch = State.CompanyHoldings[subId]
+                    local tel = State.SubTelemetry[subId]
+                    local needsNpcCheck = (not State.SubNpcDrained[subId])
+                        or (ch and (ch.npcCount or 0) > 0)
+                        or (tel and tel.hasNpcHoldings == true)
+
+                    if needsNpcCheck then
+                        local prevSw = State.LastStateAt
+                        if Util.invoke("SwitchCompany", subId) == true then
+                            switchedAny = true
+                            local sSt = Util.waitState(prevSw, 0.70, subId)
+                            if type(sSt) == "table" and type(sSt.holdings) == "table" then
+                                for _, h in ipairs(sSt.holdings) do
+                                    if State.Paused or not State.Alive then break end
+                                    if type(h) == "table" and h.kind == "npc" and (tonumber(h.shares) or 0) > 0 then
+                                        local hKey = tostring(h.key or h.id or h.sym or "")
+                                        local sym = symFromKey(hKey, h.sym)
+                                        local val = tonumber(h.value) or 0
+                                        local cost = math.max(1, tonumber(h.cost) or val)
+                                        if hKey ~= "" then
+                                            local prevSell = State.LastStateAt
+                                            local ok = Util.invoke("SellShares", hKey, 1)
+                                            if ok == true then
+                                                local netGain = (val * (1 - fee)) - cost
+                                                State.StockRealizedProfit = (State.StockRealizedProfit or 0) + netGain
+                                                State.StockTradesSold = (State.StockTradesSold or 0) + 1
+                                                changed = true
+                                                Util.log(string.format("💰 [BORONG] Jual NPC %s di %s (%s) -> tarik ke Main!", sym, subName, Util.money(val)))
+                                                sSt = Util.waitState(prevSell, 0.45, subId) or sSt
+                                                pcall(Market.recordTradeEvent, "SELL", sym, val, netGain, sSt)
+                                                task.wait(0.05)
+                                            end
+                                        end
+                                    end
+                                end
+                            end
+                            State.SubNpcDrained[subId] = true
+                        end
+                    end
+                end
+            end
+
+            if switchedAny then
+                local prevBack = State.LastStateAt
+                if Util.invoke("SwitchCompany", mainId) == true then
+                    st = Util.waitState(prevBack, 0.70, mainId) or st
+                end
+            end
+
+            -- Tarik 98% kas dari seluruh Subsidiary ke Main agar tabungan borong saham player super cepat!
+            local freshGrp = (type(st.group) == "table") and st.group or grp
+            if freshGrp and type(freshGrp.companies) == "table" then
+                local pulledTotal = 0
+                for _, c in ipairs(freshGrp.companies) do
+                    if State.Paused or not State.Alive or not Settings.AutoSweepAllPlayers then break end
+                    if type(c) == "table" and c.id and c.isMain ~= true then
+                        local subId = tostring(c.id)
+                        local subCash = math.floor(tonumber(c.cash) or 0)
+                        if subCash >= 25000 then
+                            local amt = math.floor(subCash * 0.98)
+                            if amt >= 10000 and Util.invoke("TransferCash", subId, mainId, amt) == true then
+                                pulledTotal = pulledTotal + amt
+                                changed = true
+                                task.wait(0.05)
+                            end
+                        end
+                    end
+                end
+                if pulledTotal > 0 then
+                    Util.log(string.format("💰 [BORONG] Tarik kas Subsidiary -> Main: +%s untuk borong player!", Util.money(pulledTotal)))
+                    st = Util.waitState(State.LastStateAt, 0.45, mainId) or st
+                end
+            end
+            Util.setCooldown("SweepDrainSubs", 18)
+        end
+
+        return changed, st
+    end
+
+    -- Zero-Loss, Zero-Churn Quant NPC Trader (7x Parallel Curve Compounding)
+    function Market.tradeCycle(st)
+        if not Settings.AutoStocks or State.Paused or type(st) ~= "table" then return end
+        local cid = Util.cid(st)
+        if Util.onCooldown("Stocks_" .. cid, 4.5) then return end
+
+        local mkt = Market.fetch(false)
         local holdings = type(st.holdings) == "table" and st.holdings or {}
         local curTick = tonumber(st.tick) or 0
         local fee = tonumber(GameData.Config.SHARE_FEE) or 0.0025
@@ -3916,7 +3944,7 @@ do
                 local ev = Market.evaluateNPC(sym)
                 if ev and type(ev.key) == "string" and ev.key ~= "" then
                     local eligible = ev.useModel
-                        and (ev.slope1 >= 0.002 and ev.peakGain >= 0.018)
+                        and (ev.slope1 >= 0.0018 and ev.peakGain >= 0.015)
                         or (ev.ratio <= dipCap)
                     if eligible then table.insert(risers, ev) end
                 end
@@ -3939,33 +3967,39 @@ do
                     local ev = (sym ~= "") and Market.evaluateNPC(sym) or nil
                     local shouldSell, reason = false, "Profit"
                     if ev and ev.useModel then
-                        if netProf >= 0.008 and ev.slope1 <= -0.001 then
+                        if netProf >= 0.007 and ev.slope1 <= -0.001 then
                             shouldSell, reason = true, "Peak"
                         elseif netProf >= minProf and ev.slope1 <= 0.0015 then
                             shouldSell, reason = true, "Target"
-                        elseif topRiser and topRiser.sym ~= sym and netProf >= 0.015 and (topRiser.ror > (ev.ror + 0.012)) then
+                        elseif topRiser and topRiser.sym ~= sym and netProf >= 0.012 and (topRiser.ror > (ev.ror + 0.010)) then
                             shouldSell, reason = true, "Rotate->" .. topRiser.sym
                         end
                     else
                         if netProf >= minProf then shouldSell, reason = true, "Profit" end
                     end
                     if shouldSell then
+                        local prevSell = State.LastStateAt
                         local ok = Util.invoke("SellShares", hKey, 1)
                         if ok == true then
+                            local netGain = (val * (1 - fee)) - cost
+                            State.StockRealizedProfit = (State.StockRealizedProfit or 0) + netGain
+                            State.StockTradesSold = (State.StockTradesSold or 0) + 1
                             soldAny = true
                             book[sym] = curTick
                             Util.log(string.format("SELL %s [%s] (%s · %+.1f%% net)", sym, reason, Util.money(val), netProf * 100))
-                            task.wait(0.08)
+                            st = Util.waitState(prevSell, 0.45, cid) or st
+                            pcall(Market.recordTradeEvent, "SELL", sym, val, netGain, st)
+                            task.wait(0.05)
                         end
                     end
                 end
             end
         end
         if soldAny then
-            st = Util.waitState(State.LastStateAt, 0.45, cid) or st
+            st = Util.freshState() or st
         end
 
-        -- 2. Buy Top 1-2 Fastest-Rising NPC Stocks (92% on KiteCombo/Saving/Maxed, disciplined alloc otherwise)
+        -- 2. Buy Top 1-2 Fastest-Rising NPC Stocks (up to 95% Quant compounding!)
         if #risers == 0 then return end
         local spend = Util.spendableCash(st, false)
         if spend < 500 then return end
@@ -3975,14 +4009,12 @@ do
         local isMaxedHere = (st.isSub ~= true and State.MainMaxed) or (subTel ~= nil and subTel.isFullyMaxed)
 
         local alloc
-        if fromKiteCombo then
-            alloc = 0.92
-        elseif isSaving then
-            alloc = Settings.StockParkSavings and 0.88 or 0
+        if isSaving then
+            alloc = Settings.StockParkSavings and 0.90 or 0
         elseif Settings.StockIdleSweep and isMaxedHere then
-            alloc = 0.90
+            alloc = 0.95
         else
-            alloc = math.clamp(tonumber(Settings.StockAllocPct) or 0.35, 0.05, 0.90)
+            alloc = math.clamp(tonumber(Settings.StockAllocPct) or 0.55, 0.05, 0.95)
         end
         if alloc <= 0 then return end
 
@@ -4000,12 +4032,14 @@ do
         for _, pk in ipairs(picks) do
             if State.Paused or not State.Alive then break end
             if pk.amt >= 100 then
+                local prevBuy = State.LastStateAt
                 local ok = Util.invoke("BuyShares", pk.ev.key, pk.amt)
                 if ok == true then
                     Util.trackSpend(st, pk.amt, false)
-                    local tag = fromKiteCombo and "[KITE-ARB] " or ""
-                    Util.log(string.format("%sBUY %s (%s · %s)", tag, pk.ev.sym, Util.money(pk.amt), pk.ev.useModel and string.format("peak +%0.1f%%/%dt", pk.ev.peakGain * 100, pk.ev.peakTick) or string.format("dip %.0f%%", pk.ev.ratio * 100)))
-                    task.wait(0.08)
+                    Util.log(string.format("BUY %s (%s · %s)", pk.ev.sym, Util.money(pk.amt), pk.ev.useModel and string.format("peak +%0.1f%%/%dt", pk.ev.peakGain * 100, pk.ev.peakTick) or string.format("dip %.0f%%", pk.ev.ratio * 100)))
+                    st = Util.waitState(prevBuy, 0.40, cid) or st
+                    pcall(Market.recordTradeEvent, "BUY", pk.ev.sym, pk.amt, 0, st)
+                    task.wait(0.05)
                 end
             end
         end
@@ -4317,10 +4351,20 @@ do
         return attemptTeleportCandidate(1)
     end
 
-    -- Borong SEMUA saham player lain di server ini sampai float = 0, lalu Server Hop ke server baru!
+    -- Borong SEMUA saham player lain (< worth sendiri) sampai float = 0, nabung jika kas kurang, lalu WAJIB Server Hop unik!
     function ServerHop.runSweep(st)
-        if not Settings.AutoSweepAllPlayers or State.Paused or State.Hopping or State.KiteActive then return false end
+        if not Settings.AutoSweepAllPlayers or State.Paused or State.Hopping then return false end
         if type(st) ~= "table" or st.isSub == true then return false end
+
+        -- Step 0 (Preset 3 / Mode Pure Borong): Jual 100% SEMUA saham NPC (Main + Sub) & tarik kas Sub -> dana borong player!
+        if not Settings.AutoStocks and type(Market.liquidateAllNpcForSweep) == "function" then
+            local didDump, newSt = Market.liquidateAllNpcForSweep(st)
+            if type(newSt) == "table" then st = newSt end
+            if didDump then
+                st = Util.freshState() or st
+            end
+        end
+
         if not Util.cdReady("ServerHopRetry") then return false end
 
         -- Wait 4.5s after joining a new server so GetMarket() populates completely
@@ -4374,12 +4418,12 @@ do
 
         if #buyable == 0 then
             State.SweepEmptyConfirms = (State.SweepEmptyConfirms or 0) + 1
-            local skipTxt = (skippedBigger > 0) and string.format(" · Skip %d > worth sendiri", skippedBigger) or ""
-            ServerHop.updateStatusUI(string.format("✓ 0 target tersisa (%d player%s) · Konfirmasi %d/2 -> Hop!", totalPlayersInServer, skipTxt, State.SweepEmptyConfirms))
+            local skipTxt = (skippedBigger > 0) and string.format(" · Skip %d >= saham kita", skippedBigger) or ""
+            ServerHop.updateStatusUI(string.format("✓ 0 target tersisa (%d player%s) · Konfirmasi %d/2 -> WAJIB SV Hop!", totalPlayersInServer, skipTxt, State.SweepEmptyConfirms))
             if State.SweepEmptyConfirms >= 2 then
                 State.SweepEmptyConfirms = 0
-                Util.log(string.format("🌐 Target < worth sendiri HABIS (%d diborong%s)! Server Hop ke server baru...", State.SweepBoughtThisServer or 0, skipTxt))
-                ServerHop.hopNow("Semua saham player < worth habis", false)
+                Util.log(string.format("🌐 Semua saham player < saham kita HABIS (%d diborong%s)! WAJIB Server Hop ke server baru...", State.SweepBoughtThisServer or 0, skipTxt))
+                ServerHop.hopNow("Semua saham player < saham kita habis", false)
                 return true
             end
             return false
@@ -4388,11 +4432,11 @@ do
         State.SweepEmptyConfirms = 0
         local boughtAny = false
         local cantAffordAll = true
-        local cheapestMin = math.huge
+        local totalNeedLeft = 0
+        local nextTarget = buyable[1]
 
         for _, t in ipairs(buyable) do
             if State.Paused or not State.Alive or not Settings.AutoSweepAllPlayers then break end
-            if t.minOrder < cheapestMin then cheapestMin = t.minOrder end
 
             -- Sweep this player up to 3 sub-passes until their float hits 0 or cash runs out
             for _ = 1, 3 do
@@ -4400,10 +4444,10 @@ do
                 local spend = Util.spendableCash(st, false)
                 local wantAmt = math.floor(math.min(spend, t.maxCost))
 
-                -- Liquidate parked NPC stocks to sweep player floats completely!
+                -- If AutoStocks is ON with ParkSavings, liquidate parked NPC stocks to sweep player floats
                 if wantAmt < math.min(t.maxCost, t.minOrder) and Settings.StockParkSavings and type(Market.liquidateForGoal) == "function" then
                     local needGoal = math.min(t.maxCost, math.max(t.minOrder, spend + t.minOrder))
-                    if Market.liquidateForGoal(st, needGoal, "Borong " .. t.name) then
+                    if Market.liquidateForGoal(st, needGoal, "Borong " .. t.name, true) then
                         st = Util.freshState() or st
                         spend = Util.spendableCash(st, false)
                         wantAmt = math.floor(math.min(spend, t.maxCost))
@@ -4421,12 +4465,16 @@ do
                     boughtAny = true
                     State.SweepBoughtThisServer = (State.SweepBoughtThisServer or 0) + 1
                     Util.trackSpend(st, wantAmt, false)
-                    Util.setActivity(string.format("🌐 Borong %s (%s) — sisa %d player...", t.name, Util.money(wantAmt), #buyable))
+                    Util.setActivity(string.format("🌐 Borong %s (%s) — sisa %d player < saham kita...", t.name, Util.money(wantAmt), #buyable))
                     Util.log(string.format("🌐 BORONG PLAYER [HOLD]: %s (%s · Cap %s)", t.name, Util.money(wantAmt), Util.money(t.cap)))
                     st = Util.waitState(prev, 0.45, Util.cid(st)) or st
+                    pcall(Market.recordTradeEvent, "BUY", tostring(t.name or t.sym or "PLY"), wantAmt, 0, st)
                     State.CachedMarketAt = 0
                     -- If we bought >= full maxCost, float for this player should be 0 now
-                    if wantAmt >= (t.maxCost * 0.98) then break end
+                    if wantAmt >= (t.maxCost * 0.98) then
+                        t.maxCost = 0
+                        break
+                    end
                     t.maxCost = math.max(0, t.maxCost - wantAmt)
                     if t.maxCost < t.minOrder then break end
                 else
@@ -4434,18 +4482,26 @@ do
                     break
                 end
             end
+            totalNeedLeft = totalNeedLeft + math.max(0, t.maxCost or 0)
         end
 
         if boughtAny then
             if type(Market.refreshProxyPicker) == "function" then
                 pcall(Market.refreshProxyPicker, true, true)
             end
-            ServerHop.updateStatusUI(string.format("⚡ Baru borong di server ini (%d transaksi) · cek sisa float...", State.SweepBoughtThisServer or 0))
+            ServerHop.updateStatusUI(string.format("⚡ Baru borong (%d transaksi) · cek sisa float -> WAJIB SV Hop...", State.SweepBoughtThisServer or 0))
             return true
         end
 
-        if cantAffordAll and cheapestMin < math.huge then
-            ServerHop.updateStatusUI(string.format("⏳ Tahan Hop: %d saham ber-float, kas belum cukup (min %s)", #buyable, Util.money(cheapestMin)))
+        if cantAffordAll and nextTarget then
+            local curSpend = Util.spendableCash(st, false)
+            local saveGoal = math.max(nextTarget.minOrder, totalNeedLeft)
+            local msg = string.format(
+                "💰 NABUNG borong %s (%s / %s · %d target < saham kita) -> lalu WAJIB SV Hop",
+                nextTarget.name, Util.money(curSpend), Util.money(saveGoal), #buyable
+            )
+            Util.setActivity(msg)
+            ServerHop.updateStatusUI(msg)
         else
             ServerHop.updateStatusUI()
         end
@@ -4457,13 +4513,13 @@ do
 end
 
 -- ============================================================================
--- 9. 6 ORIGINAL 1-CLICK PRESETS (EXACT { name, short, desc, values } FORMAT)
+-- 9. 3 ORIGINAL 1-CLICK QUANT PRESETS (100% NO DEBT · PURE QUANT)
 -- ============================================================================
 Presets = {
     {
-        name = "Preset 1: 👑 Hedge-Fund 0 -> 100 Legacy (Kite + Quant)",
-        short = "TERCEPAT (HEDGE-FUND): Debt-Kiting Blitz ($25B) + Finance Lv10 + Zero-Loss NPC Arbitrage + Zero-Leak Pricing -> 100/100!",
-        desc = "Strategi Hedge-Fund tercepat dari $50K ke 100/100 Legacy! Micro-save 3 prsh -> Debt-Kiting Ring (Anti-Spin 3-Hop + Anti-Overdraft Shield) -> Finance R&D Lv10 (80% limit, 0.08% bunga) -> langsung deploy modal kiting ke T6 Pharma/Energy (Zero-Leak supRatio Pricing) + Leveraged NPC Curve Arbitrage (0 jual rugi, 0 bakar fee) + Early Synergy 5/5 (+25% rev). Mentok 100/100 otomatis pindah ke Endgame 24/24!",
+        name = "Preset 1: 👑 Quant 0 -> 100 Legacy -> Full Saham",
+        short = "100% NO DEBT: Farm cepat ke 100/100 Legacy + putar uang saham Quant -> mentok 100/100 otomatis switch FULL MAIN SAHAM!",
+        desc = "Mode utama 100% bebas utang! Membangun 7 perusahaan (Group A-Z) dengan Zero-Leak Pricing, Early Synergy 5/5 (+25% rev), dan Zero-Loss Quant NPC Trader (55% + 90% parkir tabungan) untuk menembus 100/100 Legacy secepat mungkin. Begitu menyentuh 100/100 Legacy, otomatis berhenti prestige dan langsung switch ke FULL MAIN SAHAM QUANT (95% kas di 7 perusahaan paralel + 24/24 Mega)!",
         values = {
             LoopDelay = 1.2, ReservePct = 0.00,
             AutoCreateCompany = false, AutoDailyGoals = true, AutoFreeRewards = true, BuffStackClubWarp = true, AutoAds = false, AutoDeclineDuel = true, AntiAFK = true,
@@ -4473,17 +4529,17 @@ Presets = {
             AutoBoardroom = true, KeepDirectorMood = true, AutoRivalAction = true,
             AutoBuySubs = true, SubBuyMode = "AcquireAndFound", AutoSynergyDeals = true, SynergyMaxBudgetPct = 0.50,
             AutoFundSubs = true, SubFundMode = "SmartScale", AutoCycleSubs = true,
-            AutoTakeLoan = true, LoanTargetPct = 0.95, SmartGradualRepay = false, GradualRepayPct = 0.20, GradualRepayEveryTicks = 8, AutoRepayLoan = false,
-            AutoDebtKite = true, KiteTargetCash = 25000000000, KiteAutoFinance = true, KiteAutoNpcArbitrage = true, KiteAutoUnwind = true,
+            AutoRepayLoan = true,
             AutoIPO = false, IPOFloatPct = 0.10, IPOTimingMode = "MaxValuation",
-            AutoStocks = true, StockUseCurve = true, StockParkSavings = true, StockIdleSweep = true, SubAutoStocks = true, StockAllocPct = 0.35, StockBuyDipPct = 0.90, StockMinProfitPct = 0.03,
+            AutoStocks = true, StockUseCurve = true, StockParkSavings = true, StockIdleSweep = true, SubAutoStocks = true, StockAllocPct = 0.55, StockBuyDipPct = 0.92, StockMinProfitPct = 0.025,
+            AutoSweepAllPlayers = false,
             AutoMegaproject = true, AutoSellEmpire = true, AutoSellEmpireMode = "Fast1", LegacyTargetPts = 100, AutoSwitchEndgameAtCap = true, AutoRaceReset = false,
         },
     },
     {
-        name = "Preset 2: 🏛️ Endgame 7x Empire Pump (No Reset)",
-        short = "Sudah 100/100 atau tanpa reset: Kite $150B + 7 Prsh Full T6 Lvl 5 + 24/24 Mega + 7x Zero-Loss NPC Arbitrage.",
-        desc = "Khusus push kekayaan maksimal tanpa reset (AutoSellEmpire OFF)! Menggabungkan Debt-Kiting Blitz $150B, Auto-Unwind utang otomatis saat profit melimpah, full 80/80 T6 Lvl 5 di Main + 6 Subsidiary, 5/5 Synergy (+25% rev), 24/24 Megaprojects, dan 7x paralel Zero-Loss NPC Curve Arbitrage.",
+        name = "Preset 2: 📈 Endgame Full Quant Saham (No Legacy Farm)",
+        short = "KHUSUS ENDGAME (NO RESET): 100% No Debt · 95% Full Main Saham Quant 7x Paralel + 7 Prsh T6 + 24/24 Mega!",
+        desc = "Khusus Endgame tanpa farm Legacy (AutoSellEmpire OFF, portofolio tidak pernah di-reset)! 100% bebas utang. Menggabungkan operasional 7 perusahaan (Group A-Z) T6 Lvl 5 + 5/5 Synergy + 24/24 Megaprojects dengan rotasi saham NPC Quant super agresif (95% alokasi kas di Main + 6 Subsidiary paralel, 0 jual rugi, jual tepat di puncak kurva 15-tick)!",
         values = {
             LoopDelay = 1.2, ReservePct = 0.00,
             AutoCreateCompany = false, AutoDailyGoals = true, AutoFreeRewards = true, BuffStackClubWarp = true, AutoAds = false, AutoDeclineDuel = true, AntiAFK = true,
@@ -4493,108 +4549,36 @@ Presets = {
             AutoBoardroom = true, KeepDirectorMood = true, AutoRivalAction = true,
             AutoBuySubs = true, SubBuyMode = "AcquireAndFound", AutoSynergyDeals = true, SynergyMaxBudgetPct = 0.50,
             AutoFundSubs = true, SubFundMode = "SmartScale", AutoCycleSubs = true,
-            AutoTakeLoan = true, LoanTargetPct = 0.95, SmartGradualRepay = false, GradualRepayPct = 0.20, GradualRepayEveryTicks = 8, AutoRepayLoan = false,
-            AutoDebtKite = true, KiteTargetCash = 150000000000, KiteAutoFinance = true, KiteAutoNpcArbitrage = true, KiteAutoUnwind = true,
+            AutoRepayLoan = true,
             AutoIPO = false, IPOFloatPct = 0.10, IPOTimingMode = "MaxValuation",
-            AutoStocks = true, StockUseCurve = true, StockParkSavings = true, StockIdleSweep = true, SubAutoStocks = true, StockAllocPct = 0.55, StockBuyDipPct = 0.92, StockMinProfitPct = 0.03,
+            AutoStocks = true, StockUseCurve = true, StockParkSavings = true, StockIdleSweep = true, SubAutoStocks = true, StockAllocPct = 0.95, StockBuyDipPct = 0.92, StockMinProfitPct = 0.025,
+            AutoSweepAllPlayers = false,
             AutoMegaproject = true, AutoSellEmpire = false, AutoSellEmpireMode = "Max24", LegacyTargetPts = 100, AutoSwitchEndgameAtCap = true, AutoRaceReset = false,
         },
     },
     {
-        name = "Preset 3: ⚡ Pure Organic Quant (No Kite, Zero-Churn)",
-        short = "Tanpa Debt-Kiting: 100% Privat, Zero-Leak Pricing, Zero-Loss NPC Curve, Early Synergy 5/5 & SmartScale 7 Prsh.",
-        desc = "Mode murni organik super bersih tanpa Debt-Kiting! Memaksimalkan Zero-Leak supRatio Monopoly Pricing (0% beli stok NPC 0.95), Co-Location 0% ongkir, kredit sehat Anti-Overdraft, Early Synergy 5/5 (+25% rev), SmartScale 7 perusahaan, dan Zero-Loss NPC Curve Trader tanpa churn fee.",
+        name = "Preset 3: 🌐 Khusus Borong Saham Player Aktif (+ SV Hop)",
+        short = "JUAL SEMUA NPC + NABUNG 100%: Borong semua saham player (< saham kita) sampai float 0 -> WAJIB SV Hop unik!",
+        desc = "Khusus 100% berburu & borong saham player aktif lintas server! Langsung menjual SEMUA saham NPC (Main + seluruh Subsidiary Group A-Z) & menarik kas Sub ke Main agar 100% dana tunai & tabungan dipakai memborong habis float semua saham player yang lebih kecil dari saham kita (lebih besar otomatis di-skip biar cepat). Jika kas kurang otomatis NABUNG (0 belanja lain), lalu begitu semua target habis WAJIB Server Hop unik ke server baru!",
         values = {
             LoopDelay = 1.2, ReservePct = 0.00,
             AutoCreateCompany = false, AutoDailyGoals = true, AutoFreeRewards = true, BuffStackClubWarp = true, AutoAds = false, AutoDeclineDuel = true, AntiAFK = true,
-            AutoBuild = true, AutoBuildMode = "Smart", AutoCoLocate = true, AutoReplaceOld = true, AutoUpgrade = true, AutoPropertyArbitrage = true,
+            AutoBuild = false, AutoBuildMode = "Smart", AutoCoLocate = true, AutoReplaceOld = false, AutoUpgrade = false, AutoPropertyArbitrage = false,
             AutoPricing = true, PriceMode = "Auto",
-            AutoContracts = true, SubContractMode = "SafeSurplus", AutoResearch = true,
-            AutoBoardroom = true, KeepDirectorMood = true, AutoRivalAction = true,
-            AutoBuySubs = true, SubBuyMode = "AcquireAndFound", AutoSynergyDeals = true, SynergyMaxBudgetPct = 0.50,
-            AutoFundSubs = true, SubFundMode = "SmartScale", AutoCycleSubs = true,
-            AutoTakeLoan = true, LoanTargetPct = 0.95, SmartGradualRepay = true, GradualRepayPct = 0.20, GradualRepayEveryTicks = 8, AutoRepayLoan = false,
-            AutoDebtKite = false, KiteTargetCash = 25000000000, KiteAutoFinance = true, KiteAutoNpcArbitrage = false, KiteAutoUnwind = true,
+            AutoContracts = true, SubContractMode = "SafeSurplus", AutoResearch = false,
+            AutoBoardroom = true, KeepDirectorMood = false, AutoRivalAction = false,
+            AutoBuySubs = false, SubBuyMode = "AcquireAndFound", AutoSynergyDeals = false, SynergyMaxBudgetPct = 0.50,
+            AutoFundSubs = false, SubFundMode = "SmartScale", AutoCycleSubs = false,
+            AutoRepayLoan = true,
             AutoIPO = false, IPOFloatPct = 0.10, IPOTimingMode = "MaxValuation",
-            AutoStocks = true, StockUseCurve = true, StockParkSavings = true, StockIdleSweep = true, SubAutoStocks = true, StockAllocPct = 0.35, StockBuyDipPct = 0.90, StockMinProfitPct = 0.03,
-            AutoMegaproject = true, AutoSellEmpire = true, AutoSellEmpireMode = "Fast1", LegacyTargetPts = 100, AutoSwitchEndgameAtCap = true, AutoRaceReset = false,
-        },
-    },
-    {
-        name = "Preset 4: 🤝 Leveraged Alt Feeder (Multi-Akun)",
-        short = "Khusus Akun Alt: Auto-Create HQ ME -> IPO 50% Termurah ($1M) -> Kite + Instant T6 bikin saham Main meledak!",
-        desc = "Dirancang khusus untuk akun pendamping. Otomatis membuat perusahaan di HQ Middle East (pajak 15%), langsung GoPublic 50% di valuasi termurah ($1M) agar akun utama borong 50% float semurah mungkin, lalu menggenjot profit T6 & Debt-Kiting Blitz supaya valuasi saham Alt di akun Main meledak ratusan kali lipat!",
-        values = {
-            LoopDelay = 1.4, ReservePct = 0.00,
-            AutoCreateCompany = true, AutoDailyGoals = true, AutoFreeRewards = true, BuffStackClubWarp = true, AutoAds = false, AutoDeclineDuel = true, AntiAFK = true,
-            AutoBuild = true, AutoBuildMode = "Smart", AutoCoLocate = true, AutoReplaceOld = true, AutoUpgrade = true, AutoPropertyArbitrage = true,
-            AutoPricing = true, PriceMode = "Auto",
-            AutoContracts = true, SubContractMode = "SafeSurplus", AutoResearch = true,
-            AutoBoardroom = true, KeepDirectorMood = true, AutoRivalAction = true,
-            AutoBuySubs = true, SubBuyMode = "AcquireAndFound", AutoSynergyDeals = true, SynergyMaxBudgetPct = 0.50,
-            AutoFundSubs = true, SubFundMode = "SmartScale", AutoCycleSubs = true,
-            AutoTakeLoan = true, LoanTargetPct = 0.95, SmartGradualRepay = false, GradualRepayPct = 0.20, GradualRepayEveryTicks = 8, AutoRepayLoan = false,
-            AutoDebtKite = true, KiteTargetCash = 25000000000, KiteAutoFinance = true, KiteAutoNpcArbitrage = false, KiteAutoUnwind = true,
-            AutoIPO = true, IPOFloatPct = 0.50, IPOTimingMode = "ProxyLowVal",
-            AutoStocks = false, StockUseCurve = true, StockParkSavings = false, StockIdleSweep = false, SubAutoStocks = false, StockAllocPct = 0.20, StockBuyDipPct = 0.90, StockMinProfitPct = 0.05,
-            AutoMegaproject = true, AutoSellEmpire = false, AutoSellEmpireMode = "Max24", LegacyTargetPts = 100, AutoSwitchEndgameAtCap = true, AutoRaceReset = false,
-        },
-    },
-    {
-        name = "Preset 5: 🛡️ Safe AFK Zero-Debt",
-        short = "AFK paling santai & aman: Tanpa utang & tanpa kiting (Auto-Repay ON), Reserve 10%, Zero-Loss Quant NPC.",
-        desc = "Mode AFK konservatif tanpa pinjaman bank & tanpa kiting (AutoRepayLoan ON, Reserve 10%). Operasional Co-Location, Zero-Leak supRatio Pricing, Kontrak Surplus aman, R&D ROI, Boardroom, Synergy 5/5, dan Zero-Loss NPC Trader tetap berjalan stabil dengan risiko nyaris nol.",
-        values = {
-            LoopDelay = 1.6, ReservePct = 0.10,
-            AutoCreateCompany = false, AutoDailyGoals = true, AutoFreeRewards = true, BuffStackClubWarp = true, AutoAds = false, AutoDeclineDuel = true, AntiAFK = true,
-            AutoBuild = true, AutoBuildMode = "Smart", AutoCoLocate = true, AutoReplaceOld = true, AutoUpgrade = true, AutoPropertyArbitrage = true,
-            AutoPricing = true, PriceMode = "Auto",
-            AutoContracts = true, SubContractMode = "SafeSurplus", AutoResearch = true,
-            AutoBoardroom = true, KeepDirectorMood = true, AutoRivalAction = true,
-            AutoBuySubs = true, SubBuyMode = "AcquireAndFound", AutoSynergyDeals = true, SynergyMaxBudgetPct = 0.40,
-            AutoFundSubs = true, SubFundMode = "MaxedOverflow", AutoCycleSubs = true,
-            AutoTakeLoan = false, LoanTargetPct = 0.50, SmartGradualRepay = false, GradualRepayPct = 0.20, GradualRepayEveryTicks = 8, AutoRepayLoan = true,
-            AutoDebtKite = false, KiteTargetCash = 25000000000, KiteAutoFinance = false, KiteAutoNpcArbitrage = false, KiteAutoUnwind = false,
-            AutoIPO = false, IPOFloatPct = 0.10, IPOTimingMode = "MaxValuation",
-            AutoStocks = true, StockUseCurve = true, StockParkSavings = true, StockIdleSweep = false, SubAutoStocks = true, StockAllocPct = 0.35, StockBuyDipPct = 0.90, StockMinProfitPct = 0.04,
-            AutoMegaproject = true, AutoSellEmpire = true, AutoSellEmpireMode = "Fast1", LegacyTargetPts = 100, AutoSwitchEndgameAtCap = true, AutoRaceReset = false,
-        },
-    },
-    {
-        name = "Preset 6: 🌐 Whale Borong Semua Player + Server Hop",
-        short = "KHUSUS BORONG SEMUA PLAYER: Auto Borong Saham Semua Player + Server Hop unik + Tanpa Reset + Kite $150B!",
-        desc = "Mode Whale pemburu saham seluruh server! AutoSellEmpire OFF (portofolio saham player tidak pernah ter-wipe), Debt-Kiting $150B + 7 Prsh T6 untuk suplai kas tak terbatas, otomatis borong SEMUA saham player di server sampai float = 0, lalu Server Hop ke server baru yang belum pernah dikunjungi secara otomatis!",
-        values = {
-            LoopDelay = 1.2, ReservePct = 0.00,
-            AutoCreateCompany = false, AutoDailyGoals = true, AutoFreeRewards = true, BuffStackClubWarp = true, AutoAds = false, AutoDeclineDuel = true, AntiAFK = true,
-            AutoBuild = true, AutoBuildMode = "Smart", AutoCoLocate = true, AutoReplaceOld = true, AutoUpgrade = true, AutoPropertyArbitrage = true,
-            AutoPricing = true, PriceMode = "Auto",
-            AutoContracts = true, SubContractMode = "SafeSurplus", AutoResearch = true,
-            AutoBoardroom = true, KeepDirectorMood = true, AutoRivalAction = true,
-            AutoBuySubs = true, SubBuyMode = "AcquireAndFound", AutoSynergyDeals = true, SynergyMaxBudgetPct = 0.50,
-            AutoFundSubs = true, SubFundMode = "SmartScale", AutoCycleSubs = true,
-            AutoTakeLoan = true, LoanTargetPct = 0.95, SmartGradualRepay = false, GradualRepayPct = 0.20, GradualRepayEveryTicks = 8, AutoRepayLoan = false,
-            AutoDebtKite = true, KiteTargetCash = 150000000000, KiteAutoFinance = true, KiteAutoNpcArbitrage = true, KiteAutoUnwind = true,
-            AutoIPO = false, IPOFloatPct = 0.10, IPOTimingMode = "MaxValuation",
-            AutoStocks = true, StockUseCurve = true, StockParkSavings = true, StockIdleSweep = true, SubAutoStocks = true, StockAllocPct = 0.35, StockBuyDipPct = 0.90, StockMinProfitPct = 0.03,
-            ProxyAllocPct = 1.00, AutoSweepAllPlayers = true, ProxySkipBiggerThanSelf = true,
-            AutoMegaproject = true, AutoSellEmpire = false, AutoSellEmpireMode = "Max24", LegacyTargetPts = 100, AutoSwitchEndgameAtCap = true, AutoRaceReset = false,
+            AutoStocks = false, StockUseCurve = true, StockParkSavings = false, StockIdleSweep = false, SubAutoStocks = false, StockAllocPct = 0.55, StockBuyDipPct = 0.92, StockMinProfitPct = 0.025,
+            AutoBuyProxy = true, ProxyAllocPct = 1.00, AutoSweepAllPlayers = true, ProxySkipBiggerThanSelf = true,
+            AutoMegaproject = false, AutoSellEmpire = false, AutoSellEmpireMode = "Max24", LegacyTargetPts = 100, AutoSwitchEndgameAtCap = true, AutoRaceReset = false,
         },
     },
 }
 
 function UI.syncPostChange(changedKey)
-    if (Settings.AutoTakeLoan or Settings.AutoDebtKite) and Settings.AutoRepayLoan then
-        if changedKey == "AutoRepayLoan" then
-            Settings.AutoTakeLoan = false
-            Settings.AutoDebtKite = false
-            if Controls.AutoTakeLoan then pcall(Controls.AutoTakeLoan.set, false, false) end
-            if Controls.AutoDebtKite then pcall(Controls.AutoDebtKite.set, false, false) end
-        else
-            Settings.AutoRepayLoan = false
-            if Controls.AutoRepayLoan then pcall(Controls.AutoRepayLoan.set, false, false) end
-        end
-    end
     if not Settings.KeepDirectorMood then
         State.DirectorCashFloor = 0
         State.DirectorNoDebt = false
@@ -4606,7 +4590,6 @@ function UI.syncPostChange(changedKey)
     if type(ServerHop.updateStatusUI) == "function" then pcall(ServerHop.updateStatusUI) end
     if type(Visualizer.syncButtons) == "function" then pcall(Visualizer.syncButtons) end
     if State.Latest then
-        if type(Kite.refreshStatusUI) == "function" then pcall(Kite.refreshStatusUI, State.Latest) end
         if type(UI.refreshTelemetry) == "function" then pcall(UI.refreshTelemetry, State.Latest) end
     end
 end
@@ -4614,8 +4597,8 @@ end
 function UI.applyPreset(preset)
     if type(preset) ~= "table" or type(preset.values) ~= "table" then return end
     State.IsLoadingConfig = true
-    State.KiteStalled = false
     State.SweepEmptyConfirms = 0
+    table.clear(State.SubNpcDrained)
     State.ActivePreset = tostring(preset.name or "Custom")
     for k, v in pairs(preset.values) do
         if Settings[k] ~= nil then
@@ -4767,7 +4750,7 @@ do
     mk("TextLabel", {
         BackgroundTransparency = 1, Position = UDim2.fromOffset(30, 0), Size = UDim2.new(1, -265, 1, 0),
         Font = Enum.Font.GothamBold, TextSize = 14, TextColor3 = Theme.Text,
-        TextXAlignment = Enum.TextXAlignment.Left, Text = "NEXUS CORP HUB · v3.0 HEDGE-FUND",
+        TextXAlignment = Enum.TextXAlignment.Left, Text = "NEXUS CORP HUB · v4.0 PURE QUANT (NO DEBT)",
     }, TopBar)
 
     local TopBtns = mk("Frame", {
@@ -5071,7 +5054,7 @@ do
         mk("TextLabel", {
             LayoutOrder = 1, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 16),
             Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = Theme.Accent,
-            TextXAlignment = Enum.TextXAlignment.Left, Text = "1-CLICK STRATEGY PRESETS (6 MODE ORISINAL)",
+            TextXAlignment = Enum.TextXAlignment.Left, Text = "1-CLICK STRATEGY PRESETS (3 MODE QUANT · 100% NO DEBT)",
         }, PresetCard)
 
         local selectedIdx = 1
@@ -5235,40 +5218,25 @@ do
     -- ========================================================================
     local PgMkt = tabPages.Market
     do
-        local s1 = addSection(PgMkt, "Bank Credit, Debt-Kiting & IPO")
-        addToggle(s1, "AutoTakeLoan", "Smart Credit Leverage", "Pinjam kredit aman saat net profit menutup bunga dengan nyaman")
-        addCycle(s1, "LoanTargetPct", "Target Credit Limit", { 0.50, 0.75, 0.90, 0.95, 1.00 }, function(v) return string.format("%.0f%% Limit", v * 100) end)
-        addToggle(s1, "SmartGradualRepay", "Smart Gradual Repay", "Cicil utang berkala tiap beberapa tick agar finansial sehat")
-        addToggle(s1, "AutoRepayLoan", "Zero-Debt Auto Repay", "Lunasi seluruh utang bank (otomatis mematikan TakeLoan & Kite)")
-        addToggle(s1, "AutoDebtKite", "⚡ Hedge-Fund Debt-Kiting Blitz", "Gulung kredit antar >=3 prsh (Anti-Spin 3-Hop + Anti-Overdraft Shield)")
-        addCycle(s1, "KiteTargetCash", "Target Kas Kiting", { 1000000000, 25000000000, 150000000000, 1000000000000, 25000000000000 }, function(v) return Util.money(v) end)
-        addToggle(s1, "KiteAutoFinance", "Kite Auto-Snowball Finance R&D", "Kejar Finance Lv 10 (80% limit kredit, bunga cuma 0.08%/tick)")
-        addToggle(s1, "KiteAutoNpcArbitrage", "Kite -> Leveraged NPC Arbitrage", "Langsung putar modal kiting ke Top-2 saham NPC pasti naik")
-        addToggle(s1, "KiteAutoUnwind", "Kite Auto-Unwind Utang", "Lunasi utang seluruh grup otomatis saat kas > 1.12x total utang")
-        UI.KiteStatus = mk("TextLabel", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, Font = Enum.Font.Code, TextSize = 11, TextColor3 = Theme.Amber, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, Text = State.KiteSummary }, s1)
-        addButton(s1, "⚡ Jalankan Debt-Kiting Blitz Sekarang", Theme.Amber, function()
+        local s1 = addSection(PgMkt, "Bank (100% No Debt) & IPO")
+        addToggle(s1, "AutoRepayLoan", "Zero-Debt Auto Repay (100% No Debt)", "Otomatis melunasi seluruh sisa utang bank hingga $0 (tanpa pinjaman)")
+        addButton(s1, "🧹 Lunasi Utang Semua Perusahaan (100% Zero Debt)", Theme.CardDark, function()
             task.spawn(function()
                 local st = Util.freshState()
-                if st then Kite.runBlitz(st, true) end
-            end)
-        end)
-        addButton(s1, "🧹 Unwind / Lunasi Utang Semua Perusahaan", Theme.CardDark, function()
-            task.spawn(function()
-                local st = Util.freshState()
-                if st then Kite.unwindDebt(st, true) end
+                if st then Engine.repayAllGroupDebt(st) end
             end)
         end)
         addToggle(s1, "AutoIPO", "Auto GoPublic (IPO)", "GoPublic otomatis sesuai timing pilihan")
         addCycle(s1, "IPOTimingMode", "IPO Timing Mode", { "MaxValuation", "Instant", "ProxyLowVal" })
         addCycle(s1, "IPOFloatPct", "IPO Float %", { 0.10, 0.25, 0.50 }, function(v) return string.format("%.0f%% Float", v * 100) end)
 
-        local s2 = addSection(PgMkt, "Stock Market (15-Tick Curve + Idle Sweep)")
-        addToggle(s2, "AutoStocks", "Auto Trade NPC Stocks", "Beli Top-2 saham NPC tercepat naik & jual tepat di puncak")
+        local s2 = addSection(PgMkt, "Quant Stock Market (15-Tick Curve + 7x Compounding)")
+        addToggle(s2, "AutoStocks", "Auto Trade NPC Stocks (Quant)", "Beli Top-2 saham NPC tercepat naik & jual tepat di puncak tanpa pernah jual rugi")
         addToggle(s2, "StockUseCurve", "Use Exact 15-Tick Curve", "Cari puncak & rate-of-return/tick tertinggi (otomatis rotasi)")
         addToggle(s2, "StockParkSavings", "Park Savings & Auto-Cairkan", "Parkir kas menabung 90% ke saham naik & cairkan saat target siap")
-        addToggle(s2, "StockIdleSweep", "90% Idle Cash Sweep (Maxed)", "Putar 90% kas menganggur di saham saat perusahaan sudah maxed")
-        addToggle(s2, "SubAutoStocks", "Subsidiaries Also Trade", "Aktifkan trading saham NPC di seluruh Subsidiary (7x paralel)")
-        addCycle(s2, "StockAllocPct", "Alokasi Kas Saham", { 0.20, 0.35, 0.55, 0.70, 0.80, 0.85 }, function(v) return string.format("%.0f%% Cash", v * 100) end)
+        addToggle(s2, "StockIdleSweep", "95% Idle Cash Sweep (Maxed)", "Putar 95% kas menganggur di saham saat perusahaan sudah maxed")
+        addToggle(s2, "SubAutoStocks", "Subsidiaries Also Trade (7x)", "Aktifkan trading saham NPC Quant di seluruh Subsidiary (Group A-Z)")
+        addCycle(s2, "StockAllocPct", "Alokasi Kas Saham", { 0.20, 0.35, 0.55, 0.70, 0.85, 0.95 }, function(v) return string.format("%.0f%% Cash", v * 100) end)
         addCycle(s2, "StockMinProfitPct", "Min Profit Take", { 0.025, 0.03, 0.04, 0.05, 0.08 }, function(v) return string.format("+%.1f%%", v * 100) end)
         local s3 = addSection(PgMkt, "Saham Player Aktif (Live Picker & Anti-Reset Sniper)")
         addToggle(s3, "AutoBuyProxy", "Auto-Buy Saham Player (Snipe 1.5s & Kebal Reset)", "Tetap auto-beli sesuai nama/UserId walau target SellEmpire & ganti nama (jalan walau NPC OFF)", function()
@@ -5675,6 +5643,7 @@ do
         Header = Color3.fromRGB(17, 20, 29),
         Stroke = Color3.fromRGB(44, 52, 70),
         Accent = Color3.fromRGB(86, 165, 255),
+        Cyan   = Color3.fromRGB(56, 212, 232),
         Green  = Color3.fromRGB(28, 200, 134),
         Amber  = Color3.fromRGB(250, 186, 46),
         Red    = Color3.fromRGB(238, 76, 86),
@@ -5735,7 +5704,7 @@ do
     TitleLbl.TextColor3 = VC.Text
     TitleLbl.TextXAlignment = Enum.TextXAlignment.Left
     TitleLbl.TextTruncate = Enum.TextTruncate.AtEnd
-    TitleLbl.Text = "NEXUS CORP HUB · v3.0 HEDGE-FUND (AFK FULLSCREEN)"
+    TitleLbl.Text = "NEXUS CORP HUB · v4.0 PURE QUANT · 100% NO DEBT (AFK FULLSCREEN)"
     addScaleConstraint(TitleLbl, 18, 36)
     TitleLbl.Parent = Header
 
@@ -5810,7 +5779,7 @@ do
     Body.BackgroundTransparency = 1
     Body.Parent = Root
 
-    -- ROW 2: 4 BIG PROPORTIONAL KPI CARDS (23% of Body height)
+    -- ROW 2: 5 BIG PROPORTIONAL KPI CARDS (23% of Body height)
     local KpiRow = Instance.new("Frame")
     KpiRow.Position = UDim2.fromScale(0, 0)
     KpiRow.Size = UDim2.new(1, 0, 0.23, -8)
@@ -5818,12 +5787,12 @@ do
     KpiRow.Parent = Body
     local kl = Instance.new("UIListLayout")
     kl.FillDirection = Enum.FillDirection.Horizontal
-    kl.Padding = UDim.new(0, 14)
+    kl.Padding = UDim.new(0, 12)
     kl.Parent = KpiRow
 
     local function kpiCard(title, col)
         local card = Instance.new("Frame")
-        card.Size = UDim2.new(0.25, -11, 1, 0)
+        card.Size = UDim2.new(0.20, -10, 1, 0)
         card.Parent = KpiRow
         styleCard(card, VC.Card)
 
@@ -5835,7 +5804,7 @@ do
         t.TextColor3 = VC.Muted
         t.TextXAlignment = Enum.TextXAlignment.Left
         t.Text = title
-        addScaleConstraint(t, 14, 24)
+        addScaleConstraint(t, 13, 22)
         t.Parent = card
 
         local val = Instance.new("TextLabel")
@@ -5846,7 +5815,7 @@ do
         val.TextColor3 = col
         val.TextXAlignment = Enum.TextXAlignment.Left
         val.Text = "--"
-        addScaleConstraint(val, 24, 76)
+        addScaleConstraint(val, 22, 68)
         val.Parent = card
 
         local sub = Instance.new("TextLabel")
@@ -5858,16 +5827,17 @@ do
         sub.TextXAlignment = Enum.TextXAlignment.Left
         sub.TextTruncate = Enum.TextTruncate.AtEnd
         sub.Text = "--"
-        addScaleConstraint(sub, 14, 24)
+        addScaleConstraint(sub, 13, 22)
         sub.Parent = card
 
         return val, sub
     end
 
-    local VWorth, VRank = kpiCard("GROUP NET WORTH", VC.Accent)
-    local VCash, VDebt  = kpiCard("ACTIVE CASH", VC.Green)
-    local VNet, VTick   = kpiCard("NET PROFIT / TICK", VC.Amber)
-    local VLeg, VMega   = kpiCard("LEGACY & MEGAPROJECTS", VC.Purple)
+    local VWorth, VRank    = kpiCard("GROUP NET WORTH", VC.Accent)
+    local VCash, VDebt     = kpiCard("ACTIVE CASH", VC.Green)
+    local VNet, VTick      = kpiCard("NET PROFIT / TICK", VC.Amber)
+    local VStock, VStockSub = kpiCard("TOTAL SAHAM", VC.Cyan)
+    local VLeg, VMega      = kpiCard("LEGACY & MEGAPROJECTS", VC.Purple)
 
     -- ROW 3: LIVE ACTIVITY & PROGRESS BAR (19% of Body height)
     local ActBox = Instance.new("Frame")
@@ -5932,10 +5902,10 @@ do
     BottomRow.BackgroundTransparency = 1
     BottomRow.Parent = Body
 
-    -- Left Panel (44%): Group, Subsidiaries, Directors & Portfolio Summary
+    -- Left Panel (50%): Group, Subsidiaries, Directors & Full Stock Portfolio Summary
     local GroupBox = Instance.new("Frame")
     GroupBox.Position = UDim2.fromScale(0, 0)
-    GroupBox.Size = UDim2.new(0.44, -7, 1, 0)
+    GroupBox.Size = UDim2.new(0.50, -7, 1, 0)
     GroupBox.Parent = BottomRow
     styleCard(GroupBox, VC.Card)
 
@@ -5946,7 +5916,7 @@ do
     GrpTitle.TextSize = 20
     GrpTitle.TextColor3 = VC.Accent
     GrpTitle.TextXAlignment = Enum.TextXAlignment.Left
-    GrpTitle.Text = "GROUP EMPIRE · BOARDROOM · PORTFOLIO"
+    GrpTitle.Text = "GROUP EMPIRE · BOARDROOM · PORTFOLIO SAHAM"
     GrpTitle.Parent = GroupBox
 
     local GrpScroll = Instance.new("ScrollingFrame")
@@ -5973,11 +5943,602 @@ do
     VGroupInfo.Text = "Memuat data grup..."
     VGroupInfo.Parent = GrpScroll
 
-    -- Right Panel (56%): Live Activity Logs (Big Crisp Readable Font for 2K/4K!)
+    -- Right Column (50%): Top Interactive Trade History Chart (56%) + Bottom Live Logs (44%)
+    local RightCol = Instance.new("Frame")
+    RightCol.Position = UDim2.new(0.50, 7, 0, 0)
+    RightCol.Size = UDim2.new(0.50, -7, 1, 0)
+    RightCol.BackgroundTransparency = 1
+    RightCol.Parent = BottomRow
+
+    local ChartBox = Instance.new("Frame")
+    ChartBox.Position = UDim2.fromScale(0, 0)
+    ChartBox.Size = UDim2.new(1, 0, 0.56, -6)
+    ChartBox.Parent = RightCol
+    styleCard(ChartBox, VC.Card)
+
+    local ChartHdr = Instance.new("Frame")
+    ChartHdr.BackgroundTransparency = 1
+    ChartHdr.Size = UDim2.new(1, 0, 0, 30)
+    ChartHdr.Parent = ChartBox
+
+    local ChartTitle = Instance.new("TextLabel")
+    ChartTitle.BackgroundTransparency = 1
+    ChartTitle.Size = UDim2.new(1, -260, 1, 0)
+    ChartTitle.Font = Enum.Font.GothamBold
+    ChartTitle.TextSize = 18
+    ChartTitle.TextColor3 = VC.Cyan
+    ChartTitle.TextXAlignment = Enum.TextXAlignment.Left
+    ChartTitle.TextTruncate = Enum.TextTruncate.AtEnd
+    ChartTitle.Text = "📈 GRAFIK HISTORY TRADE"
+    ChartTitle.Parent = ChartHdr
+
+    local ChartBtnWrap = Instance.new("Frame")
+    ChartBtnWrap.BackgroundTransparency = 1
+    ChartBtnWrap.AnchorPoint = Vector2.new(1, 0.5)
+    ChartBtnWrap.Position = UDim2.new(1, 0, 0.5, 0)
+    ChartBtnWrap.Size = UDim2.fromOffset(256, 26)
+    ChartBtnWrap.Parent = ChartHdr
+    local cbl = Instance.new("UIListLayout")
+    cbl.FillDirection = Enum.FillDirection.Horizontal
+    cbl.HorizontalAlignment = Enum.HorizontalAlignment.Right
+    cbl.VerticalAlignment = Enum.VerticalAlignment.Center
+    cbl.Padding = UDim.new(0, 6)
+    cbl.Parent = ChartBtnWrap
+
+    local chartMode = "PROFIT" -- "PROFIT" | "SAHAM" | "TRADES"
+    local hoveredIdx = nil
+    local chartButtons = {}
+    local renderChartFn = nil
+
+    local function makeChartBtn(modeKey, label, baseW, cb)
+        local b = Instance.new("TextButton")
+        b.Size = UDim2.fromOffset(baseW, 24)
+        b.BackgroundColor3 = Color3.fromRGB(32, 38, 52)
+        b.BorderSizePixel = 0
+        b.Font = Enum.Font.GothamBold
+        b.TextSize = 12
+        b.TextColor3 = VC.Text
+        b.Text = label
+        b.Parent = ChartBtnWrap
+        local cr = Instance.new("UICorner"); cr.CornerRadius = UDim.new(0, 6); cr.Parent = b
+        Util.addConn(b.Activated:Connect(cb))
+        table.insert(chartButtons, { key = modeKey, btn = b, baseW = baseW })
+        return b
+    end
+
+    makeChartBtn("PROFIT", "PROFIT", 66, function()
+        chartMode = "PROFIT"; hoveredIdx = nil
+        if renderChartFn then renderChartFn() end
+    end)
+    makeChartBtn("SAHAM", "SAHAM", 66, function()
+        chartMode = "SAHAM"; hoveredIdx = nil
+        if renderChartFn then renderChartFn() end
+    end)
+    makeChartBtn("TRADES", "PER TRADE", 82, function()
+        chartMode = "TRADES"; hoveredIdx = nil
+        if renderChartFn then renderChartFn() end
+    end)
+    makeChartBtn("RESET", "↺", 28, function()
+        table.clear(State.TradeHistory)
+        table.clear(State.SellHistory)
+        State.StockRealizedProfit = 0
+        State.StockTradesSold = 0
+        State.StockWins = 0
+        State.LastChartSampleAt = 0
+        hoveredIdx = nil
+        if renderChartFn then renderChartFn() end
+    end)
+
+    local ChartStats = Instance.new("TextLabel")
+    ChartStats.BackgroundTransparency = 1
+    ChartStats.Position = UDim2.fromOffset(0, 32)
+    ChartStats.Size = UDim2.new(1, 0, 0, 20)
+    ChartStats.Font = Enum.Font.Code
+    ChartStats.TextSize = 13
+    ChartStats.TextColor3 = VC.Sub
+    ChartStats.TextXAlignment = Enum.TextXAlignment.Left
+    ChartStats.TextTruncate = Enum.TextTruncate.AtEnd
+    ChartStats.Text = "Arahkan mouse / klik grafik untuk detail tiap trade..."
+    ChartStats.Parent = ChartBox
+
+    local ChartBody = Instance.new("Frame")
+    ChartBody.BackgroundTransparency = 1
+    ChartBody.Position = UDim2.fromOffset(0, 56)
+    ChartBody.Size = UDim2.new(1, 0, 1, -76)
+    ChartBody.Parent = ChartBox
+
+    local YAxisCol = Instance.new("Frame")
+    YAxisCol.BackgroundTransparency = 1
+    YAxisCol.Size = UDim2.new(0, 74, 1, 0)
+    YAxisCol.Parent = ChartBody
+
+    local function makeAxisLbl(yScale, yAnchor)
+        local l = Instance.new("TextLabel")
+        l.BackgroundTransparency = 1
+        l.AnchorPoint = Vector2.new(0, yAnchor)
+        l.Position = UDim2.fromScale(0, yScale)
+        l.Size = UDim2.new(1, -4, 0, 18)
+        l.Font = Enum.Font.Code
+        l.TextSize = 12
+        l.TextColor3 = VC.Muted
+        l.TextXAlignment = Enum.TextXAlignment.Right
+        l.Text = "$0"
+        l.Parent = YAxisCol
+        return l
+    end
+    local YMaxLbl = makeAxisLbl(0.10, 0.5)
+    local YMidLbl = makeAxisLbl(0.50, 0.5)
+    local YMinLbl = makeAxisLbl(0.90, 0.5)
+
+    local PlotArea = Instance.new("Frame")
+    PlotArea.Position = UDim2.fromOffset(78, 0)
+    PlotArea.Size = UDim2.new(1, -78, 1, 0)
+    PlotArea.BackgroundColor3 = Color3.fromRGB(9, 11, 17)
+    PlotArea.BorderSizePixel = 0
+    PlotArea.ClipsDescendants = true
+    PlotArea.Parent = ChartBody
+    local plotC = Instance.new("UICorner"); plotC.CornerRadius = UDim.new(0, 8); plotC.Parent = PlotArea
+    local plotS = Instance.new("UIStroke"); plotS.Color = Color3.fromRGB(32, 38, 54); plotS.Thickness = 1; plotS.Parent = PlotArea
+
+    for _, gy in ipairs({ 0.10, 0.50, 0.90 }) do
+        local gl = Instance.new("Frame")
+        gl.Position = UDim2.fromScale(0, gy)
+        gl.Size = UDim2.new(1, 0, 0, 1)
+        gl.BackgroundColor3 = Color3.fromRGB(26, 32, 46)
+        gl.BorderSizePixel = 0
+        gl.ZIndex = 1
+        gl.Parent = PlotArea
+    end
+
+    local ZeroLine = Instance.new("Frame")
+    ZeroLine.Size = UDim2.new(1, 0, 0, 1)
+    ZeroLine.BackgroundColor3 = Color3.fromRGB(108, 120, 146)
+    ZeroLine.BackgroundTransparency = 0.25
+    ZeroLine.BorderSizePixel = 0
+    ZeroLine.ZIndex = 2
+    ZeroLine.Visible = false
+    ZeroLine.Parent = PlotArea
+
+    local EmptyChartLbl = Instance.new("TextLabel")
+    EmptyChartLbl.BackgroundTransparency = 1
+    EmptyChartLbl.Size = UDim2.fromScale(1, 1)
+    EmptyChartLbl.Font = Enum.Font.GothamSemibold
+    EmptyChartLbl.TextSize = 14
+    EmptyChartLbl.TextColor3 = VC.Muted
+    EmptyChartLbl.Text = "Menunggu history trade saham... (otomatis terisi saat saham aktif)"
+    EmptyChartLbl.ZIndex = 3
+    EmptyChartLbl.Parent = PlotArea
+
+    -- Object pools (60 segments/dots + 40 bars) for zero-lag 60 FPS rendering
+    local linePool1, linePool2, dotPool, barPool = {}, {}, {}, {}
+    local function getLine(pool, idx, z)
+        local f = pool[idx]
+        if not f then
+            f = Instance.new("Frame")
+            f.BorderSizePixel = 0
+            f.AnchorPoint = Vector2.new(0.5, 0.5)
+            f.ZIndex = z
+            f.Parent = PlotArea
+            pool[idx] = f
+        end
+        return f
+    end
+    local function getDot(idx)
+        local d = dotPool[idx]
+        if not d then
+            d = Instance.new("Frame")
+            d.BorderSizePixel = 0
+            d.AnchorPoint = Vector2.new(0.5, 0.5)
+            d.ZIndex = 6
+            local cr = Instance.new("UICorner"); cr.CornerRadius = UDim.new(1, 0); cr.Parent = d
+            d.Parent = PlotArea
+            dotPool[idx] = d
+        end
+        return d
+    end
+    local function getBar(idx)
+        local b = barPool[idx]
+        if not b then
+            b = Instance.new("Frame")
+            b.BorderSizePixel = 0
+            b.ZIndex = 5
+            local cr = Instance.new("UICorner"); cr.CornerRadius = UDim.new(0, 3); cr.Parent = b
+            b.Parent = PlotArea
+            barPool[idx] = b
+        end
+        return b
+    end
+
+    local Crosshair = Instance.new("Frame")
+    Crosshair.Size = UDim2.new(0, 1, 1, 0)
+    Crosshair.BackgroundColor3 = Color3.fromRGB(190, 206, 235)
+    Crosshair.BackgroundTransparency = 0.35
+    Crosshair.BorderSizePixel = 0
+    Crosshair.ZIndex = 12
+    Crosshair.Visible = false
+    Crosshair.Parent = PlotArea
+
+    local FocusDot = Instance.new("Frame")
+    FocusDot.Size = UDim2.fromOffset(10, 10)
+    FocusDot.AnchorPoint = Vector2.new(0.5, 0.5)
+    FocusDot.BackgroundColor3 = Color3.new(1, 1, 1)
+    FocusDot.BorderSizePixel = 0
+    FocusDot.ZIndex = 14
+    FocusDot.Visible = false
+    local fdc = Instance.new("UICorner"); fdc.CornerRadius = UDim.new(1, 0); fdc.Parent = FocusDot
+    local fds = Instance.new("UIStroke"); fds.Color = VC.Cyan; fds.Thickness = 2; fds.Parent = FocusDot
+    FocusDot.Parent = PlotArea
+
+    local Tooltip = Instance.new("Frame")
+    Tooltip.AutomaticSize = Enum.AutomaticSize.XY
+    Tooltip.Size = UDim2.fromOffset(0, 0)
+    Tooltip.BackgroundColor3 = Color3.fromRGB(16, 20, 30)
+    Tooltip.BackgroundTransparency = 0.06
+    Tooltip.BorderSizePixel = 0
+    Tooltip.ZIndex = 18
+    Tooltip.Visible = false
+    Tooltip.Parent = PlotArea
+    local ttc = Instance.new("UICorner"); ttc.CornerRadius = UDim.new(0, 7); ttc.Parent = Tooltip
+    local tts = Instance.new("UIStroke"); tts.Color = VC.Cyan; tts.Thickness = 1.2; tts.Parent = Tooltip
+    local ttp = Instance.new("UIPadding")
+    ttp.PaddingTop = UDim.new(0, 5); ttp.PaddingBottom = UDim.new(0, 5)
+    ttp.PaddingLeft = UDim.new(0, 8); ttp.PaddingRight = UDim.new(0, 8)
+    ttp.Parent = Tooltip
+
+    local TooltipLbl = Instance.new("TextLabel")
+    TooltipLbl.BackgroundTransparency = 1
+    TooltipLbl.AutomaticSize = Enum.AutomaticSize.XY
+    TooltipLbl.Size = UDim2.fromOffset(0, 0)
+    TooltipLbl.Font = Enum.Font.Code
+    TooltipLbl.TextSize = 13
+    TooltipLbl.TextColor3 = VC.Text
+    TooltipLbl.TextXAlignment = Enum.TextXAlignment.Left
+    TooltipLbl.TextYAlignment = Enum.TextYAlignment.Top
+    TooltipLbl.ZIndex = 19
+    TooltipLbl.Text = ""
+    TooltipLbl.Parent = Tooltip
+
+    local HitOverlay = Instance.new("TextButton")
+    HitOverlay.BackgroundTransparency = 1
+    HitOverlay.Size = UDim2.fromScale(1, 1)
+    HitOverlay.Text = ""
+    HitOverlay.AutoButtonColor = false
+    HitOverlay.ZIndex = 20
+    HitOverlay.Parent = PlotArea
+
+    local TimeAxis = Instance.new("Frame")
+    TimeAxis.BackgroundTransparency = 1
+    TimeAxis.Position = UDim2.new(0, 78, 1, -18)
+    TimeAxis.Size = UDim2.new(1, -78, 0, 18)
+    TimeAxis.Parent = ChartBox
+
+    local function makeTimeLbl(xScale, align)
+        local l = Instance.new("TextLabel")
+        l.BackgroundTransparency = 1
+        l.Position = UDim2.fromScale(xScale, 0)
+        l.Size = UDim2.new(0.34, 0, 1, 0)
+        l.Font = Enum.Font.Code
+        l.TextSize = 11
+        l.TextColor3 = VC.Muted
+        l.TextXAlignment = align
+        l.Text = ""
+        l.Parent = TimeAxis
+        return l
+    end
+    local TStartLbl = makeTimeLbl(0, Enum.TextXAlignment.Left)
+    local TMidLbl   = makeTimeLbl(0.33, Enum.TextXAlignment.Center)
+    local TEndLbl   = makeTimeLbl(0.66, Enum.TextXAlignment.Right)
+
+    local lastPlottedCoords = {}
+    local function fmtSignedVal(n)
+        n = tonumber(n) or 0
+        return (n >= 0 and "+" or "") .. Util.money(n)
+    end
+
+    local function updateHoverOverlay()
+        local item = hoveredIdx and lastPlottedCoords[hoveredIdx] or nil
+        if not item then
+            Crosshair.Visible = false
+            FocusDot.Visible = false
+            Tooltip.Visible = false
+            return
+        end
+        local pw = math.max(1, PlotArea.AbsoluteSize.X)
+        local ph = math.max(1, PlotArea.AbsoluteSize.Y)
+        Crosshair.Position = UDim2.fromOffset(math.floor(item.x), 0)
+        Crosshair.Visible = true
+        FocusDot.Position = UDim2.fromOffset(math.floor(item.x), math.floor(item.y))
+        FocusDot.Visible = true
+
+        local r = item.rec
+        local evTag = (r.ev == "SELL") and ("JUAL " .. r.sym)
+            or ((r.ev == "BUY") and ("BELI " .. r.sym) or "HOLD / LIVE")
+        local lines = { string.format("%s · %s", tostring(r.timeStr or "--"), evTag) }
+        if r.ev == "SELL" then
+            table.insert(lines, string.format("Hasil Trade : %s (Jual %s)", fmtSignedVal(r.pnl), Util.money(r.amt)))
+        elseif r.ev == "BUY" then
+            table.insert(lines, string.format("Beli Saham  : %s", Util.money(r.amt)))
+        end
+        table.insert(lines, string.format("Total Saham : %s", Util.money(r.totalVal)))
+        table.insert(lines, string.format("Alokasi     : %s", Util.money(r.totalCost)))
+        table.insert(lines, string.format("Untung Hold : %s | Cair: %s", fmtSignedVal(r.unrealized), fmtSignedVal(r.realized)))
+        TooltipLbl.Text = table.concat(lines, "\n")
+
+        local ttW = math.max(180, Tooltip.AbsoluteSize.X)
+        local ttH = math.max(88, Tooltip.AbsoluteSize.Y)
+        local flipLeft = (item.x + 12 + ttW) > (pw - 6)
+        Tooltip.AnchorPoint = Vector2.new(flipLeft and 1 or 0, 0)
+        local tx = flipLeft
+            and math.clamp(item.x - 12, math.min(pw - 6, ttW + 6), pw - 6)
+            or math.clamp(item.x + 12, 6, math.max(6, pw - ttW - 6))
+        local ty = math.clamp(item.y - math.floor(ttH * 0.5), 6, math.max(6, ph - ttH - 6))
+        Tooltip.Position = UDim2.fromOffset(math.floor(tx), math.floor(ty))
+        Tooltip.Visible = true
+    end
+
+    local function scrubAtX(absX)
+        local n = #lastPlottedCoords
+        if n == 0 then return end
+        local rx = absX - PlotArea.AbsolutePosition.X
+        local bestIdx, bestDist = 1, math.huge
+        for i = 1, n do
+            local d = math.abs(lastPlottedCoords[i].x - rx)
+            if d < bestDist then bestDist = d; bestIdx = i end
+        end
+        hoveredIdx = bestIdx
+        updateHoverOverlay()
+    end
+
+    Util.addConn(HitOverlay.InputChanged:Connect(function(inp)
+        if inp.UserInputType == Enum.UserInputType.MouseMovement then
+            scrubAtX(inp.Position.X)
+        end
+    end))
+    Util.addConn(HitOverlay.InputBegan:Connect(function(inp)
+        if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+            scrubAtX(inp.Position.X)
+        end
+    end))
+    Util.addConn(HitOverlay.MouseLeave:Connect(function()
+        hoveredIdx = nil
+        updateHoverOverlay()
+    end))
+
+    local function hidePools()
+        for _, f in ipairs(linePool1) do f.Visible = false end
+        for _, f in ipairs(linePool2) do f.Visible = false end
+        for _, f in ipairs(dotPool) do f.Visible = false end
+        for _, f in ipairs(barPool) do f.Visible = false end
+        ZeroLine.Visible = false
+    end
+
+    local function placeSeg(pool, idx, x1, y1, x2, y2, col, thick, z)
+        local seg = getLine(pool, idx, z)
+        local dx, dy = x2 - x1, y2 - y1
+        local dist = math.sqrt(dx * dx + dy * dy)
+        seg.Position = UDim2.fromOffset((x1 + x2) * 0.5, (y1 + y2) * 0.5)
+        seg.Size = UDim2.fromOffset(math.max(2, dist + 1.5), thick)
+        seg.Rotation = math.deg(math.atan2(dy, dx))
+        seg.BackgroundColor3 = col
+        seg.Visible = true
+    end
+
+    local function renderChart()
+        for _, info in ipairs(chartButtons) do
+            if info.key == "RESET" then
+                info.btn.BackgroundColor3 = Color3.fromRGB(48, 36, 42)
+                info.btn.TextColor3 = VC.Sub
+            elseif info.key == chartMode then
+                info.btn.BackgroundColor3 = (chartMode == "PROFIT") and VC.Green or ((chartMode == "SAHAM") and VC.Cyan or VC.Amber)
+                info.btn.TextColor3 = Color3.fromRGB(10, 12, 18)
+            else
+                info.btn.BackgroundColor3 = Color3.fromRGB(28, 34, 48)
+                info.btn.TextColor3 = VC.Sub
+            end
+        end
+
+        hidePools()
+        table.clear(lastPlottedCoords)
+
+        local pw = PlotArea.AbsoluteSize.X
+        local ph = PlotArea.AbsoluteSize.Y
+        if pw < 30 or ph < 24 then return end
+
+        local padX, padTop, padBot = 14, math.floor(ph * 0.10), math.floor(ph * 0.10)
+        local usableW = math.max(10, pw - padX * 2)
+        local usableH = math.max(10, ph - padTop - padBot)
+
+        local data = (chartMode == "TRADES") and State.SellHistory or State.TradeHistory
+        local n = #data
+        if n == 0 then
+            EmptyChartLbl.Visible = true
+            EmptyChartLbl.Text = (chartMode == "TRADES")
+                and "Belum ada transaksi SELL saham di sesi ini..."
+                or "Menunggu history trade saham... (otomatis terisi saat saham aktif)"
+            YMaxLbl.Text = "--"; YMidLbl.Text = "--"; YMinLbl.Text = "--"
+            TStartLbl.Text = ""; TMidLbl.Text = ""; TEndLbl.Text = ""
+            ChartStats.Text = "Arahkan mouse / klik grafik untuk detail tiap trade"
+            ChartStats.TextColor3 = VC.Sub
+            updateHoverOverlay()
+            return
+        end
+        EmptyChartLbl.Visible = false
+
+        TStartLbl.Text = tostring(data[1].timeStr or "")
+        TMidLbl.Text = (n >= 3) and tostring(data[math.ceil(n / 2)].timeStr or "") or ""
+        TEndLbl.Text = tostring(data[n].timeStr or "")
+
+        local function yFromVal(v, minV, maxV)
+            local span = math.max(1e-6, maxV - minV)
+            local norm = math.clamp((v - minV) / span, 0, 1)
+            return padTop + (1 - norm) * usableH
+        end
+
+        if chartMode == "TRADES" then
+            -- Bar chart per SELL trade
+            local minV, maxV = 0, 0
+            local bestV, sumV, wins = -math.huge, 0, 0
+            for i = 1, n do
+                local p = tonumber(data[i].pnl) or 0
+                if p < minV then minV = p end
+                if p > maxV then maxV = p end
+                if p > bestV then bestV = p end
+                if p > 0 then wins = wins + 1 end
+                sumV = sumV + p
+            end
+            if maxV == minV then maxV = maxV + 100 end
+            local pad = (maxV - minV) * 0.12
+            if minV < 0 then minV = minV - pad end
+            if maxV > 0 then maxV = maxV + pad end
+            YMaxLbl.Text = fmtSignedVal(maxV)
+            YMidLbl.Text = fmtSignedVal((maxV + minV) * 0.5)
+            YMinLbl.Text = fmtSignedVal(minV)
+
+            local zeroY = yFromVal(0, minV, maxV)
+            ZeroLine.Position = UDim2.fromOffset(0, math.floor(zeroY))
+            ZeroLine.Visible = true
+
+            local slotW = usableW / math.max(1, n)
+            local barW = math.clamp(math.floor(slotW * 0.68), 4, 28)
+            for i = 1, n do
+                local rec = data[i]
+                local p = tonumber(rec.pnl) or 0
+                local cx = padX + (i - 0.5) * slotW
+                local vy = yFromVal(p, minV, maxV)
+                local topY = math.min(vy, zeroY)
+                local h = math.max(3, math.abs(vy - zeroY))
+                local bar = getBar(i)
+                bar.Position = UDim2.fromOffset(math.floor(cx - barW * 0.5), math.floor(topY))
+                bar.Size = UDim2.fromOffset(barW, math.floor(h))
+                bar.BackgroundColor3 = (p >= 0) and VC.Green or VC.Red
+                bar.Visible = true
+                lastPlottedCoords[i] = { x = cx, y = vy, rec = rec }
+            end
+            local winPct = (n > 0) and (wins / n * 100) or 0
+            ChartStats.Text = string.format(
+                "Jual: %dx · Win %.0f%% · Total: %s · Terbaik: %s",
+                n, winPct, fmtSignedVal(sumV), fmtSignedVal(bestV == -math.huge and 0 or bestV)
+            )
+            ChartStats.TextColor3 = (sumV >= 0) and VC.Green or VC.Red
+        elseif chartMode == "SAHAM" then
+            -- Dual line: Cyan = Total Saham, Amber = Total Alokasi
+            local minV, maxV = math.huge, -math.huge
+            for i = 1, n do
+                local v1 = tonumber(data[i].totalVal) or 0
+                local v2 = tonumber(data[i].totalCost) or 0
+                if v1 < minV then minV = v1 end
+                if v2 < minV then minV = v2 end
+                if v1 > maxV then maxV = v1 end
+                if v2 > maxV then maxV = v2 end
+            end
+            if minV == math.huge then minV, maxV = 0, 100 end
+            if maxV <= minV then
+                local bump = math.max(100, math.abs(maxV) * 0.10)
+                minV = math.max(0, minV - bump)
+                maxV = maxV + bump
+            else
+                local pad = (maxV - minV) * 0.08
+                minV = math.max(0, minV - pad)
+                maxV = maxV + pad
+            end
+            YMaxLbl.Text = Util.money(maxV)
+            YMidLbl.Text = Util.money((maxV + minV) * 0.5)
+            YMinLbl.Text = Util.money(minV)
+
+            local px1, py1, px2, py2
+            for i = 1, n do
+                local rec = data[i]
+                local x = (n == 1) and (padX + usableW * 0.5) or (padX + ((i - 1) / (n - 1)) * usableW)
+                local yVal = yFromVal(tonumber(rec.totalVal) or 0, minV, maxV)
+                local yCost = yFromVal(tonumber(rec.totalCost) or 0, minV, maxV)
+                if i > 1 then
+                    placeSeg(linePool2, i - 1, px2, py2, x, yCost, VC.Amber, 2, 4)
+                    placeSeg(linePool1, i - 1, px1, py1, x, yVal, VC.Cyan, 2.5, 5)
+                end
+                local dot = getDot(i)
+                local dSz = (rec.ev == "SELL" or rec.ev == "BUY" or i == n) and 7 or 4
+                dot.Size = UDim2.fromOffset(dSz, dSz)
+                dot.Position = UDim2.fromOffset(x, yVal)
+                dot.BackgroundColor3 = (rec.ev == "SELL") and VC.Green or ((rec.ev == "BUY") and VC.Amber or VC.Cyan)
+                dot.Visible = true
+                lastPlottedCoords[i] = { x = x, y = yVal, rec = rec }
+                px1, py1, px2, py2 = x, yVal, x, yCost
+            end
+            local last = data[n]
+            ChartStats.Text = string.format(
+                "Cyan Saham: %s · Kuning Alokasi: %s · Selisih: %s",
+                Util.money(last.totalVal), Util.money(last.totalCost), fmtSignedVal(last.unrealized)
+            )
+            ChartStats.TextColor3 = VC.Sub
+        else
+            -- PROFIT mode: Cumulative Trade Profit Curve (Realized + Floating)
+            local minV, maxV = math.huge, -math.huge
+            for i = 1, n do
+                local v = tonumber(data[i].cumProfit) or 0
+                if v < minV then minV = v end
+                if v > maxV then maxV = v end
+            end
+            if minV == math.huge then minV, maxV = 0, 100 end
+            if maxV <= minV then
+                local bump = math.max(100, math.abs(maxV) * 0.15)
+                minV = minV - bump
+                maxV = maxV + bump
+            else
+                local pad = (maxV - minV) * 0.10
+                minV = minV - pad
+                maxV = maxV + pad
+            end
+            YMaxLbl.Text = fmtSignedVal(maxV)
+            YMidLbl.Text = fmtSignedVal((maxV + minV) * 0.5)
+            YMinLbl.Text = fmtSignedVal(minV)
+
+            if minV <= 0 and maxV >= 0 then
+                ZeroLine.Position = UDim2.fromOffset(0, math.floor(yFromVal(0, minV, maxV)))
+                ZeroLine.Visible = true
+            end
+
+            local lastVal = tonumber(data[n].cumProfit) or 0
+            local curveCol = (lastVal >= 0) and VC.Green or VC.Red
+            local prevX, prevY
+            for i = 1, n do
+                local rec = data[i]
+                local v = tonumber(rec.cumProfit) or 0
+                local x = (n == 1) and (padX + usableW * 0.5) or (padX + ((i - 1) / (n - 1)) * usableW)
+                local y = yFromVal(v, minV, maxV)
+                if i > 1 then
+                    placeSeg(linePool1, i - 1, prevX, prevY, x, y, curveCol, 2.5, 5)
+                end
+                local dot = getDot(i)
+                local isTrade = (rec.ev == "SELL" or rec.ev == "BUY")
+                local dSz = isTrade and 7 or ((i == n) and 6 or 4)
+                dot.Size = UDim2.fromOffset(dSz, dSz)
+                dot.Position = UDim2.fromOffset(x, y)
+                dot.BackgroundColor3 = (rec.ev == "SELL") and ((rec.pnl >= 0) and Color3.fromRGB(80, 255, 170) or VC.Red)
+                    or ((rec.ev == "BUY") and VC.Amber or curveCol)
+                dot.Visible = true
+                lastPlottedCoords[i] = { x = x, y = y, rec = rec }
+                prevX, prevY = x, y
+            end
+            local sold = tonumber(State.StockTradesSold) or 0
+            local winPct = (sold > 0) and ((tonumber(State.StockWins) or 0) / sold * 100) or 0
+            ChartStats.Text = string.format(
+                "Total Profit: %s · Cair: %s (%dx · Win %.0f%%) · Hold: %s",
+                fmtSignedVal(lastVal), fmtSignedVal(data[n].realized), sold, winPct, fmtSignedVal(data[n].unrealized)
+            )
+            ChartStats.TextColor3 = (lastVal >= 0) and VC.Green or VC.Red
+        end
+        updateHoverOverlay()
+    end
+    renderChartFn = renderChart
+    Util.addConn(PlotArea:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+        if State.VisualizerOpen then pcall(renderChart) end
+    end))
+
+    -- Bottom 44% of Right Column: Live Activity Logs
     local LogBox = Instance.new("Frame")
-    LogBox.Position = UDim2.new(0.44, 7, 0, 0)
-    LogBox.Size = UDim2.new(0.56, -7, 1, 0)
-    LogBox.Parent = BottomRow
+    LogBox.Position = UDim2.new(0, 0, 0.56, 6)
+    LogBox.Size = UDim2.new(1, 0, 0.44, -6)
+    LogBox.Parent = RightCol
     styleCard(LogBox, VC.Card)
 
     local LogTitle = Instance.new("TextLabel")
@@ -6055,6 +6616,45 @@ do
         LogScroll.Position = UDim2.fromOffset(0, titleH + 6)
         LogScroll.Size = UDim2.new(1, 0, 1, -(titleH + 6))
         VLog.TextSize = bodySz
+
+        local cHdrH = titleH + 4
+        local cStatH = math.floor(14 * sc) + 4
+        local cTimeH = math.floor(12 * sc) + 4
+        local cBtnH = math.floor(20 * sc)
+        local cBtnFont = math.floor(10.5 * sc)
+        local cBtnTotalW = 0
+        for _, info in ipairs(chartButtons) do
+            local bw = math.floor(info.baseW * (sc / 1.15))
+            info.btn.Size = UDim2.fromOffset(bw, cBtnH)
+            info.btn.TextSize = cBtnFont
+            cBtnTotalW = cBtnTotalW + bw + 6
+        end
+        ChartHdr.Size = UDim2.new(1, 0, 0, cHdrH)
+        ChartBtnWrap.Size = UDim2.fromOffset(cBtnTotalW + 4, cBtnH + 2)
+        ChartTitle.TextSize = titleSz
+        ChartTitle.Size = UDim2.new(1, -(cBtnTotalW + 12), 1, 0)
+        ChartStats.Position = UDim2.fromOffset(0, cHdrH + 2)
+        ChartStats.Size = UDim2.new(1, 0, 0, cStatH)
+        ChartStats.TextSize = math.floor(12 * sc)
+        local bodyTop = cHdrH + cStatH + 6
+        ChartBody.Position = UDim2.fromOffset(0, bodyTop)
+        ChartBody.Size = UDim2.new(1, 0, 1, -(bodyTop + cTimeH + 2))
+        local yAxisW = math.floor(68 * sc)
+        YAxisCol.Size = UDim2.new(0, yAxisW, 1, 0)
+        PlotArea.Position = UDim2.fromOffset(yAxisW + 4, 0)
+        PlotArea.Size = UDim2.new(1, -(yAxisW + 4), 1, 0)
+        TimeAxis.Position = UDim2.new(0, yAxisW + 4, 1, -cTimeH)
+        TimeAxis.Size = UDim2.new(1, -(yAxisW + 4), 0, cTimeH)
+        local axFont = math.floor(11 * sc)
+        YMaxLbl.TextSize = axFont; YMidLbl.TextSize = axFont; YMinLbl.TextSize = axFont
+        TStartLbl.TextSize = axFont; TMidLbl.TextSize = axFont; TEndLbl.TextSize = axFont
+        TooltipLbl.TextSize = math.floor(12 * sc)
+        EmptyChartLbl.TextSize = math.floor(13 * sc)
+        if State.VisualizerOpen and renderChartFn then
+            task.defer(function()
+                if State.VisualizerOpen and renderChartFn then pcall(renderChartFn) end
+            end)
+        end
     end
     Visualizer.applyScale()
 
@@ -6126,22 +6726,30 @@ do
             or (nextRank and math.clamp((grpW - curRank.worth) / math.max(1, nextRank.worth - curRank.worth), 0, 1) or 1)
         VBarFill.Size = UDim2.fromScale(barPct, 1)
 
+        -- Group Stock Summary (Simpel & Jelas: Total Saham, Total Alokasi, Total Keuntungan)
+        local function fmtSigned(n)
+            n = tonumber(n) or 0
+            return (n >= 0 and "+" or "") .. Util.money(n)
+        end
+        local stk = Market.getGroupStockSummary(st)
+        VStock.Text = Util.money(stk.totalVal)
+        VStock.TextColor3 = (stk.unrealized < 0) and VC.Red or ((stk.unrealized > 0) and VC.Green or VC.Cyan)
+        VStockSub.Text = string.format(
+            "Alokasi: %s · Untung: %s",
+            Util.money(stk.totalCost), fmtSigned(stk.unrealized)
+        )
+        VStockSub.TextColor3 = (stk.unrealized > 0) and VC.Green or ((stk.unrealized < 0) and VC.Red or VC.Sub)
+
         -- Build crisp Group + Directors + Portfolio breakdown
         local infoLines = {}
         table.insert(infoLines, "BOARDROOM : " .. tostring(State.DirectorSummary))
-        local stockVal, stockCnt = 0, 0
-        if type(st.holdings) == "table" then
-            for _, h in ipairs(st.holdings) do
-                if type(h) == "table" and (tonumber(h.shares) or 0) > 0 then
-                    stockVal = stockVal + (tonumber(h.value) or 0)
-                    stockCnt = stockCnt + 1
-                end
-            end
-        end
         local wlCnt, pHeldCnt, pHeldVal = Market.getProxySummary(st)
         table.insert(infoLines, string.format("PROXY     : [%s] · %d target · Pegang %d (%s)", Settings.AutoBuyProxy and "SNIPE 1.5s" or "OFF", wlCnt, pHeldCnt, Util.money(pHeldVal)))
         table.insert(infoLines, string.format("BORONG SV : [%s] · %d sv unik · %d diborong", Settings.AutoSweepAllPlayers and "AUTO HOP" or "OFF", ServerHop.visitedCount(), State.SweepBoughtThisServer or 0))
-        table.insert(infoLines, string.format("PORTFOLIO : %d saham · Total %s", stockCnt, Util.money(stockVal)))
+        table.insert(infoLines, "-----------------------------------------")
+        table.insert(infoLines, string.format("TOTAL SAHAM     : %s (%d saham)", Util.money(stk.totalVal), stk.totalCount))
+        table.insert(infoLines, string.format("TOTAL ALOKASI   : %s", Util.money(stk.totalCost)))
+        table.insert(infoLines, string.format("TOTAL KEUNTUNGAN: %s (%+.1f%%)", fmtSigned(stk.unrealized), stk.unrealizedPct))
         table.insert(infoLines, "-----------------------------------------")
 
         local grp = type(st.group) == "table" and st.group or nil
@@ -6154,18 +6762,25 @@ do
                     local tel = (c.isMain == true) and State.MainSnap or State.SubTelemetry[cid]
                     local uStr = tel and string.format("%d/%d%s", tel.totalUnits or 0, tel.maxUnits or 80, tel.isFullyMaxed and " MAX" or "") or "--"
                     local cProf = tonumber(c.profit) or 0
+                    local ch = stk.byCid[cid]
+                    local shmStr = (ch and ch.val > 0)
+                        and string.format("%s (%s)", Util.money(ch.val), fmtSigned(ch.unrealized))
+                        or "$0"
                     table.insert(infoLines, string.format(
-                        "%s %-13s | Cash %-8s | %s%s/t | %s",
-                        tag, tostring(c.name or cid):sub(1, 13), Util.money(c.cash or 0),
+                        "%s %-10s | Cash %-7s | Shm %-16s | %s%s/t | %s",
+                        tag, tostring(c.name or cid):sub(1, 10), Util.money(c.cash or 0), shmStr,
                         cProf >= 0 and "+" or "", Util.money(cProf), uStr
                     ))
                 end
             end
         else
             local snap = State.MainSnap
-            table.insert(infoLines, string.format("[MAIN] %s | Units: %d/%d", tostring(st.name or "Main"), snap and snap.totalUnits or 0, snap and snap.maxUnits or 80))
+            table.insert(infoLines, string.format("[MAIN] %s | Shm: %s (%s) | Units: %d/%d",
+                tostring(st.name or "Main"), Util.money(stk.totalVal), fmtSigned(stk.unrealized),
+                snap and snap.totalUnits or 0, snap and snap.maxUnits or 80))
         end
         VGroupInfo.Text = table.concat(infoLines, "\n")
+        if renderChartFn then pcall(renderChartFn) end
     end
 
     function Visualizer.setOpen(open)
@@ -6174,6 +6789,9 @@ do
         if State.VisualizerOpen then
             Visualizer.applyScale()
             Visualizer.refresh(State.Latest)
+            task.defer(function()
+                if State.VisualizerOpen and renderChartFn then pcall(renderChartFn) end
+            end)
         end
     end
 
@@ -6194,6 +6812,8 @@ local function onServerState(newState)
     if newState.isSub ~= true then
         State.SpentMain = 0
     end
+    pcall(Market.recordHoldings, newState)
+    pcall(Market.recordTradeEvent, "LIVE", "-", 0, 0, newState)
     pcall(UI.refreshTelemetry, newState)
     if State.VisualizerOpen then
         pcall(Visualizer.refresh, newState)
@@ -6294,22 +6914,12 @@ task.spawn(function()
                             pcall(Engine.boardroom, st)
                             pcall(Engine.megaprojects, st)
                             pcall(Engine.goPublic, st)
-                            pcall(Kite.refreshStatusUI, st)
-                            if Settings.AutoDebtKite then
-                                pcall(Kite.runBlitz, st, false)
-                                st = Util.freshState() or st
-                            end
                             pcall(Engine.manageLoan, st)
                             pcall(Engine.synergyDeals, st)
                             pcall(Engine.buySubsidiaries, st)
                             pcall(Engine.propertyArbitrage, st)
                             pcall(Engine.build, st)
                             st = Util.freshState() or st
-                            -- Double-Pass Loan: borrow extra credit unlocked right after building!
-                            if Settings.AutoTakeLoan and not Settings.AutoRepayLoan then
-                                pcall(Engine.manageLoan, st, true)
-                                st = Util.freshState() or st
-                            end
                             pcall(Engine.upgrade, st)
                             pcall(Engine.research, st)
                             pcall(Engine.pricing, st)
@@ -6355,4 +6965,4 @@ end
 
 Env.__NexusCorpHubCleanup = cleanup
 Util.addConn(UI.CloseBtn.Activated:Connect(cleanup))
-Util.log("Nexus Corp Hub v3.0 HEDGE-FUND siap! Pilih Preset 1-Klik di tab Overview.")
+Util.log("Nexus Corp Hub v4.0 PURE QUANT (100% No Debt) siap! Pilih Preset 1-3 di tab Overview.")
