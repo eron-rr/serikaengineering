@@ -223,6 +223,7 @@ end
 -- ============================================================================
 local USER_TAG = tostring(LocalPlayer.UserId or "guest")
 local CONFIG_PATH = "NexusCorpHub_" .. USER_TAG .. ".json"
+local CUSTOM_PRESETS_PATH = "NexusCorpHub_CustomPresets_" .. USER_TAG .. ".json"
 local VISITED_SERVERS_PATH = "NexusCorpHub_VisitedServers_" .. USER_TAG .. ".json"
 local AUTOEXEC_PATH = "NexusCorpHub_AutoExec.lua"
 local HOP_PENDING_PATH = "NexusCorpHub_HopPending.json"
@@ -324,6 +325,8 @@ local State = {
     MainSnap = nil,
     SavingFor = {},
     DirectorCashFloor = 0,
+    DirectorReqCash = 0,
+    DirectorNextIn = 99,
     DirectorNoDebt = false,
     DirectorSummary = "--",
     SubTelemetry = {},
@@ -343,6 +346,7 @@ local State = {
     Cooldowns = {},
     Logs = {},
     ActivePreset = "Custom",
+    CustomPresets = {},
     IsLoadingConfig = false,
     ConfigSavePending = false,
     AutoExecQueued = false,
@@ -362,7 +366,9 @@ local State = {
     OnStateUpdate = nil,
     OnLogUpdate = nil,
     OnPauseSync = nil,
+    OnMasterStopSync = nil,
     OnVisRefresh = nil,
+    MasterStopRunning = false,
     -- Server Hop & All-Player Sweep state
     JoinedServerAt = os.clock(),
     Hopping = false,
@@ -524,6 +530,10 @@ end
 
 function Util.setPaused(paused, reason)
     local target = (paused == true)
+    if not target and State.MasterStopRunning then
+        Util.log("⏳ Tunggu MASTER STOP selesai jual semua saham dulu...")
+        return
+    end
     State.Paused = target
     Util.setActivity(target and "⏹ ENGINE PAUSED (Semua otomasi dihentikan)" or "▶ ENGINE AKTIF — Menjalankan otomasi...")
     if type(State.OnPauseSync) == "function" then pcall(State.OnPauseSync) end
@@ -669,6 +679,8 @@ function Util.resetRunTrackers()
         end
     end
     State.DirectorCashFloor = 0
+    State.DirectorReqCash = 0
+    State.DirectorNextIn = 99
     State.DirectorNoDebt = false
     State.MainMaxed = false
     State.MainNeedsMegaCash = false
@@ -857,6 +869,63 @@ do
         ConfigStore.setStatus(force and ("Dimuat (" .. os.date("%H:%M:%S") .. ")") or ("Auto-load OK · " .. CONFIG_PATH))
         Util.log(force and "Config dimuat!" or "Auto-load config sukses (" .. State.ActivePreset .. ")")
         return true
+    end
+
+    function ConfigStore.saveCustomPresets()
+        if not ConfigStore.hasFileAPI() then return false end
+        local list = {}
+        for _, p in ipairs(State.CustomPresets) do
+            if type(p) == "table" and type(p.name) == "string" and type(p.values) == "table" then
+                local cleanVals = {}
+                for k, v in pairs(p.values) do
+                    local tv = type(v)
+                    if Settings[k] ~= nil and (tv == "boolean" or tv == "number" or tv == "string") then
+                        cleanVals[k] = v
+                    end
+                end
+                table.insert(list, {
+                    name = p.name,
+                    short = tostring(p.short or "Preset custom buatan user"),
+                    desc = tostring(p.desc or "Preset custom hasil tanya-jawab"),
+                    openVis = (p.openVis == true),
+                    isCustom = true,
+                    values = cleanVals,
+                })
+            end
+        end
+        local okEnc, encoded = pcall(Services.HttpService.JSONEncode, Services.HttpService, list)
+        if not okEnc or type(encoded) ~= "string" then return false end
+        local okW = pcall(writefile, CUSTOM_PRESETS_PATH, encoded)
+        return okW == true
+    end
+
+    function ConfigStore.loadCustomPresets()
+        table.clear(State.CustomPresets)
+        if not ConfigStore.hasFileAPI() then return false end
+        local okHas, exists = pcall(isfile, CUSTOM_PRESETS_PATH)
+        if not okHas or not exists then return false end
+        local okRead, raw = pcall(readfile, CUSTOM_PRESETS_PATH)
+        if not okRead or type(raw) ~= "string" or raw == "" then return false end
+        local okDec, decoded = pcall(Services.HttpService.JSONDecode, Services.HttpService, raw)
+        if not okDec or type(decoded) ~= "table" then return false end
+        for _, p in ipairs(decoded) do
+            if type(p) == "table" and type(p.name) == "string" and p.name ~= "" and type(p.values) == "table" then
+                local cleanVals = {}
+                for k, v in pairs(p.values) do
+                    if Settings[k] ~= nil then cleanVals[k] = v end
+                end
+                table.insert(State.CustomPresets, {
+                    name = p.name,
+                    short = tostring(p.short or "Preset custom buatan user"),
+                    desc = tostring(p.desc or "Preset custom hasil tanya-jawab"),
+                    openVis = (p.openVis == true),
+                    isCustom = true,
+                    values = cleanVals,
+                })
+            end
+        end
+        if type(UI.rebuildPresetDropdown) == "function" then pcall(UI.rebuildPresetDropdown) end
+        return #State.CustomPresets > 0
     end
 end
 
@@ -2167,9 +2236,10 @@ function Engine.boardroom(st)
     local brd = type(st.board) == "table" and st.board or nil
     if not brd then return end
 
-    -- Sync director cash floor & zero-debt flags
+    -- Smart T-1 Director Cash Floor: keep compounding in short-peak stocks until nextIn <= 1!
     local dirInfo = Economy.extractDirectors(st)
-    local floor, noDebt = 0, false
+    local floor, reqCash, noDebt = 0, 0, false
+    local nextIn = (dirInfo.formed and tonumber(dirInfo.nextIn)) or 99
     if Settings.KeepDirectorMood and dirInfo.formed then
         local rawCash = math.max(0, (tonumber(st.cash) or 0) - State.SpentMain)
         for _, d in ipairs(dirInfo.list) do
@@ -2177,10 +2247,13 @@ function Engine.boardroom(st)
                 local txt = tostring(d.req.text or "")
                 local low = string.lower(txt)
                 if (d.req.keep == true or low:find("keep") or low:find("hold") or low:find("reserve"))
-                    and (low:find("cash") or low:find("reserve") or low:find("balance")) and dirInfo.nextIn <= 8 then
+                    and (low:find("cash") or low:find("reserve") or low:find("balance")) and nextIn <= 8 then
                     local reqAmt = Economy.parseMoney(txt)
-                    if reqAmt and reqAmt > 0 and rawCash >= reqAmt * 0.40 then
-                        floor = math.max(floor, math.min(reqAmt * 1.02, rawCash * 0.90))
+                    if reqAmt and reqAmt > 0 then
+                        reqCash = math.max(reqCash, reqAmt * 1.02)
+                        if nextIn <= 1 and rawCash >= reqAmt * 0.40 then
+                            floor = math.max(floor, math.min(reqAmt * 1.02, rawCash * 0.99))
+                        end
                     end
                 end
                 if (low:find("debt") or low:find("loan")) and (low:find("no ") or low:find("zero") or low:find("free") or low:find("pay") or low:find("clear")) then
@@ -2188,8 +2261,16 @@ function Engine.boardroom(st)
                 end
             end
         end
+        -- At T-1 tick before Director check, liquidate parked NPC profit cleanly if cash is still short
+        if nextIn <= 1 and reqCash > 0 and rawCash < reqCash and Settings.StockParkSavings and type(Market.liquidateForGoal) == "function" then
+            if Market.liquidateForGoal(st, reqCash, "Director Reserve", false) then
+                st = Util.freshState() or st
+                rawCash = math.max(0, (tonumber(st.cash) or 0) - State.SpentMain)
+                floor = math.max(floor, math.min(reqCash, rawCash * 0.99))
+            end
+        end
     end
-    State.DirectorCashFloor, State.DirectorNoDebt = floor, noDebt
+    State.DirectorCashFloor, State.DirectorReqCash, State.DirectorNextIn, State.DirectorNoDebt = floor, reqCash, nextIn, noDebt
 
     -- Handle Rival (Buyout +6% demand or Ads -50 strength)
     if Settings.AutoRivalAction and type(brd.rival) == "table" and not Util.onCooldown("Rival", 10) then
@@ -2616,10 +2697,25 @@ function Engine.cycleSubsidiaries(st)
     local grp = type(st.group) == "table" and st.group or nil
     if not grp or type(grp.companies) ~= "table" then return end
 
-    -- Zero-Spam Scheduler: only fast-cycle (6s) if a Sub ACTUALLY holds a stock hitting its peak crest!
-    local subPeakReady = Settings.AutoStocks and Settings.SubAutoStocks
-        and type(Market.anySubHoldingAtPeak) == "function" and Market.anySubHoldingAtPeak()
-    local cdSec = subPeakReady and 6.0 or 20.0
+    -- Smart Quant Scheduler: fast-cycle (6s) when a Sub hits peak SELL OR holds >=12% idle cash with a rising NPC stock!
+    local subStocksOn = Settings.AutoStocks and Settings.SubAutoStocks
+    local subPeakReady = subStocksOn and type(Market.anySubHoldingAtPeak) == "function" and Market.anySubHoldingAtPeak()
+    local subIdleCashReady = false
+    if subStocksOn and not subPeakReady and type(Market.hasRisingNPC) == "function" and Market.hasRisingNPC() then
+        for _, c in ipairs(grp.companies) do
+            if type(c) == "table" and c.id and c.isMain ~= true then
+                local sid = tostring(c.id)
+                local subCash = tonumber(c.cash) or 0
+                local ch = State.CompanyHoldings[sid]
+                local subLiq = subCash + ((ch and ch.val) or 0)
+                if subCash >= 10000 and (subLiq <= 0 or (subCash / subLiq) >= 0.12) then
+                    subIdleCashReady = true
+                    break
+                end
+            end
+        end
+    end
+    local cdSec = (subPeakReady or subIdleCashReady) and 6.0 or 20.0
     if Util.onCooldown("CycleSubs", cdSec) then return end
 
     local mainId = Util.cid(st)
@@ -3745,7 +3841,23 @@ do
         return false
     end
 
-    -- Profit-First Smart Liquidation (anti-churn cooldown 3s, refuses to dump fresh losing stocks for minor goals)
+    -- Fast check: is any NPC stock currently eligible (Layer 1 or Layer 2 anti-idle) to deploy Subsidiary idle cash?
+    function Market.hasRisingNPC()
+        local dipCap = math.clamp(tonumber(Settings.StockBuyDipPct) or 0.90, 0.60, 1.25)
+        for sym, _ in pairs(npcBySym) do
+            local ev = Market.evaluateNPC(sym)
+            if ev and type(ev.key) == "string" and ev.key ~= "" then
+                if ev.useModel then
+                    if ev.slope1 >= 0.0006 and ev.peakGain >= 0.0075 then return true end
+                elseif ev.ratio <= dipCap then
+                    return true
+                end
+            end
+        end
+        return false
+    end
+
+    -- Profit-First Smart Liquidation (anti-churn cooldown 3s, holds surging stocks 1-2 ticks for peak bonus!)
     function Market.liquidateForGoal(st, goalCost, label, allowLoss)
         if State.Paused or type(st) ~= "table" or type(st.holdings) ~= "table" then return false end
         local cid = Util.cid(st)
@@ -3754,16 +3866,20 @@ do
         if Util.onCooldown("Liq_" .. cid, 3.0) then return false end
 
         local fee = tonumber(GameData.Config.SHARE_FEE) or 0.0025
+        local isUrgent = (allowLoss == true) or (label == "Director Reserve")
         local npcHoldings, totalVal = {}, 0
         for _, h in ipairs(st.holdings) do
             if type(h) == "table" and h.kind == "npc" and (tonumber(h.shares) or 0) > 0 then
                 local hKey = tostring(h.key or h.id or h.sym or "")
+                local sym = symFromKey(hKey, h.sym)
                 local v = tonumber(h.value) or 0
                 local c = math.max(1, tonumber(h.cost) or 0)
                 local netProf = ((v * (1 - fee)) / c) - 1
-                if hKey ~= "" and v > 100 and (allowLoss == true or netProf >= 0.002) then
+                local ev = (not isUrgent and sym ~= "") and Market.evaluateNPC(sym) or nil
+                local surging = (not isUrgent) and ev and ev.useModel and (ev.slope1 >= 0.005) and (netProf < 0.025)
+                if hKey ~= "" and v > 100 and not surging and (allowLoss == true or netProf >= 0.002) then
                     totalVal = totalVal + (v * (1 - fee))
-                    table.insert(npcHoldings, { key = hKey, sym = symFromKey(hKey, h.sym), shares = tonumber(h.shares) or 0, value = v, cost = c, netProf = netProf })
+                    table.insert(npcHoldings, { key = hKey, sym = sym, shares = tonumber(h.shares) or 0, value = v, cost = c, netProf = netProf })
                 end
             end
         end
@@ -3921,6 +4037,167 @@ do
         return changed, st
     end
 
+    -- MASTER STOP: Pause semua otomasi + jual 100% SEMUA saham NPC di Main & seluruh Subsidiary (2-pass verifikasi, 0 nyangkut!)
+    -- Saham Player (h.kind ~= "npc") tetap aman [HOLD].
+    function Market.masterStopSellAll()
+        if not State.Alive then return false end
+        if State.MasterStopRunning then
+            Util.log("⏳ MASTER STOP sedang berjalan, tunggu sebentar...")
+            return false
+        end
+
+        State.MasterStopRunning = true
+        State.Hopping = false
+        Util.setPaused(true, "MASTER STOP")
+        if type(State.OnMasterStopSync) == "function" then pcall(State.OnMasterStopSync) end
+        if type(Visualizer.syncButtons) == "function" then pcall(Visualizer.syncButtons) end
+        Util.setActivity("⛔ MASTER STOP: Menjual 100% saham NPC di seluruh perusahaan...")
+        Util.log("⛔ MASTER STOP aktif — menghentikan otomasi & menjual semua saham NPC (Main + Group A-Z)...")
+
+        local soldCount, soldValue, playerKept = 0, 0, 0
+        local fee = tonumber(GameData.Config.SHARE_FEE) or 0.0025
+
+        local okRun, errRun = pcall(function()
+            -- Tunggu sebentar agar remote dari loop utama yang sedang berjalan selesai dulu (anti race-condition)
+            task.wait(0.25)
+
+            local st = Util.invoke("GetState")
+            if type(st) ~= "table" then st = State.Latest end
+            if type(st) ~= "table" or st.hasCompany ~= true then return end
+            Market.recordHoldings(st)
+
+            local mainId = Util.cid(st)
+            local companies = {}
+            local grp = type(st.group) == "table" and st.group or nil
+            if grp and type(grp.companies) == "table" and #grp.companies > 0 then
+                for _, c in ipairs(grp.companies) do
+                    if type(c) == "table" and c.id then
+                        local entry = { id = tostring(c.id), name = tostring(c.name or c.id), isMain = (c.isMain == true) }
+                        if entry.isMain then
+                            mainId = entry.id
+                            table.insert(companies, 1, entry)
+                        else
+                            table.insert(companies, entry)
+                        end
+                    end
+                end
+            else
+                table.insert(companies, { id = mainId, name = tostring(st.name or "Main"), isMain = (st.isSub ~= true) })
+            end
+
+            local curSt = st
+            for _, comp in ipairs(companies) do
+                if not State.Alive then break end
+                if Util.cid(curSt) ~= comp.id then
+                    local prevSw = State.LastStateAt
+                    if Util.invoke("SwitchCompany", comp.id) == true then
+                        local swSt = Util.waitState(prevSw, 0.85, comp.id)
+                        if type(swSt) ~= "table" or Util.cid(swSt) ~= comp.id then
+                            local fetched = Util.invoke("GetState")
+                            if type(fetched) == "table" and Util.cid(fetched) == comp.id then swSt = fetched end
+                        end
+                        if type(swSt) == "table" and Util.cid(swSt) == comp.id then
+                            curSt = swSt
+                            Market.recordHoldings(curSt)
+                        end
+                    end
+                end
+
+                if type(curSt) == "table" and Util.cid(curSt) == comp.id then
+                    -- 2-pass verifikasi agar dijamin 0 saham NPC nyangkut!
+                    for pass = 1, 2 do
+                        if not State.Alive then break end
+                        local npcList = {}
+                        local pCntThisPass = 0
+                        if type(curSt.holdings) == "table" then
+                            for _, h in ipairs(curSt.holdings) do
+                                if type(h) == "table" and (tonumber(h.shares) or 0) > 0 then
+                                    if h.kind == "npc" then
+                                        table.insert(npcList, h)
+                                    elseif pass == 1 then
+                                        pCntThisPass = pCntThisPass + 1
+                                    end
+                                end
+                            end
+                        end
+                        if pass == 1 then playerKept = playerKept + pCntThisPass end
+                        if #npcList == 0 then break end
+
+                        for _, h in ipairs(npcList) do
+                            if not State.Alive then break end
+                            local hKey = tostring(h.key or h.id or h.sym or "")
+                            local sym = symFromKey(hKey, h.sym)
+                            local val = tonumber(h.value) or 0
+                            local cost = math.max(1, tonumber(h.cost) or val)
+                            if hKey ~= "" then
+                                local prevSell = State.LastStateAt
+                                Util.setActivity(string.format("⛔ MASTER STOP: Jual %s di %s (%s)...", sym, comp.name, Util.money(val)))
+                                local ok = Util.invoke("SellShares", hKey, 1)
+                                if ok == true then
+                                    local netGain = (val * (1 - fee)) - cost
+                                    State.StockRealizedProfit = (State.StockRealizedProfit or 0) + netGain
+                                    State.StockTradesSold = (State.StockTradesSold or 0) + 1
+                                    soldCount = soldCount + 1
+                                    soldValue = soldValue + val
+                                    Util.log(string.format("⛔ [STOP] Jual %s di %s (%s · %s)", sym, comp.name, Util.money(val), (netGain >= 0 and "+" or "") .. Util.money(netGain)))
+                                    local afterSt = Util.waitState(prevSell, 0.55, comp.id)
+                                    if type(afterSt) == "table" and Util.cid(afterSt) == comp.id then
+                                        curSt = afterSt
+                                    end
+                                    Market.recordHoldings(curSt)
+                                    pcall(Market.recordTradeEvent, "SELL", sym, val, netGain, curSt)
+                                    task.wait(0.06)
+                                end
+                            end
+                        end
+
+                        -- Refresh state sekali sebelum pass verifikasi kedua
+                        local checkSt = Util.invoke("GetState")
+                        if type(checkSt) == "table" and Util.cid(checkSt) == comp.id then
+                            curSt = checkSt
+                            Market.recordHoldings(curSt)
+                        end
+                    end
+                end
+            end
+
+            -- Kembalikan ke perusahaan Main dengan rapi
+            if State.Alive and mainId ~= "" and Util.cid(curSt) ~= mainId then
+                local prevBack = State.LastStateAt
+                if Util.invoke("SwitchCompany", mainId) == true then
+                    local backSt = Util.waitState(prevBack, 0.85, mainId)
+                    if type(backSt) == "table" then curSt = backSt end
+                end
+            end
+            local finalSt = Util.invoke("GetState")
+            if type(finalSt) == "table" then
+                State.Latest = finalSt
+                State.LastStateAt = os.clock()
+                Market.recordHoldings(finalSt)
+                curSt = finalSt
+            end
+            if type(UI.refreshTelemetry) == "function" then pcall(UI.refreshTelemetry, curSt) end
+            if State.VisualizerOpen and type(Visualizer.refresh) == "function" then pcall(Visualizer.refresh, curSt) end
+        end)
+
+        State.MasterStopRunning = false
+        if type(State.OnMasterStopSync) == "function" then pcall(State.OnMasterStopSync) end
+        if type(Visualizer.syncButtons) == "function" then pcall(Visualizer.syncButtons) end
+
+        if not okRun then
+            Util.log("⛔ MASTER STOP error: " .. tostring(errRun))
+            return false
+        end
+
+        local keepTxt = (playerKept > 0) and string.format(" · 🛡️ %d saham Player tetap aman [HOLD]", playerKept) or ""
+        local doneMsg = (soldCount > 0)
+            and string.format("⛔ MASTER STOP SELESAI: %d saham NPC terjual (%s) · 0 nyangkut%s · PAUSED!", soldCount, Util.money(soldValue), keepTxt)
+            or string.format("⛔ MASTER STOP SELESAI: 0 saham NPC nyangkut (sudah bersih)%s · PAUSED!", keepTxt)
+        Util.setActivity(doneMsg)
+        Util.log(doneMsg)
+        return true
+    end
+
     -- Zero-Loss, Zero-Churn Quant NPC Trader (7x Parallel Curve Compounding)
     function Market.tradeCycle(st)
         if not Settings.AutoStocks or State.Paused or type(st) ~= "table" then return end
@@ -3936,22 +4213,29 @@ do
         lastSellTick[cid] = lastSellTick[cid] or {}
         local book = lastSellTick[cid]
 
-        -- Rank high-conviction rising NPC candidates (must clearly beat 0.50% round-trip fee!)
-        local risers = {}
+        -- 2-Layer Anti-Idle Ranking: Layer 1 (rocket >=1.5% peak) + Layer 2 (guaranteed net-profit >0.75% peak so cash never sits idle!)
+        local risers, fallbackRisers = {}, {}
         local dipCap = math.clamp(tonumber(Settings.StockBuyDipPct) or 0.90, 0.60, 1.25)
         for sym, _ in pairs(npcBySym) do
             if book[sym] ~= curTick then
                 local ev = Market.evaluateNPC(sym)
                 if ev and type(ev.key) == "string" and ev.key ~= "" then
-                    local eligible = ev.useModel
-                        and (ev.slope1 >= 0.0018 and ev.peakGain >= 0.015)
-                        or (ev.ratio <= dipCap)
-                    if eligible then table.insert(risers, ev) end
+                    if ev.useModel then
+                        if ev.slope1 >= 0.0018 and ev.peakGain >= 0.015 then
+                            table.insert(risers, ev)
+                        elseif ev.slope1 >= 0.0006 and ev.peakGain >= 0.0075 then
+                            table.insert(fallbackRisers, ev)
+                        end
+                    elseif ev.ratio <= dipCap then
+                        table.insert(risers, ev)
+                    end
                 end
             end
         end
         table.sort(risers, function(a, b) return a.score > b.score end)
-        local topRiser = risers[1]
+        table.sort(fallbackRisers, function(a, b) return a.score > b.score end)
+        local buyPool = (#risers > 0) and risers or fallbackRisers
+        local topRiser = buyPool[1]
 
         -- 1. IRONCLAD ZERO-LOSS SELL: ONLY sell when net profit AFTER sell fee is positive!
         local soldAny = false
@@ -3999,34 +4283,56 @@ do
             st = Util.freshState() or st
         end
 
-        -- 2. Buy Top 1-2 Fastest-Rising NPC Stocks (up to 95% Quant compounding!)
-        if #risers == 0 then return end
+        -- 2. Buy Fastest-Rising NPC Stock (98% Saving/Idle Deployment + Concentrated #1 All-In!)
+        if #buyPool == 0 then return end
         local spend = Util.spendableCash(st, false)
         if spend < 500 then return end
+
+        -- Director Deadline Guard (T-8..T-2): prefer stocks that peak & TP BEFORE Director checks at nextIn=0!
+        local activePool = buyPool
+        if st.isSub ~= true and Settings.KeepDirectorMood and (State.DirectorReqCash or 0) > 0 then
+            local dNext = tonumber(State.DirectorNextIn) or 99
+            if dNext >= 2 and dNext <= 8 then
+                local shortPool = {}
+                for _, ev in ipairs(buyPool) do
+                    if (not ev.useModel) or (tonumber(ev.peakTick) or 99) <= (dNext - 1) then
+                        table.insert(shortPool, ev)
+                    end
+                end
+                if #shortPool > 0 then
+                    activePool = shortPool
+                else
+                    spend = math.max(0, spend - (State.DirectorReqCash or 0))
+                    if spend < 500 then return end
+                end
+            end
+        end
 
         local isSaving = (State.SavingFor[cid] ~= nil) or (st.isSub ~= true and State.MainNeedsMegaCash)
         local subTel = (st.isSub == true) and State.SubTelemetry[cid] or nil
         local isMaxedHere = (st.isSub ~= true and State.MainMaxed) or (subTel ~= nil and subTel.isFullyMaxed)
+        local baseAlloc = math.clamp(tonumber(Settings.StockAllocPct) or 0.55, 0.05, 0.98)
 
         local alloc
         if isSaving then
-            alloc = Settings.StockParkSavings and 0.90 or 0
+            alloc = Settings.StockParkSavings and math.max(0.98, baseAlloc) or 0
         elseif Settings.StockIdleSweep and isMaxedHere then
-            alloc = 0.95
+            alloc = math.max(0.98, baseAlloc)
         else
-            alloc = math.clamp(tonumber(Settings.StockAllocPct) or 0.55, 0.05, 0.95)
+            alloc = baseAlloc
         end
         if alloc <= 0 then return end
 
         local totalBudget = math.floor(spend * alloc)
         if totalBudget < 100 then return end
 
+        -- Concentrated All-In on #1 fastest deterministic riser (only split if #2 is >= 90% as strong!)
         local picks = {}
-        if #risers >= 2 and totalBudget >= 2000 and risers[2].score >= (risers[1].score * 0.70) then
-            table.insert(picks, { ev = risers[1], amt = math.floor(totalBudget * 0.65) })
-            table.insert(picks, { ev = risers[2], amt = math.floor(totalBudget * 0.35) })
+        if #activePool >= 2 and totalBudget >= 2000 and activePool[2].score >= (activePool[1].score * 0.90) then
+            table.insert(picks, { ev = activePool[1], amt = math.floor(totalBudget * 0.65) })
+            table.insert(picks, { ev = activePool[2], amt = math.floor(totalBudget * 0.35) })
         else
-            table.insert(picks, { ev = risers[1], amt = totalBudget })
+            table.insert(picks, { ev = activePool[1], amt = totalBudget })
         end
 
         for _, pk in ipairs(picks) do
@@ -4581,6 +4887,8 @@ Presets = {
 function UI.syncPostChange(changedKey)
     if not Settings.KeepDirectorMood then
         State.DirectorCashFloor = 0
+        State.DirectorReqCash = 0
+        State.DirectorNextIn = 99
         State.DirectorNoDebt = false
     end
     if not Settings.AutoMegaproject or (Settings.AutoSellEmpire and Settings.AutoSellEmpireMode ~= "Max24") then
@@ -4611,10 +4919,17 @@ function UI.applyPreset(preset)
         end
     end
     State.IsLoadingConfig = false
+    if preset.values.UltraFPS ~= nil then
+        Util.applyUltraFPS(Settings.UltraFPS, true)
+    end
     pcall(UI.syncPostChange)
     if type(UI.syncPresetDropdown) == "function" then pcall(UI.syncPresetDropdown, State.ActivePreset) end
     if type(Visualizer.syncButtons) == "function" then pcall(Visualizer.syncButtons) end
-    if State.VisualizerOpen and type(Visualizer.refresh) == "function" then pcall(Visualizer.refresh, State.Latest) end
+    if preset.openVis == true and type(Visualizer.setOpen) == "function" then
+        pcall(Visualizer.setOpen, true)
+    elseif State.VisualizerOpen and type(Visualizer.refresh) == "function" then
+        pcall(Visualizer.refresh, State.Latest)
+    end
     ConfigStore.scheduleSave()
     Util.setActivity("Preset aktif: " .. State.ActivePreset)
     Util.log("Preset diterapkan (1-Klik): " .. State.ActivePreset)
@@ -4748,14 +5063,15 @@ do
     UI.StatusDot = StatusDot
 
     mk("TextLabel", {
-        BackgroundTransparency = 1, Position = UDim2.fromOffset(30, 0), Size = UDim2.new(1, -265, 1, 0),
+        BackgroundTransparency = 1, Position = UDim2.fromOffset(30, 0), Size = UDim2.new(1, -372, 1, 0),
         Font = Enum.Font.GothamBold, TextSize = 14, TextColor3 = Theme.Text,
-        TextXAlignment = Enum.TextXAlignment.Left, Text = "NEXUS CORP HUB · v4.0 PURE QUANT (NO DEBT)",
+        TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+        Text = "NEXUS CORP HUB · v4.0 PURE QUANT (NO DEBT)",
     }, TopBar)
 
     local TopBtns = mk("Frame", {
         BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0.5),
-        Position = UDim2.new(1, -8, 0.5, 0), Size = UDim2.fromOffset(248, 28),
+        Position = UDim2.new(1, -8, 0.5, 0), Size = UDim2.fromOffset(344, 28),
     }, TopBar)
     mk("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, HorizontalAlignment = Enum.HorizontalAlignment.Right, Padding = UDim.new(0, 5) }, TopBtns)
 
@@ -4769,11 +5085,15 @@ do
         return b
     end
 
-    local PauseBtn = topBtn("⏸ PAUSE", Theme.Amber, 78, function() Util.setPaused(not State.Paused, "TopBar") end)
+    local MasterStopBtn = topBtn("⛔ MASTER STOP", Color3.fromRGB(205, 42, 58), 114, function()
+        task.spawn(Market.masterStopSellAll)
+    end)
+    UI.MasterStopBtn = MasterStopBtn
+    local PauseBtn = topBtn("⏸ PAUSE", Theme.Amber, 76, function() Util.setPaused(not State.Paused, "TopBar") end)
     UI.PauseBtn = PauseBtn
-    topBtn("🖥 AFK", Theme.Purple, 62, function() if type(Visualizer.toggle) == "function" then Visualizer.toggle() end end)
-    topBtn("—", Theme.Card, 30, function() Main.Visible = false; DockBtn.Visible = true end)
-    local CloseBtn = topBtn("✕", Theme.Red, 30, function() end)
+    topBtn("🖥 AFK", Theme.Purple, 60, function() if type(Visualizer.toggle) == "function" then Visualizer.toggle() end end)
+    topBtn("—", Theme.Card, 28, function() Main.Visible = false; DockBtn.Visible = true end)
+    local CloseBtn = topBtn("✕", Theme.Red, 28, function() end)
     UI.CloseBtn = CloseBtn
 
     -- Draggable + Double-Click (Klik 2x <= 0.40s tanpa geser) on Minimized Dock Pill
@@ -5040,9 +5360,469 @@ do
     end
 
     -- ========================================================================
-    -- TAB 1: OVERVIEW + 1-CLICK PRESET DROPDOWN CARD
+    -- TAB 1: CUSTOM PRESET WIZARD (8 LANGKAH · SEMUA MESIN) + PRESET DROPDOWN
     -- ========================================================================
     local PgOv = tabPages.Overview
+
+    local function buildCustomPresetWizard(parent)
+        local WIZ_STEPS = {
+            {
+                tag = "Unit",
+                title = "1/8 · Bangun & Upgrade Unit (Operations)",
+                q = "Bagaimana mesin harus menangani pembangunan & upgrade unit (Factory/Retail/Properti)?",
+                opts = {
+                    {
+                        label = "🏗️ Full Smart Build + Upgrade T6 + Arbitrase",
+                        sub = "Otomatis bangun unit terbaik, co-locate, ganti tier lama, upgrade sampai Lv5 & arbitrase properti.",
+                        tag = "Unit Full T6",
+                        vals = { AutoBuild = true, AutoBuildMode = "Smart", AutoCoLocate = true, AutoReplaceOld = true, AutoUpgrade = true, AutoPropertyArbitrage = true },
+                    },
+                    {
+                        label = "⬆️ Upgrade & Co-Locate Saja (No Unit Baru)",
+                        sub = "Hanya meng-upgrade unit yang sudah ada & co-locate, tidak belanja bangun unit baru.",
+                        tag = "Upgrade Saja",
+                        vals = { AutoBuild = false, AutoBuildMode = "Smart", AutoCoLocate = true, AutoReplaceOld = false, AutoUpgrade = true, AutoPropertyArbitrage = false },
+                    },
+                    {
+                        label = "💰 Matikan Semua Belanja Unit (Hemat Kas 100%)",
+                        sub = "0 belanja unit/upgrade/properti agar seluruh kas fokus ditabung atau ke saham.",
+                        tag = "Unit OFF",
+                        vals = { AutoBuild = false, AutoBuildMode = "Smart", AutoCoLocate = true, AutoReplaceOld = false, AutoUpgrade = false, AutoPropertyArbitrage = false },
+                    },
+                },
+            },
+            {
+                tag = "Ops",
+                title = "2/8 · Harga, Kontrak, R&D & Boardroom",
+                q = "Bagaimana otomasi Pricing, Kontrak, Riset R&D, dan Boardroom/Director?",
+                opts = {
+                    {
+                        label = "⚙️ Full Otomatis (Pricing + Kontrak + R&D + Boardroom + Mood + Rival)",
+                        sub = "Zero-Leak Pricing, kontrak aman, R&D ROI terbaik, Boardroom, jaga mood Director (T-1) & kalahkan Rival.",
+                        tag = "Ops+R&D Full",
+                        vals = { AutoPricing = true, PriceMode = "Auto", AutoContracts = true, SubContractMode = "SafeSurplus", AutoResearch = true, AutoBoardroom = true, KeepDirectorMood = true, AutoRivalAction = true },
+                    },
+                    {
+                        label = "💵 Cetak Uang Saja (Tanpa R&D & Tanpa Kunci Kas Mood)",
+                        sub = "Tetap atur harga, kontrak & Boardroom buat cetak profit tick, tapi 0 belanja R&D/Rival & kas 100% bebas.",
+                        tag = "Cetak Kas",
+                        vals = { AutoPricing = true, PriceMode = "Auto", AutoContracts = true, SubContractMode = "SafeSurplus", AutoResearch = false, AutoBoardroom = true, KeepDirectorMood = false, AutoRivalAction = false },
+                    },
+                    {
+                        label = "✋ Manual Semua (OFF)",
+                        sub = "Matikan semua otomasi harga, kontrak, R&D, dan Boardroom.",
+                        tag = "Ops OFF",
+                        vals = { AutoPricing = false, PriceMode = "Auto", AutoContracts = false, SubContractMode = "SafeSurplus", AutoResearch = false, AutoBoardroom = false, KeepDirectorMood = false, AutoRivalAction = false },
+                    },
+                },
+            },
+            {
+                tag = "Subs",
+                title = "3/8 · Subsidiaries (Group A–Z) & Synergy 5/5",
+                q = "Bagaimana mesin mengelola 6 Anak Perusahaan (Group A–Z) & Deal Synergy?",
+                opts = {
+                    {
+                        label = "🏢 Full 7 Perusahaan (Group A–Z) + Synergy 5/5 + Fund & Cycle",
+                        sub = "Beli/dirikan Group A–Z sampai penuh, kejar Synergy 5/5 (+25% rev), kirim modal & kelola rutin 7 perusahaan.",
+                        tag = "7 Prsh+Syn",
+                        vals = { AutoBuySubs = true, SubBuyMode = "AcquireAndFound", AutoSynergyDeals = true, SynergyMaxBudgetPct = 0.50, AutoFundSubs = true, SubFundMode = "SmartScale", AutoCycleSubs = true },
+                    },
+                    {
+                        label = "🔄 Kelola Sub yang Ada + Synergy Saja (No Beli/Fund Baru)",
+                        sub = "Tidak membeli anak perusahaan baru / tidak transfer modal keluar, hanya kelola Sub yang sudah ada.",
+                        tag = "Cycle Sub",
+                        vals = { AutoBuySubs = false, SubBuyMode = "AcquireAndFound", AutoSynergyDeals = true, SynergyMaxBudgetPct = 0.50, AutoFundSubs = false, SubFundMode = "SmartScale", AutoCycleSubs = true },
+                    },
+                    {
+                        label = "🚫 Matikan Semua Subsidiary (Fokus Main Saja)",
+                        sub = "Tidak beli, tidak kirim modal, dan tidak pindah-pindah ke anak perusahaan.",
+                        tag = "Sub OFF",
+                        vals = { AutoBuySubs = false, SubBuyMode = "AcquireAndFound", AutoSynergyDeals = false, SynergyMaxBudgetPct = 0.50, AutoFundSubs = false, SubFundMode = "SmartScale", AutoCycleSubs = false },
+                    },
+                },
+            },
+            {
+                tag = "Bank",
+                title = "4/8 · Bank (Zero-Debt), Cadangan Kas & IPO",
+                q = "Pengaturan Zero-Debt, persentase cadangan kas, dan GoPublic (IPO)?",
+                opts = {
+                    {
+                        label = "🛡️ 100% Zero-Debt + Private (Cadangan Kas 0%, IPO OFF)",
+                        sub = "Auto lunasi sisa utang hingga $0, 100% kas bebas dipakai kerja, perusahaan tetap Private.",
+                        tag = "NoDebt 0%",
+                        vals = { AutoRepayLoan = true, AutoIPO = false, IPOFloatPct = 0.10, IPOTimingMode = "MaxValuation", ReservePct = 0.00 },
+                    },
+                    {
+                        label = "🔔 Zero-Debt + Auto IPO MaxValuation (Float 10%)",
+                        sub = "Otomatis GoPublic (IPO) saat valuasi puncak dengan float 10%, bebas utang & cadangan 0%.",
+                        tag = "NoDebt+IPO",
+                        vals = { AutoRepayLoan = true, AutoIPO = true, IPOFloatPct = 0.10, IPOTimingMode = "MaxValuation", ReservePct = 0.00 },
+                    },
+                    {
+                        label = "🏦 Zero-Debt + Cadangan Kas Aman 15% (IPO OFF)",
+                        sub = "Selalu sisakan 15% kas tunai sebagai bantalan aman & tetap lunasi semua utang.",
+                        tag = "Reserve 15%",
+                        vals = { AutoRepayLoan = true, AutoIPO = false, IPOFloatPct = 0.10, IPOTimingMode = "MaxValuation", ReservePct = 0.15 },
+                    },
+                },
+            },
+            {
+                tag = "NPC",
+                title = "5/8 · Mesin Saham NPC Quant (Kurva 15-Tick)",
+                q = "Mau seberapa agresif bot memutar uang di saham NPC (Zero-Loss Quant)?",
+                opts = {
+                    {
+                        label = "🚀 Full Quant 95–98% · 7 Prsh Paralel (Anti-Idle)",
+                        sub = "Putar 95% (98% saat nabung/maxed) ke saham #1 tercepat di Main + 6 Sub, 0 jual rugi, TP tepat di puncak!",
+                        tag = "Quant 98%",
+                        vals = { AutoStocks = true, StockUseCurve = true, StockParkSavings = true, StockIdleSweep = true, SubAutoStocks = true, StockAllocPct = 0.95, StockBuyDipPct = 0.92, StockMinProfitPct = 0.025 },
+                    },
+                    {
+                        label = "⚖️ Quant Seimbang 55% · 7 Prsh Paralel",
+                        sub = "55% muter di saham NPC Quant (98% saat lagi nabung target) + kas tetap mengalir cepat buat bangun.",
+                        tag = "Quant 55%",
+                        vals = { AutoStocks = true, StockUseCurve = true, StockParkSavings = true, StockIdleSweep = true, SubAutoStocks = true, StockAllocPct = 0.55, StockBuyDipPct = 0.92, StockMinProfitPct = 0.025 },
+                    },
+                    {
+                        label = "🛡️ Quant Santai 35% · Main Saja",
+                        sub = "Hanya Main company yang trading saham NPC dengan alokasi 35% (Subsidiary tidak ikut trading).",
+                        tag = "Quant 35%",
+                        vals = { AutoStocks = true, StockUseCurve = true, StockParkSavings = true, StockIdleSweep = false, SubAutoStocks = false, StockAllocPct = 0.35, StockBuyDipPct = 0.92, StockMinProfitPct = 0.03 },
+                    },
+                    {
+                        label = "🚫 Matikan Saham NPC (0 Trading NPC)",
+                        sub = "Tidak beli saham NPC; jika Borong Player ON, semua saham NPC lama otomatis dijual jadi kas tunai.",
+                        tag = "NPC OFF",
+                        vals = { AutoStocks = false, StockUseCurve = true, StockParkSavings = false, StockIdleSweep = false, SubAutoStocks = false, StockAllocPct = 0.55, StockBuyDipPct = 0.92, StockMinProfitPct = 0.025 },
+                    },
+                },
+            },
+            {
+                tag = "Player",
+                title = "6/8 · Saham Player Aktif & Server Hop",
+                q = "Bagaimana strategi kamu terhadap saham Player lain di server?",
+                opts = {
+                    {
+                        label = "🌐 Borong Semua Player (< Saham Kita) + Wajib SV Hop Unik",
+                        sub = "Borong habis semua saham player yang lebih kecil dari saham kita (lebih besar di-skip), nabung -> wajib SV Hop unik.",
+                        tag = "Borong+Hop",
+                        vals = { AutoSweepAllPlayers = true, ProxySkipBiggerThanSelf = true, AutoBuyProxy = true, ProxyAllocPct = 1.00 },
+                    },
+                    {
+                        label = "🔥 Borong SEMUA Player (Tanpa Skip Ukuran) + Wajib SV Hop",
+                        sub = "Borong semua saham player yang punya float berapa pun ukurannya, lalu SV Hop unik.",
+                        tag = "Borong All",
+                        vals = { AutoSweepAllPlayers = true, ProxySkipBiggerThanSelf = false, AutoBuyProxy = true, ProxyAllocPct = 1.00 },
+                    },
+                    {
+                        label = "🎯 Snipe Whitelist Tab 4 Saja (Tanpa SV Hop)",
+                        sub = "Hanya snipe 1.5s target player yang kamu pilih manual di Tab 4 (anti-reset, tidak pindah server).",
+                        tag = "Snipe Only",
+                        vals = { AutoSweepAllPlayers = false, ProxySkipBiggerThanSelf = true, AutoBuyProxy = true, ProxyAllocPct = 1.00 },
+                    },
+                    {
+                        label = "❌ Matikan Semua Saham Player",
+                        sub = "Tidak membeli saham player lain dan tidak Server Hop.",
+                        tag = "Player OFF",
+                        vals = { AutoSweepAllPlayers = false, ProxySkipBiggerThanSelf = true, AutoBuyProxy = false, ProxyAllocPct = 0.75 },
+                    },
+                },
+            },
+            {
+                tag = "Endgame",
+                title = "7/8 · Endgame Megaprojects & Legacy Prestige",
+                q = "Apakah mau bangun Megaprojects dan/atau Farm Reset Legacy (SellEmpire)?",
+                opts = {
+                    {
+                        label = "👑 Farm 0→100 Legacy (Fast1) + Auto-Switch Full Saham + Mega",
+                        sub = "Prestige cepat ke 100/100 Legacy, begitu mentok otomatis berhenti reset & pindah Full Quant Saham!",
+                        tag = "Farm Legacy",
+                        vals = { AutoMegaproject = true, AutoSellEmpire = true, AutoSellEmpireMode = "Fast1", LegacyTargetPts = 100, AutoSwitchEndgameAtCap = true, AutoRaceReset = false },
+                    },
+                    {
+                        label = "🏆 Kejar 24/24 Megaprojects (No Reset / Permanen)",
+                        sub = "Bangun 24/24 Megaprojects tanpa pernah reset empire (AutoSellEmpire OFF).",
+                        tag = "Mega NoReset",
+                        vals = { AutoMegaproject = true, AutoSellEmpire = false, AutoSellEmpireMode = "Max24", LegacyTargetPts = 100, AutoSwitchEndgameAtCap = true, AutoRaceReset = false },
+                    },
+                    {
+                        label = "🚫 Matikan Megaproject & SellEmpire (No Reset · 0 Belanja)",
+                        sub = "Tidak bangun Megaproject dan tidak pernah reset empire (cocok untuk nabung / borong player).",
+                        tag = "Endgame OFF",
+                        vals = { AutoMegaproject = false, AutoSellEmpire = false, AutoSellEmpireMode = "Max24", LegacyTargetPts = 100, AutoSwitchEndgameAtCap = true, AutoRaceReset = false },
+                    },
+                    {
+                        label = "🏁 Farm Legacy + Weekly Race Pre-Reset ON",
+                        sub = "Sama seperti Farm 0→100 Legacy ditambah auto reset 5 menit sebelum Weekly Race berakhir.",
+                        tag = "Legacy+Race",
+                        vals = { AutoMegaproject = true, AutoSellEmpire = true, AutoSellEmpireMode = "Fast1", LegacyTargetPts = 100, AutoSwitchEndgameAtCap = true, AutoRaceReset = true },
+                    },
+                },
+            },
+            {
+                tag = "AFK",
+                title = "8/8 · Freebies, Kecepatan Loop, AFK & Simpan Preset",
+                q = "Pilih kecepatan loop & mode AFK, lalu beri nama Preset buatanmu sendiri:",
+                opts = {
+                    {
+                        label = "⚡ Cepat (1.2s) + AFK Layar Hitam (3D OFF + Auto Visualizer)",
+                        sub = "Auto Daily/Freebies/Club Warp/Anti-AFK, matikan render 3D & langsung buka Visualizer Fullscreen.",
+                        tag = "AFK 1.2s",
+                        openVis = true,
+                        vals = { LoopDelay = 1.2, AutoCreateCompany = false, AutoDailyGoals = true, AutoFreeRewards = true, BuffStackClubWarp = true, AutoAds = false, AutoDeclineDuel = true, AntiAFK = true, UltraFPS = true },
+                    },
+                    {
+                        label = "⚡ Cepat (1.2s) + Tampilan Normal (3D ON)",
+                        sub = "Auto Daily/Freebies/Club Warp/Anti-AFK, tetap tampilkan game 3D normal + panel utama.",
+                        tag = "Normal 1.2s",
+                        openVis = false,
+                        vals = { LoopDelay = 1.2, AutoCreateCompany = false, AutoDailyGoals = true, AutoFreeRewards = true, BuffStackClubWarp = true, AutoAds = false, AutoDeclineDuel = true, AntiAFK = true, UltraFPS = false },
+                    },
+                    {
+                        label = "🐢 Santai / Ping Tinggi (2.5s) + 3D OFF + Anti-AFK",
+                        sub = "Loop lebih kalem (2.5s) agar stabil di koneksi lambat/VPS, tetap auto Freebies & 3D OFF.",
+                        tag = "Safe 2.5s",
+                        openVis = false,
+                        vals = { LoopDelay = 2.5, AutoCreateCompany = false, AutoDailyGoals = true, AutoFreeRewards = true, BuffStackClubWarp = true, AutoAds = false, AutoDeclineDuel = true, AntiAFK = true, UltraFPS = true },
+                    },
+                },
+            },
+        }
+
+        local totalSteps = #WIZ_STEPS
+        local curStep = 1
+        local picks = { 1, 1, 1, 1, 1, 4, 2, 2 }
+        local isOpen = true
+
+        local WizCard = mk("Frame", {
+            Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+            BackgroundColor3 = Theme.Header, BorderSizePixel = 0,
+        }, parent)
+        corner(WizCard, 8); stroke(WizCard, Theme.Purple, 1.3); pad(WizCard, 10, 10, 10, 10)
+        mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 6) }, WizCard)
+
+        local WizHdr = mk("Frame", { LayoutOrder = 1, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 22) }, WizCard)
+        mk("TextLabel", {
+            BackgroundTransparency = 1, Size = UDim2.new(1, -92, 1, 0),
+            Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = Theme.Purple,
+            TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+            Text = "🧙 BUAT PRESET SENDIRI (TANYA-JAWAB SEMUA MESIN)",
+        }, WizHdr)
+        local FoldBtn = mk("TextButton", {
+            AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0),
+            Size = UDim2.fromOffset(84, 22), BackgroundColor3 = Theme.CardDark, BorderSizePixel = 0,
+            Font = Enum.Font.GothamBold, TextSize = 10, TextColor3 = Theme.Text, Text = "▾ Lipat",
+        }, WizHdr)
+        corner(FoldBtn, 5); stroke(FoldBtn, Theme.Stroke, 1)
+
+        local WizBody = mk("Frame", {
+            LayoutOrder = 2, BackgroundTransparency = 1,
+            Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+        }, WizCard)
+        mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 6) }, WizBody)
+
+        local ProgBg = mk("Frame", { LayoutOrder = 1, Size = UDim2.new(1, 0, 0, 5), BackgroundColor3 = Theme.CardDark, BorderSizePixel = 0 }, WizBody)
+        corner(ProgBg, 3)
+        local ProgFill = mk("Frame", { Size = UDim2.fromScale(1 / totalSteps, 1), BackgroundColor3 = Theme.Purple, BorderSizePixel = 0 }, ProgBg)
+        corner(ProgFill, 3)
+
+        local StepTitle = mk("TextLabel", {
+            LayoutOrder = 2, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 16),
+            Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = Theme.Accent, TextXAlignment = Enum.TextXAlignment.Left, Text = "",
+        }, WizBody)
+        local StepQ = mk("TextLabel", {
+            LayoutOrder = 3, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+            Font = Enum.Font.Gotham, TextSize = 11, TextColor3 = Theme.Text, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, Text = "",
+        }, WizBody)
+
+        local OptsWrap = mk("Frame", {
+            LayoutOrder = 4, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+        }, WizBody)
+        mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 4) }, OptsWrap)
+
+        -- 4 pooled answer buttons (zero GC/connection leaks across navigation)
+        local optCards = {}
+        local renderStepFn = nil
+        for i = 1, 4 do
+            local btn = mk("TextButton", {
+                LayoutOrder = i, Visible = false, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+                BackgroundColor3 = Theme.CardDark, BorderSizePixel = 0, Text = "",
+            }, OptsWrap)
+            corner(btn, 6); local stObj = stroke(btn, Theme.Stroke, 1); pad(btn, 6, 6, 8, 8)
+            mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 2) }, btn)
+            local l1 = mk("TextLabel", { LayoutOrder = 1, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 15), Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = Theme.Text, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, Text = "" }, btn)
+            local l2 = mk("TextLabel", { LayoutOrder = 2, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, Font = Enum.Font.Gotham, TextSize = 10, TextColor3 = Theme.SubText, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, Text = "" }, btn)
+            Util.addConn(btn.Activated:Connect(function()
+                picks[curStep] = i
+                if renderStepFn then renderStepFn() end
+            end))
+            optCards[i] = { btn = btn, st = stObj, l1 = l1, l2 = l2 }
+        end
+
+        -- Final Step Save Box (Name Input + Live Summary + Conflict Warning)
+        local FinalBox = mk("Frame", {
+            LayoutOrder = 5, Visible = false, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+            BackgroundColor3 = Theme.CardDark, BorderSizePixel = 0,
+        }, WizBody)
+        corner(FinalBox, 6); stroke(FinalBox, Theme.Green, 1); pad(FinalBox, 7, 7, 9, 9)
+        mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 5) }, FinalBox)
+
+        mk("TextLabel", {
+            LayoutOrder = 1, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 14),
+            Font = Enum.Font.GothamBold, TextSize = 10, TextColor3 = Theme.Green,
+            TextXAlignment = Enum.TextXAlignment.Left, Text = "NAMA PRESET BUATANMU (TERSIMPAN PERMANEN PER AKUN):",
+        }, FinalBox)
+        local NameInput = mk("TextBox", {
+            LayoutOrder = 2, Size = UDim2.new(1, 0, 0, 26), BackgroundColor3 = Theme.Bg, BorderSizePixel = 0,
+            Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = Theme.Text,
+            PlaceholderText = "Contoh: Mode Sultan Malam Ku", PlaceholderColor3 = Theme.Muted,
+            ClearTextOnFocus = false, TextXAlignment = Enum.TextXAlignment.Left, Text = "",
+        }, FinalBox)
+        corner(NameInput, 5); stroke(NameInput, Theme.Stroke, 1); pad(NameInput, 0, 0, 8, 8)
+
+        local SummaryLbl = mk("TextLabel", {
+            LayoutOrder = 3, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+            Font = Enum.Font.Code, TextSize = 10, TextColor3 = Theme.SubText, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, Text = "",
+        }, FinalBox)
+        local WarnLbl = mk("TextLabel", {
+            LayoutOrder = 4, Visible = false, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+            Font = Enum.Font.GothamSemibold, TextSize = 10, TextColor3 = Theme.Amber, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, Text = "",
+        }, FinalBox)
+
+        -- Navigation Bar
+        local NavRow = mk("Frame", { LayoutOrder = 6, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 28) }, WizBody)
+        local BackBtn = mk("TextButton", {
+            Position = UDim2.fromScale(0, 0), Size = UDim2.new(0.28, -4, 1, 0), BackgroundColor3 = Theme.CardDark, BorderSizePixel = 0,
+            Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = Theme.Text, Text = "← Kembali",
+        }, NavRow)
+        corner(BackBtn, 6); stroke(BackBtn, Theme.Stroke, 1)
+        local ResetWizBtn = mk("TextButton", {
+            Position = UDim2.new(0.28, 2, 0, 0), Size = UDim2.new(0.22, -4, 1, 0), BackgroundColor3 = Theme.CardDark, BorderSizePixel = 0,
+            Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = Theme.SubText, Text = "↺ Ulangi",
+        }, NavRow)
+        corner(ResetWizBtn, 6); stroke(ResetWizBtn, Theme.Stroke, 1)
+        local NextBtn = mk("TextButton", {
+            Position = UDim2.new(0.50, 2, 0, 0), Size = UDim2.new(0.50, -2, 1, 0), BackgroundColor3 = Theme.Accent, BorderSizePixel = 0,
+            Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = Color3.new(1, 1, 1), Text = "Lanjut →",
+        }, NavRow)
+        corner(NextBtn, 6)
+
+        local function compileWizardPreset()
+            local merged = {}
+            local tags, descParts = {}, {}
+            local openVis = false
+            for sIdx, step in ipairs(WIZ_STEPS) do
+                local chosenIdx = math.clamp(tonumber(picks[sIdx]) or 1, 1, #step.opts)
+                local opt = step.opts[chosenIdx]
+                for k, v in pairs(opt.vals) do
+                    if Settings[k] ~= nil then merged[k] = v end
+                end
+                if opt.openVis == true then openVis = true end
+                table.insert(tags, opt.tag)
+                table.insert(descParts, step.tag .. ": " .. opt.tag)
+            end
+            local warnMsg = ""
+            if merged.AutoSellEmpire == true and (merged.AutoSweepAllPlayers == true or merged.AutoBuyProxy == true) then
+                warnMsg = "⚠️ Catatan: SellEmpire ON akan me-reset saham player! Jika ingin simpan saham player permanen, pilih No Reset di Langkah 7."
+            elseif merged.AutoSweepAllPlayers == true and merged.AutoStocks == true then
+                warnMsg = "ℹ️ Info: Saham NPC & Borong Player sama-sama ON — jika ingin 100% jual semua NPC buat borong player, pilih NPC OFF di Langkah 5."
+            end
+            local rawName = tostring(NameInput.Text or ""):match("^%s*(.-)%s*$") or ""
+            if rawName == "" then
+                rawName = string.format("Racikan #%d (%s)", #State.CustomPresets + 1, tags[5] or "Quant")
+            end
+            local fullName = (rawName:sub(1, 2) == "⭐") and rawName or ("⭐ [CUSTOM] " .. rawName)
+            return {
+                name = fullName,
+                short = table.concat(tags, " · "),
+                desc = "Preset buatanmu: " .. table.concat(descParts, " | "),
+                openVis = openVis,
+                isCustom = true,
+                values = merged,
+            }, warnMsg, descParts
+        end
+
+        local function renderStep()
+            local step = WIZ_STEPS[curStep]
+            ProgFill.Size = UDim2.fromScale(curStep / totalSteps, 1)
+            StepTitle.Text = step.title
+            StepQ.Text = step.q
+            local sel = math.clamp(tonumber(picks[curStep]) or 1, 1, #step.opts)
+            picks[curStep] = sel
+            for i = 1, 4 do
+                local card = optCards[i]
+                local opt = step.opts[i]
+                if opt then
+                    card.btn.Visible = true
+                    card.l1.Text = (sel == i and "● " or "○ ") .. opt.label
+                    card.l2.Text = opt.sub
+                    card.btn.BackgroundColor3 = (sel == i) and Color3.fromRGB(30, 42, 66) or Theme.CardDark
+                    card.st.Color = (sel == i) and Theme.Accent or Theme.Stroke
+                    card.l1.TextColor3 = (sel == i) and Color3.new(1, 1, 1) or Theme.Text
+                else
+                    card.btn.Visible = false
+                end
+            end
+            BackBtn.Visible = (curStep > 1)
+            if curStep == totalSteps then
+                FinalBox.Visible = true
+                local _, warnMsg, descParts = compileWizardPreset()
+                SummaryLbl.Text = "Ringkasan 8 Mesin:\n" .. table.concat(descParts, " · ")
+                WarnLbl.Visible = (warnMsg ~= "")
+                WarnLbl.Text = warnMsg
+                NextBtn.BackgroundColor3 = Theme.Green
+                NextBtn.Text = "💾 SIMPAN & JALANKAN PRESET"
+            else
+                FinalBox.Visible = false
+                NextBtn.BackgroundColor3 = Theme.Accent
+                NextBtn.Text = string.format("Lanjut (%d/%d) →", curStep + 1, totalSteps)
+            end
+        end
+        renderStepFn = renderStep
+        renderStep()
+
+        Util.addConn(FoldBtn.Activated:Connect(function()
+            isOpen = not isOpen
+            WizBody.Visible = isOpen
+            FoldBtn.Text = isOpen and "▾ Lipat" or "▸ Buka"
+        end))
+        Util.addConn(BackBtn.Activated:Connect(function()
+            if curStep > 1 then curStep = curStep - 1; renderStep() end
+        end))
+        Util.addConn(ResetWizBtn.Activated:Connect(function()
+            curStep = 1
+            picks = { 1, 1, 1, 1, 1, 4, 2, 2 }
+            NameInput.Text = ""
+            renderStep()
+        end))
+        Util.addConn(NextBtn.Activated:Connect(function()
+            if curStep < totalSteps then
+                curStep = curStep + 1
+                renderStep()
+            else
+                local built = compileWizardPreset()
+                local replaced = false
+                for idx, ex in ipairs(State.CustomPresets) do
+                    if ex.name == built.name then
+                        State.CustomPresets[idx] = built
+                        replaced = true
+                        break
+                    end
+                end
+                if not replaced then
+                    table.insert(State.CustomPresets, built)
+                end
+                ConfigStore.saveCustomPresets()
+                if type(UI.rebuildPresetDropdown) == "function" then pcall(UI.rebuildPresetDropdown) end
+                UI.applyPreset(built)
+                NameInput.Text = ""
+                Util.log("🧙 Preset Custom disimpan & aktif: " .. built.name)
+            end
+        end))
+    end
+
+    buildCustomPresetWizard(PgOv)
+
     do
         local PresetCard = mk("Frame", {
             Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
@@ -5051,10 +5831,10 @@ do
         corner(PresetCard, 8); stroke(PresetCard, Theme.Accent, 1.3); pad(PresetCard, 10, 10, 10, 10)
         mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 7) }, PresetCard)
 
-        mk("TextLabel", {
+        local PresetHdrLbl = mk("TextLabel", {
             LayoutOrder = 1, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 16),
             Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = Theme.Accent,
-            TextXAlignment = Enum.TextXAlignment.Left, Text = "1-CLICK STRATEGY PRESETS (3 MODE QUANT · 100% NO DEBT)",
+            TextXAlignment = Enum.TextXAlignment.Left, Text = "1-CLICK STRATEGY PRESETS (3 BAWAAN · 100% NO DEBT)",
         }, PresetCard)
 
         local selectedIdx = 1
@@ -5091,43 +5871,90 @@ do
             TextXAlignment = Enum.TextXAlignment.Left, Text = Presets[1].desc,
         }, DescBox)
 
+        local ActionRow = mk("Frame", { LayoutOrder = 5, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 30) }, PresetCard)
         local ApplyBtn = mk("TextButton", {
-            LayoutOrder = 5, Size = UDim2.new(1, 0, 0, 30), BackgroundColor3 = Theme.Green, BorderSizePixel = 0,
+            Position = UDim2.fromScale(0, 0), Size = UDim2.fromScale(1, 1), BackgroundColor3 = Theme.Green, BorderSizePixel = 0,
             Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = Color3.new(1, 1, 1), Text = "✓ TERAPKAN PRESET INI (1-KLIK)",
-        }, PresetCard)
+        }, ActionRow)
         corner(ApplyBtn, 6)
+        local DelCustomBtn = mk("TextButton", {
+            Visible = false, AnchorPoint = Vector2.new(1, 0), Position = UDim2.fromScale(1, 0),
+            Size = UDim2.new(0, 78, 1, 0), BackgroundColor3 = Theme.Red, BorderSizePixel = 0,
+            Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = Color3.new(1, 1, 1), Text = "🗑️ Hapus",
+        }, ActionRow)
+        corner(DelCustomBtn, 6)
+
+        function UI.getAllPresets()
+            local all = {}
+            for _, p in ipairs(Presets) do table.insert(all, p) end
+            for _, cp in ipairs(State.CustomPresets) do table.insert(all, cp) end
+            return all
+        end
 
         local function setSelection(idx)
-            selectedIdx = math.clamp(idx, 1, #Presets)
-            local p = Presets[selectedIdx]
+            local all = UI.getAllPresets()
+            selectedIdx = math.clamp(idx, 1, math.max(1, #all))
+            local p = all[selectedIdx] or Presets[1]
             SelectedLbl.Text = p.name
             DescLbl.Text = p.desc
             DropList.Visible = false
             ArrowLbl.Text = "▼"
+            local isCust = (p.isCustom == true)
+            DelCustomBtn.Visible = isCust
+            ApplyBtn.Size = isCust and UDim2.new(1, -84, 1, 0) or UDim2.fromScale(1, 1)
         end
 
-        for idx, p in ipairs(Presets) do
-            local opt = mk("TextButton", {
-                LayoutOrder = idx, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
-                BackgroundColor3 = Theme.Card, BorderSizePixel = 0, Text = "",
-            }, DropList)
-            corner(opt, 5); pad(opt, 6, 6, 8, 8)
-            mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 2) }, opt)
-            mk("TextLabel", { LayoutOrder = 1, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 15), Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = Theme.Text, TextXAlignment = Enum.TextXAlignment.Left, Text = p.name }, opt)
-            mk("TextLabel", { LayoutOrder = 2, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, Font = Enum.Font.Gotham, TextSize = 10, TextColor3 = Theme.SubText, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, Text = p.short }, opt)
-            Util.addConn(opt.Activated:Connect(function() setSelection(idx) end))
+        function UI.rebuildPresetDropdown()
+            for _, child in ipairs(DropList:GetChildren()) do
+                if child:IsA("TextButton") then child:Destroy() end
+            end
+            local all = UI.getAllPresets()
+            PresetHdrLbl.Text = (#State.CustomPresets > 0)
+                and string.format("1-CLICK STRATEGY PRESETS (%d BAWAAN + %d CUSTOM KAMU)", #Presets, #State.CustomPresets)
+                or "1-CLICK STRATEGY PRESETS (3 BAWAAN · 100% NO DEBT)"
+            for idx, p in ipairs(all) do
+                local opt = mk("TextButton", {
+                    LayoutOrder = idx, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+                    BackgroundColor3 = (p.isCustom == true) and Color3.fromRGB(28, 34, 52) or Theme.Card, BorderSizePixel = 0, Text = "",
+                }, DropList)
+                corner(opt, 5); pad(opt, 6, 6, 8, 8)
+                mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 2) }, opt)
+                mk("TextLabel", { LayoutOrder = 1, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 15), Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = (p.isCustom == true) and Theme.Purple or Theme.Text, TextXAlignment = Enum.TextXAlignment.Left, Text = p.name }, opt)
+                mk("TextLabel", { LayoutOrder = 2, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, Font = Enum.Font.Gotham, TextSize = 10, TextColor3 = Theme.SubText, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, Text = p.short }, opt)
+                Util.addConn(opt.Activated:Connect(function() setSelection(idx) end))
+            end
+            setSelection(selectedIdx)
         end
+        UI.rebuildPresetDropdown()
 
         Util.addConn(DropTrigger.Activated:Connect(function()
             DropList.Visible = not DropList.Visible
             ArrowLbl.Text = DropList.Visible and "▲" or "▼"
         end))
         Util.addConn(ApplyBtn.Activated:Connect(function()
-            UI.applyPreset(Presets[selectedIdx])
+            local all = UI.getAllPresets()
+            local chosen = all[selectedIdx]
+            if chosen then UI.applyPreset(chosen) end
+        end))
+        Util.addConn(DelCustomBtn.Activated:Connect(function()
+            local all = UI.getAllPresets()
+            local chosen = all[selectedIdx]
+            if not chosen or chosen.isCustom ~= true then return end
+            for i, cp in ipairs(State.CustomPresets) do
+                if cp.name == chosen.name then
+                    table.remove(State.CustomPresets, i)
+                    break
+                end
+            end
+            ConfigStore.saveCustomPresets()
+            selectedIdx = 1
+            UI.rebuildPresetDropdown()
+            Util.log("🗑️ Preset Custom dihapus: " .. tostring(chosen.name))
         end))
 
         function UI.syncPresetDropdown(name)
-            for i, p in ipairs(Presets) do
+            local all = UI.getAllPresets()
+            for i, p in ipairs(all) do
                 if p.name == name then setSelection(i); return end
             end
         end
@@ -5616,6 +6443,16 @@ do
         PauseBtn.Text = State.Paused and "▶ START" or "⏸ PAUSE"
         if State.Latest then UI.refreshTelemetry(State.Latest) end
     end
+
+    State.OnMasterStopSync = function()
+        if State.MasterStopRunning then
+            MasterStopBtn.BackgroundColor3 = Theme.Amber
+            MasterStopBtn.Text = "⏳ JUAL SEMUA"
+        else
+            MasterStopBtn.BackgroundColor3 = Color3.fromRGB(205, 42, 58)
+            MasterStopBtn.Text = "⛔ MASTER STOP"
+        end
+    end
 end
 
 -- ============================================================================
@@ -5761,6 +6598,9 @@ do
         if Controls.AutoBuyProxy then Controls.AutoBuyProxy.set(nxt, true) else Settings.AutoBuyProxy = nxt; ConfigStore.scheduleSave() end
         Visualizer.syncButtons()
         if State.VisualizerOpen then pcall(Visualizer.refresh, State.Latest) end
+    end)
+    local VisMasterStopBtn = visBtn("⛔ MASTER STOP", Color3.fromRGB(205, 42, 58), 186, function()
+        task.spawn(Market.masterStopSellAll)
     end)
     local VisPauseBtn = visBtn("⏸ PAUSE", VC.Amber, 142, function() Util.setPaused(not State.Paused, "Visualizer") end)
     local VisFpsBtn = visBtn("3D: ON", VC.Accent, 134, function()
@@ -6663,6 +7503,8 @@ do
         VisSweepBtn.Text = Settings.AutoSweepAllPlayers and "🌐 BORONG: ON" or "🌐 BORONG: OFF"
         VisProxyBtn.BackgroundColor3 = Settings.AutoBuyProxy and VC.Amber or Color3.fromRGB(48, 54, 70)
         VisProxyBtn.Text = Settings.AutoBuyProxy and "🤝 PROXY: ON" or "🤝 PROXY: OFF"
+        VisMasterStopBtn.BackgroundColor3 = State.MasterStopRunning and VC.Amber or Color3.fromRGB(205, 42, 58)
+        VisMasterStopBtn.Text = State.MasterStopRunning and "⏳ JUAL SEMUA..." or "⛔ MASTER STOP"
         VisPauseBtn.BackgroundColor3 = State.Paused and VC.Green or VC.Amber
         VisPauseBtn.Text = State.Paused and "▶ START" or "⏸ PAUSE"
         VisFpsBtn.BackgroundColor3 = Settings.UltraFPS and VC.Green or VC.Accent
@@ -6852,7 +7694,9 @@ task.defer(function()
                 end
             end)
         end
+        ConfigStore.loadCustomPresets()
         ConfigStore.load(UI.Main, false)
+        if type(UI.syncPresetDropdown) == "function" then pcall(UI.syncPresetDropdown, State.ActivePreset) end
     end
 end)
 
