@@ -44,7 +44,7 @@ while not LocalPlayer do
     LocalPlayer = Services.Players.LocalPlayer
 end
 
-local RemotesFolder = Services.ReplicatedStorage:WaitForChild("Remotes", 20)
+local RemotesFolder = Services.ReplicatedStorage:WaitForChild("Remotes", 45)
 if not RemotesFolder then
     warn("[Serika Engineering] ReplicatedStorage.Remotes tidak ditemukan.")
     return
@@ -306,6 +306,7 @@ local Settings = {
     UIScaleMode = "Auto",             -- "Auto" | 1.0 | 1.2 | 1.35 | 1.5 | 1.75 | 2.0
     SaveConfig = true,
     AutoExecute = true,
+    AutoExecUrl = "",
     UltraFPS = false,
     LowMotion = false,
 }
@@ -698,21 +699,200 @@ function Util.resetRunTrackers()
 end
 
 -- ============================================================================
--- 5. PER-ACCOUNT CONFIG PERSISTENCE & AUTO-EXEC
+-- 5. PER-ACCOUNT CONFIG PERSISTENCE & REDFINGER-PROOF AUTO-EXEC
 -- ============================================================================
 do
+    local function extractHttpUrl(raw)
+        if type(raw) ~= "string" or raw == "" then return "" end
+        local u = raw:match("https?://[^\"'%s%)%>]+")
+        if type(u) == "string" and #u >= 10 then
+            return (u:gsub("[,;%s\r\n]+$", ""))
+        end
+        return ""
+    end
+
+    -- Pre-capture loader URL if user provided getgenv().SerikaAutoExecUrl / SerikaLoader / NexusCorpHubLoader
+    do
+        local bootUrl = extractHttpUrl(Env.SerikaAutoExecUrl)
+        if bootUrl == "" then bootUrl = extractHttpUrl(Env.NexusCorpHubUrl) end
+        if bootUrl == "" then bootUrl = extractHttpUrl(Env.SerikaLoader) end
+        if bootUrl == "" then bootUrl = extractHttpUrl(Env.NexusCorpHubLoader) end
+        if bootUrl ~= "" then
+            Settings.AutoExecUrl = bootUrl
+        end
+    end
+
     local function getQueueTeleport()
-        if type(Env.queue_on_teleport) == "function" then return Env.queue_on_teleport end
-        if type(queue_on_teleport) == "function" then return queue_on_teleport end
-        if type(queueonteleport) == "function" then return queueonteleport end
-        if type(syn) == "table" and type(syn.queue_on_teleport) == "function" then return syn.queue_on_teleport end
-        if type(fluxus) == "table" and type(fluxus.queue_on_teleport) == "function" then return fluxus.queue_on_teleport end
-        if type(krnl) == "table" and type(krnl.queue_on_teleport) == "function" then return krnl.queue_on_teleport end
+        local checks = {
+            function() return Env.queue_on_teleport end,
+            function() return Env.queueonteleport end,
+            function() return Env.queueteleport end,
+            function() return Env.queue_teleport end,
+            function() return queue_on_teleport end,
+            function() return queueonteleport end,
+            function() return queueteleport end,
+            function() return queue_teleport end,
+            function() return type(Env.syn) == "table" and Env.syn.queue_on_teleport or nil end,
+            function() return type(syn) == "table" and syn.queue_on_teleport or nil end,
+            function() return type(Env.fluxus) == "table" and Env.fluxus.queue_on_teleport or nil end,
+            function() return type(fluxus) == "table" and fluxus.queue_on_teleport or nil end,
+            function() return type(Env.krnl) == "table" and Env.krnl.queue_on_teleport or nil end,
+            function() return type(krnl) == "table" and krnl.queue_on_teleport or nil end,
+            function() return type(Env.delta) == "table" and Env.delta.queue_on_teleport or nil end,
+            function() return type(Env.codex) == "table" and Env.codex.queue_on_teleport or nil end,
+            function() return type(Env.arceus) == "table" and Env.arceus.queue_on_teleport or nil end,
+        }
+        for _, fn in ipairs(checks) do
+            local ok, res = pcall(fn)
+            if ok and type(res) == "function" then return res end
+        end
         return nil
     end
 
     function ConfigStore.hasFileAPI()
         return type(writefile) == "function" and type(readfile) == "function" and type(isfile) == "function"
+    end
+
+    function ConfigStore.extractUrl(raw)
+        return extractHttpUrl(raw)
+    end
+
+    local cachingNow = false
+
+    local function isValidLuaBody(body)
+        if type(body) ~= "string" or #body < 20 then return false end
+        if body:match("^%s*<") then return false end
+        if type(loadstring) == "function" then
+            local okC, fn = pcall(loadstring, body)
+            return okC and type(fn) == "function"
+        end
+        return body:find("Remotes", 1, true) ~= nil
+    end
+
+    function ConfigStore.fetchHttpText(url)
+        local clean = extractHttpUrl(url)
+        if clean == "" then return nil end
+        local okG, body = pcall(function() return game:HttpGet(clean) end)
+        if okG and isValidLuaBody(body) then
+            return body
+        end
+        local reqFn = (type(Env.request) == "function" and Env.request)
+            or (type(request) == "function" and request)
+            or (type(Env.http_request) == "function" and Env.http_request)
+            or (type(http_request) == "function" and http_request)
+            or (type(syn) == "table" and type(syn.request) == "function" and syn.request)
+            or (type(fluxus) == "table" and type(fluxus.request) == "function" and fluxus.request)
+            or (type(http) == "table" and type(http.request) == "function" and http.request)
+        if reqFn then
+            local okQ, res = pcall(reqFn, { Url = clean, Method = "GET" })
+            if okQ and type(res) == "table" and isValidLuaBody(res.Body) then
+                return res.Body
+            end
+        end
+        return nil
+    end
+
+    function ConfigStore.resolveAutoExecSource()
+        local url = extractHttpUrl(Settings.AutoExecUrl)
+        if url == "" then url = extractHttpUrl(Env.SerikaAutoExecUrl) end
+        if url == "" then url = extractHttpUrl(Env.NexusCorpHubUrl) end
+        if url == "" then url = extractHttpUrl(Env.SerikaLoader) end
+        if url == "" then url = extractHttpUrl(Env.NexusCorpHubLoader) end
+
+        local customLoader = ""
+        if type(Env.SerikaLoader) == "string" and Env.SerikaLoader ~= "" and extractHttpUrl(Env.SerikaLoader) ~= Env.SerikaLoader then
+            customLoader = Env.SerikaLoader
+        elseif type(Env.NexusCorpHubLoader) == "string" and Env.NexusCorpHubLoader ~= "" and extractHttpUrl(Env.NexusCorpHubLoader) ~= Env.NexusCorpHubLoader then
+            customLoader = Env.NexusCorpHubLoader
+        end
+
+        local localFile = ""
+        if ConfigStore.hasFileAPI() then
+            local candidates = {
+                AUTOEXEC_PATH,
+                "SerikaEngineering_AutoExec.lua",
+                "CorporateEmpireHub.lua",
+                "SerikaEngineering.lua",
+                "../scripts/CorporateEmpireHub.lua",
+                "../scripts/SerikaEngineering.lua",
+                "../autoexec/CorporateEmpireHub.lua",
+                "../autoexec/SerikaEngineering.lua",
+            }
+            for _, fp in ipairs(candidates) do
+                local okEx, exists = pcall(isfile, fp)
+                if okEx and exists then
+                    local okR, raw = pcall(readfile, fp)
+                    if okR and type(raw) == "string" and #raw >= 20 and not raw:match("^%s*<") then
+                        localFile = fp
+                        break
+                    end
+                end
+            end
+        end
+
+        return { url = url, customLoader = customLoader, localFile = localFile }
+    end
+
+    function ConfigStore.updateAutoExecStatusUI()
+        local qot = getQueueTeleport()
+        local src = ConfigStore.resolveAutoExecSource()
+        local colAmber = Color3.fromRGB(245, 178, 52)
+        local colGreen = Color3.fromRGB(48, 208, 128)
+        local msg, col
+        if not qot then
+            msg = "⚠️ Executor tidak punya queue_on_teleport (taruh script di folder autoexec Redfinger)"
+            col = colAmber
+        elseif src.localFile ~= "" or src.url ~= "" or src.customLoader ~= "" then
+            local tags = {}
+            if src.localFile ~= "" then table.insert(tags, "File:" .. src.localFile) end
+            if src.url ~= "" then table.insert(tags, "URL OK") end
+            if src.customLoader ~= "" then table.insert(tags, "Loader") end
+            msg = string.format("✅ Auto-Exec SV Hop SIAP (%s%s)", table.concat(tags, " + "), State.AutoExecQueued and " · Armed" or "")
+            col = colGreen
+        else
+            msg = "⚠️ Auto-Exec Redfinger BELUM SIAP: Paste Link Raw URL / loadstring di Tab System -> Link Auto-Exec (1x saja)!"
+            col = colAmber
+        end
+        if UI.AutoExecStatus and UI.AutoExecStatus.Parent then
+            UI.AutoExecStatus.Text = msg
+            UI.AutoExecStatus.TextColor3 = col
+        end
+        if UI.SysAutoExecStatus and UI.SysAutoExecStatus.Parent then
+            UI.SysAutoExecStatus.Text = msg
+            UI.SysAutoExecStatus.TextColor3 = col
+        end
+    end
+
+    function ConfigStore.cacheScriptFromUrl(url, silent)
+        if cachingNow then return false end
+        local clean = extractHttpUrl(url)
+        if clean == "" then
+            if not silent then Util.log("⚠️ Link Auto-Exec kosong/tidak valid (harus diawali https://)") end
+            return false
+        end
+        if not ConfigStore.hasFileAPI() then
+            if not silent then Util.log("Info: Executor tanpa File API — tetap pakai URL langsung via queue_on_teleport.") end
+            ConfigStore.setupAutoExec(silent, true)
+            return true
+        end
+        cachingNow = true
+        local okCall, body = pcall(ConfigStore.fetchHttpText, clean)
+        if not okCall or not body then
+            cachingNow = false
+            if not silent then Util.log("⚠️ Gagal cache script dari URL (tetap akan dicoba langsung saat SV Hop).") end
+            ConfigStore.setupAutoExec(silent, true)
+            return false
+        end
+        local okW, errW = pcall(writefile, AUTOEXEC_PATH, body)
+        cachingNow = false
+        if okW then
+            if not silent then Util.log("✅ Script ter-cache di " .. AUTOEXEC_PATH .. " — Auto-Exec Redfinger 100% siap offline + URL!") end
+            ConfigStore.setupAutoExec(true, true)
+            ConfigStore.updateAutoExecStatusUI()
+            return true
+        end
+        if not silent then Util.log("⚠️ Gagal tulis cache: " .. tostring(errW)) end
+        return false
     end
 
     function ConfigStore.setStatus(msg)
@@ -766,58 +946,98 @@ do
     end
 
     function ConfigStore.setupAutoExec(silent, forceRequeue)
-        if not Settings.AutoExecute and not forceRequeue then State.AutoExecQueued = false; return false end
+        if not Settings.AutoExecute and not forceRequeue then
+            State.AutoExecQueued = false
+            ConfigStore.updateAutoExecStatusUI()
+            return false
+        end
         local qot = getQueueTeleport()
         if not qot then
             if not silent then Util.log("Info AutoExec: executor tidak menyediakan queue_on_teleport") end
+            ConfigStore.updateAutoExecStatusUI()
             return false
         end
         if forceRequeue == true or not State.AutoExecQueued then
             local targetPlaceId = tonumber(game.PlaceId) or 135166577352501
-            local innerCode = (type(Env.NexusCorpHubLoader) == "string" and Env.NexusCorpHubLoader ~= "") and Env.NexusCorpHubLoader or nil
-            local foundSource = innerCode and "NexusCorpHubLoader" or nil
+            local src = ConfigStore.resolveAutoExecSource()
 
-            if not innerCode and ConfigStore.hasFileAPI() then
-                local candidates = {
-                    AUTOEXEC_PATH,
-                    "CorporateEmpireHub.lua",
-                    "../scripts/CorporateEmpireHub.lua",
-                    "../autoexec/CorporateEmpireHub.lua",
-                }
-                for _, fp in ipairs(candidates) do
-                    local okEx, exists = pcall(isfile, fp)
-                    if okEx and exists then
-                        foundSource = fp
-                        innerCode = string.format(
-                            'if isfile and readfile and isfile(%q) then local fn = loadstring(readfile(%q)) if type(fn) == "function" then fn() end end',
-                            fp, fp
-                        )
-                        break
-                    end
+            if src.url ~= "" then
+                Env.SerikaAutoExecUrl = src.url
+                -- Background cache to workspace/NexusCorpHub_AutoExec.lua so future hops on Redfinger load instantly!
+                if src.localFile ~= AUTOEXEC_PATH and ConfigStore.hasFileAPI() and Util.cdReady("CacheAutoExec") then
+                    Util.setCooldown("CacheAutoExec", 120)
+                    task.spawn(function()
+                        pcall(ConfigStore.cacheScriptFromUrl, src.url, true)
+                    end)
                 end
             end
 
-            if innerCode then
-                -- Ironclad Same-Game Guard + Anti-Double-Run: ONLY re-execute when landing in this exact PlaceId!
+            if src.localFile ~= "" or src.url ~= "" or src.customLoader ~= "" then
+                local urlStr = (src.url:gsub("[\r\n]+", ""))
+                local fileStr = (src.localFile:gsub("[\r\n]+", ""))
+                local customStr = src.customLoader
+
+                -- Ironclad Redfinger-Proof Multi-Fallback Same-Game AutoExec Payload:
+                -- 1) Waits for game:IsLoaded + LocalPlayer + 2.5s Android settle
+                -- 2) Strictly PlaceId-locked (never runs in other games) & non-empty JobId anti-double-run
+                -- 3) Tries local cached file -> AUTOEXEC_PATH -> 3x HTTP URL retry (HttpGet + request) -> custom loader
                 local guardedCode = string.format(
-                    'if not game:IsLoaded() then pcall(function() game.Loaded:Wait() end) end; '
+                    'task.spawn(function() '
+                    .. 'if not game:IsLoaded() then pcall(function() game.Loaded:Wait() end) end; '
                     .. 'if tonumber(game.PlaceId) ~= %d then return end; '
-                    .. 'task.wait(1.5); '
+                    .. 'local _P = game:GetService("Players"); local _t0 = os.clock(); '
+                    .. 'while not _P.LocalPlayer and (os.clock() - _t0) < 25 do task.wait(0.25) end; '
+                    .. 'task.wait(2.5); '
                     .. 'local _e = (type(getgenv) == "function" and getgenv()) or _G; '
-                    .. 'if _e.__NexusCorpHubLoadedJob == tostring(game.JobId or "") then return end; '
-                    .. '%s',
-                    targetPlaceId, innerCode
+                    .. 'local _j = tostring(game.JobId or ""); '
+                    .. 'if _j ~= "" and _e.__NexusCorpHubLoadedJob == _j then return end; '
+                    .. 'local _u = %q; local _f = %q; local _c = %q; '
+                    .. 'if _u ~= "" then _e.SerikaAutoExecUrl = _u end; '
+                    .. 'if _c ~= "" then _e.SerikaLoader = _c end; '
+                    .. 'local function _tryFile(p) '
+                    .. 'if p ~= "" and type(isfile) == "function" and type(readfile) == "function" then '
+                    .. 'local okE, ex = pcall(isfile, p); '
+                    .. 'if okE and ex then '
+                    .. 'local okR, raw = pcall(readfile, p); '
+                    .. 'if okR and type(raw) == "string" and #raw >= 20 and not raw:match("^%%s*<") then '
+                    .. 'local fn = loadstring(raw); if type(fn) == "function" then local okX = pcall(fn); if okX then return true end end '
+                    .. 'end end end; return false end; '
+                    .. 'local function _tryUrl(u) '
+                    .. 'if u == "" then return false end; '
+                    .. 'for _a = 1, 3 do '
+                    .. 'local okG, body = pcall(function() return game:HttpGet(u) end); '
+                    .. 'if not okG or type(body) ~= "string" or #body < 20 or body:match("^%%s*<") then '
+                    .. 'local req = (type(request) == "function" and request) or (type(http_request) == "function" and http_request) or (type(syn) == "table" and type(syn.request) == "function" and syn.request) or (type(fluxus) == "table" and type(fluxus.request) == "function" and fluxus.request) or (type(http) == "table" and type(http.request) == "function" and http.request); '
+                    .. 'if req then local okQ, res = pcall(req, { Url = u, Method = "GET" }); if okQ and type(res) == "table" and type(res.Body) == "string" then body = res.Body; okG = true end end '
+                    .. 'end; '
+                    .. 'if okG and type(body) == "string" and #body >= 20 and not body:match("^%%s*<") then '
+                    .. 'local fn = loadstring(body); if type(fn) == "function" then '
+                    .. 'if type(writefile) == "function" then pcall(writefile, %q, body) end; '
+                    .. 'local okX = pcall(fn); if okX then return true end end '
+                    .. 'end; task.wait(2.5) end; return false end; '
+                    .. 'if _tryFile(_f) then return end; '
+                    .. 'if _f ~= %q and _tryFile(%q) then return end; '
+                    .. 'if _tryUrl(_u) then return end; '
+                    .. 'if _c ~= "" then local fn = loadstring(_c); if type(fn) == "function" then pcall(fn) end end '
+                    .. 'end)',
+                    targetPlaceId, urlStr, fileStr, customStr, AUTOEXEC_PATH, AUTOEXEC_PATH, AUTOEXEC_PATH
                 )
                 local okQ = pcall(qot, guardedCode)
                 if okQ then
                     State.AutoExecQueued = true
-                    if not silent then Util.log("Auto-Execute (Same-Game PlaceId " .. tostring(targetPlaceId) .. ") aktif via " .. tostring(foundSource)) end
+                    local srcTag = (src.localFile ~= "" and src.localFile or "")
+                        .. (src.localFile ~= "" and src.url ~= "" and " + " or "")
+                        .. (src.url ~= "" and "URL" or "")
+                        .. (src.localFile == "" and src.url == "" and "Loader" or "")
+                    if not silent then Util.log("✅ Auto-Execute Redfinger/PC (PlaceId " .. tostring(targetPlaceId) .. ") aktif via " .. srcTag) end
+                    ConfigStore.updateAutoExecStatusUI()
                     return true
                 end
             elseif not silent then
-                Util.log("Auto-Execute: taruh CorporateEmpireHub.lua di workspace sebagai NexusCorpHub_AutoExec.lua!")
+                Util.log("⚠️ Auto-Execute belum punya sumber! Paste Link Raw URL loadstring di Tab System -> Link Auto-Exec (1x saja) agar otomatis jalan setelah SV Hop di Redfinger!")
             end
         end
+        ConfigStore.updateAutoExecStatusUI()
         return State.AutoExecQueued == true
     end
 
@@ -843,15 +1063,23 @@ do
             return false
         end
 
+        local keepBootUrl = extractHttpUrl(Settings.AutoExecUrl)
         State.IsLoadingConfig = true
         if type(data.activePreset) == "string" and data.activePreset ~= "" then
             State.ActivePreset = data.activePreset
         end
         for k, v in pairs(data.settings) do
             if Settings[k] ~= nil then
+                -- Never wipe a valid loader-provided AutoExecUrl with an empty string from an older config!
+                if k == "AutoExecUrl" and extractHttpUrl(v) == "" and keepBootUrl ~= "" then
+                    v = keepBootUrl
+                end
                 local ctrl = Controls[k]
                 if ctrl and type(ctrl.set) == "function" then ctrl.set(v, false) else Settings[k] = v end
             end
+        end
+        if keepBootUrl ~= "" and extractHttpUrl(Settings.AutoExecUrl) == "" then
+            if Controls.AutoExecUrl then Controls.AutoExecUrl.set(keepBootUrl, false) else Settings.AutoExecUrl = keepBootUrl end
         end
         if mainFrame and type(data.panelSize) == "table" then
             local w, h = tonumber(data.panelSize[1]), tonumber(data.panelSize[2])
@@ -863,7 +1091,8 @@ do
 
         Util.applyUltraFPS(Settings.UltraFPS, true)
         if Settings.LowMotion then task.spawn(Util.applyLowMotion, true, true) end
-        if Settings.AutoExecute then ConfigStore.setupAutoExec(true) end
+        if Settings.AutoExecute then ConfigStore.setupAutoExec(true, false) end
+        ConfigStore.updateAutoExecStatusUI()
         if type(UI.syncPresetDropdown) == "function" then pcall(UI.syncPresetDropdown, State.ActivePreset) end
         if type(UI.applyScale) == "function" then pcall(UI.applyScale) end
         ConfigStore.setStatus(force and ("Dimuat (" .. os.date("%H:%M:%S") .. ")") or ("Auto-load OK · " .. CONFIG_PATH))
@@ -4710,7 +4939,12 @@ do
         visitedMap[cand.id] = os.time()
         ServerHop.saveVisited()
 
-        -- Persist settings, write HopPending marker (for autoexec fallback) & queue_on_teleport BEFORE teleporting!
+        -- Persist settings, write HopPending marker (for autoexec fallback) & queue_on_teleport ONCE per hop!
+        if Settings.AutoSweepAllPlayers then
+            Settings.SaveConfig = true
+            Settings.AutoExecute = true
+            if Controls.AutoExecute and type(Controls.AutoExecute.set) == "function" then pcall(Controls.AutoExecute.set, true, false) end
+        end
         pcall(ConfigStore.save, UI.Main, true)
         if ConfigStore.hasFileAPI() then
             pcall(function()
@@ -4723,7 +4957,9 @@ do
                 writefile(HOP_PENDING_PATH, hopPayload)
             end)
         end
-        pcall(ConfigStore.setupAutoExec, false, true)
+        if not State.AutoExecQueued then
+            pcall(ConfigStore.setupAutoExec, false, true)
+        end
 
         local msg = string.format("🌐 Hopping ke server baru #%d (%d/%d player · %d sv unik)...", idx, cand.playing, cand.maxPlayers, ServerHop.visitedCount())
         Util.setActivity(msg)
@@ -4776,6 +5012,7 @@ do
 
         State.Hopping = true
         State.HopAttempts = 0
+        State.AutoExecQueued = false
         local rTxt = tostring(reason or "Manual Hop")
         ServerHop.updateStatusUI("🔍 Mencari server publik baru yang belum dikunjungi (" .. rTxt .. ")...")
         Util.setActivity("🌐 Mencari server publik baru (" .. rTxt .. ")...")
@@ -5024,6 +5261,7 @@ Presets = {
             AutoStocks = false, StockUseCurve = true, StockParkSavings = false, StockIdleSweep = false, SubAutoStocks = false, StockAllocPct = 0.55, StockBuyDipPct = 0.92, StockMinProfitPct = 0.025,
             AutoBuyProxy = true, ProxyAllocPct = 1.00, AutoSweepAllPlayers = true, ProxySkipBiggerThanSelf = true,
             AutoMegaproject = false, AutoSellEmpire = false, AutoSellEmpireMode = "Max24", LegacyTargetPts = 100, AutoSwitchEndgameAtCap = true, AutoRaceReset = false,
+            SaveConfig = true, AutoExecute = true,
         },
     },
 }
@@ -5067,6 +5305,11 @@ function UI.applyPreset(preset)
         Util.applyUltraFPS(Settings.UltraFPS, true)
     end
     pcall(UI.syncPostChange)
+    if Settings.AutoExecute then
+        pcall(ConfigStore.setupAutoExec, false, true)
+    else
+        pcall(ConfigStore.updateAutoExecStatusUI)
+    end
     if type(UI.syncPresetDropdown) == "function" then pcall(UI.syncPresetDropdown, State.ActivePreset) end
     if type(Visualizer.syncButtons) == "function" then pcall(Visualizer.syncButtons) end
     if preset.openVis == true and type(Visualizer.setOpen) == "function" then
@@ -6228,6 +6471,7 @@ do
             if type(Market.refreshProxyPicker) == "function" then task.spawn(function() pcall(Market.refreshProxyPicker, false, true) end) end
         end)
         UI.SweepStatus = mk("TextLabel", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, Font = Enum.Font.Code, TextSize = 11, TextColor3 = Theme.Green, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, Text = State.SweepSummary }, s3)
+        UI.AutoExecStatus = mk("TextLabel", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, Font = Enum.Font.GothamSemibold, TextSize = 10, TextColor3 = Theme.Amber, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, Text = "Memeriksa status Auto-Exec SV Hop..." }, s3)
         local HopBtnRow = mk("Frame", { Size = UDim2.new(1, 0, 0, 28), BackgroundTransparency = 1 }, s3)
         mk("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6) }, HopBtnRow)
         local ManualHopBtn = mk("TextButton", {
@@ -6489,9 +6733,43 @@ do
         addToggle(s2, "LowMotion", "Reduced Game Motion", "Kurangi animasi & ticker game via SaveSettings", function(v) task.spawn(Util.applyLowMotion, v, false) end)
         addButton(s2, "🖥 Buka Black-Screen AFK Visualizer", Theme.Purple, function() if type(Visualizer.toggle) == "function" then Visualizer.toggle() end end)
 
-        local s3 = addSection(PgSys, "Per-Account Config (" .. USER_TAG .. ")")
+        local s3 = addSection(PgSys, "Per-Account Config & Redfinger Auto-Exec (" .. USER_TAG .. ")")
         addToggle(s3, "SaveConfig", "Auto-Save Config", "Simpan otomatis tiap perubahan setting ke file per UserId")
-        addToggle(s3, "AutoExecute", "Auto-Load / Queue Teleport", "Muat config otomatis saat re-execute atau teleport")
+        addToggle(s3, "AutoExecute", "Auto-Load / Queue Teleport", "Muat config otomatis & auto-execute lagi setelah Server Hop (Redfinger/PC)", function(on)
+            if not State.IsLoadingConfig then
+                if on then pcall(ConfigStore.setupAutoExec, false, true) else State.AutoExecQueued = false end
+                pcall(ConfigStore.updateAutoExecStatusUI)
+            end
+        end)
+        addTextInput(s3, "AutoExecUrl", "Link Auto-Exec (Redfinger)", "Paste Raw URL atau loadstring(game:HttpGet(...))()", function(raw)
+            local clean = ConfigStore.extractUrl(raw)
+            if clean ~= "" then
+                Settings.AutoExecUrl = clean
+                Env.SerikaAutoExecUrl = clean
+            end
+            if not State.IsLoadingConfig then
+                pcall(ConfigStore.setupAutoExec, false, true)
+                pcall(ConfigStore.updateAutoExecStatusUI)
+            end
+        end)
+        UI.SysAutoExecStatus = mk("TextLabel", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, Font = Enum.Font.GothamSemibold, TextSize = 10, TextColor3 = Theme.Amber, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, Text = "Memeriksa status Auto-Exec..." }, s3)
+        addButton(s3, "📥 Simpan & Cache Script Auto-Exec (Redfinger)", Theme.Green, function()
+            task.spawn(function()
+                local clean = ConfigStore.extractUrl(Settings.AutoExecUrl)
+                if clean ~= "" then
+                    Util.setCooldown("CacheAutoExec", 120)
+                    Settings.AutoExecUrl = clean
+                    Env.SerikaAutoExecUrl = clean
+                    if Controls.AutoExecUrl and type(Controls.AutoExecUrl.set) == "function" then
+                        pcall(Controls.AutoExecUrl.set, clean, false)
+                    end
+                    ConfigStore.save(Main, true)
+                    ConfigStore.cacheScriptFromUrl(clean, false)
+                else
+                    ConfigStore.setupAutoExec(false, true)
+                end
+            end)
+        end)
         UI.ConfigStatus = mk("TextLabel", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 14), Font = Enum.Font.Code, TextSize = 10, TextColor3 = Theme.Muted, TextXAlignment = Enum.TextXAlignment.Left, Text = "Status: Ready" }, s3)
         addButton(s3, "💾 Simpan Config Sekarang", Theme.Accent, function() ConfigStore.save(Main, false) end)
         addButton(s3, "📂 Muat Config Tersimpan", Theme.CardDark, function() ConfigStore.load(Main, true) end)
@@ -7839,7 +8117,11 @@ task.defer(function()
             end)
         end
         ConfigStore.loadCustomPresets()
-        ConfigStore.load(UI.Main, false)
+        local loadedCfg = ConfigStore.load(UI.Main, false)
+        if not loadedCfg and Settings.AutoExecute then
+            pcall(ConfigStore.setupAutoExec, true, false)
+        end
+        pcall(ConfigStore.updateAutoExecStatusUI)
         if type(UI.syncPresetDropdown) == "function" then pcall(UI.syncPresetDropdown, State.ActivePreset) end
     end
 end)
