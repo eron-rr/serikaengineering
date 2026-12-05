@@ -1,6 +1,6 @@
 --[[
     ===========================================================================
-    CORPORATE: BUSINESS EMPIRE — NEXUS AUTO-MANAGER HUB (v4.0 PURE QUANT)
+    CORPORATE: BUSINESS EMPIRE — SERIKA ENGINEERING (v4.0 PURE QUANT)
     Built from scratch against [UPDATE] Corporate: Business Empire (47 Remotes)
     - Clean Single-File Modular Architecture (Zero-Deadlock · Low-Overhead)
     - 100% No-Debt Quant Engine + 3 Clean 1-Click Presets + Per-Account Config
@@ -46,7 +46,7 @@ end
 
 local RemotesFolder = Services.ReplicatedStorage:WaitForChild("Remotes", 20)
 if not RemotesFolder then
-    warn("[NexusCorpHub] ReplicatedStorage.Remotes tidak ditemukan.")
+    warn("[Serika Engineering] ReplicatedStorage.Remotes tidak ditemukan.")
     return
 end
 
@@ -1512,11 +1512,11 @@ function Engine.onboarding(st)
     if not Settings.AutoCreateCompany or State.Paused or type(st) ~= "table" or st.hasCompany == true then return false end
     if Util.onCooldown("CreateCompany", 12) then return false end
 
-    local base = tostring(LocalPlayer.DisplayName or LocalPlayer.Name or "Nexus")
-    base = (base:gsub("[^%w%s%.%-&']", ""):gsub("%s+", " "):match("^%s*(.-)%s*$")) or "Nexus"
-    if #base > 13 then base = base:sub(1, 13):match("^%s*(.-)%s*$") or "Nexus" end
-    if #base < 3 then base = "Nexus" end
-    local name = (base .. " Corp"):sub(1, GameData.Config.NAME_MAX or 24)
+    local base = tostring(LocalPlayer.DisplayName or LocalPlayer.Name or "Serika")
+    base = (base:gsub("[^%w%s%.%-&']", ""):gsub("%s+", " "):match("^%s*(.-)%s*$")) or "Serika"
+    if #base > 13 then base = base:sub(1, 13):match("^%s*(.-)%s*$") or "Serika" end
+    if #base < 3 then base = "Serika" end
+    local name = (base .. " Eng"):sub(1, GameData.Config.NAME_MAX or 24)
     local logos = (type(GameData.Config.LOGOS) == "table" and #GameData.Config.LOGOS > 0) and GameData.Config.LOGOS or FallbackConfig.LOGOS
     local logo = logos[math.random(1, #logos)] or "🏢"
     local color = math.random(1, 6)
@@ -1611,15 +1611,17 @@ function Engine.freebies(st)
             end
         end
     end
-    if Settings.AutoAds and not Util.onCooldown("WatchAd", 45) then
+    if Settings.AutoAds and Util.cdReady("WatchAd") then
         local rush = type(st.rush) == "table" and st.rush or nil
         if rush and rush.offer == "ad" and (tonumber(rush.adsLeft) or 0) > 0 and (tonumber(rush.ticks) or 0) <= 0 and rush.showing ~= true then
+            Util.setCooldown("WatchAd", 45)
             if Util.invoke("WatchAd") == true then
                 Util.log("Profit Rush Ad (+50% Revenue) triggered!")
             end
         else
             local bAd = type(st.boardAd) == "table" and st.boardAd or nil
             if bAd and bAd.offer == "ad" and (tonumber(bAd.left) or 0) > 0 and bAd.showing ~= true then
+                Util.setCooldown("WatchAd", 45)
                 if Util.invoke("WatchBoardAd") == true then
                     Util.log("Boardroom Bonus Ad triggered!")
                 end
@@ -1864,7 +1866,12 @@ do
                 end
                 if not picked then
                     local fd = tiers[minT]
-                    if fd then State.SavingFor[cid] = { tier = minT, cost = tonumber(fd.cost) or 0 } end
+                    local fdCost = (fd and tonumber(fd.cost)) or 0
+                    if fdCost > 0 and Settings.StockParkSavings and type(Market.liquidateForGoal) == "function"
+                        and Market.liquidateForGoal(st, fdCost, "Build T" .. minT, false) then
+                        return true
+                    end
+                    if fd then State.SavingFor[cid] = { tier = minT, cost = fdCost } end
                     return false
                 end
                 tier = picked
@@ -1880,7 +1887,15 @@ do
         local td = Util.unitKindDef(kind) and Util.unitKindDef(kind).tiers[tier]
         if not td then return false end
         local unitCost = tonumber(td.cost) or 0
-        if (tonumber(td.unlock) or 0) > worth or unitCost > spendable then return false end
+        if (tonumber(td.unlock) or 0) > worth then return false end
+        if unitCost > spendable then
+            if Settings.StockParkSavings and type(Market.liquidateForGoal) == "function"
+                and Market.liquidateForGoal(st, unitCost, "Build T" .. tostring(tier), false) then
+                return true
+            end
+            State.SavingFor[cid] = { tier = tier, cost = unitCost }
+            return false
+        end
 
         if isFull then
             if Settings.AutoReplaceOld and bestSell and bestSell.tier < tier and not Util.onCooldown("Replace_" .. cid, 0.5) then
@@ -1948,7 +1963,7 @@ function Engine.upgrade(st)
         or ((Settings.AutoBuild and snap.highFacT >= 3) and (snap.highFacT - 1) or 1)
     local saving = Settings.AutoBuild and (State.SavingFor[cid] ~= nil)
 
-    local list, anyOverCap = {}, false
+    local list, anyOverCap, cheapestMissing = {}, false, math.huge
     for k, u in pairs(st.units) do
         if type(u) == "table" and not Economy.isBuilding(u) then
             local ut, ul = tonumber(u.tier) or 1, tonumber(u.level) or 1
@@ -1968,11 +1983,18 @@ function Engine.upgrade(st)
                 end
                 if cost > 0 and cost <= spendable then
                     table.insert(list, { id = u.id or k, cost = cost, lvl = ul, tier = ut, prio = starved and 2 or (u.kind == "factory" and 1 or 0) })
+                elseif cost > spendable and cost < cheapestMissing then
+                    cheapestMissing = cost
                 end
             end
         end
     end
-    if #list == 0 then return end
+    if #list == 0 then
+        if cheapestMissing < math.huge and not expanding and not saving and Settings.StockParkSavings and type(Market.liquidateForGoal) == "function" then
+            Market.liquidateForGoal(st, cheapestMissing, "Upgrade Lv" .. tostring(waveCap), false)
+        end
+        return
+    end
 
     local compTag = (st.isSub == true) and ("[" .. tostring(st.name or "Sub") .. "] ") or ""
     local net = (type(st.pnl) == "table" and tonumber(st.pnl.net)) or 0
@@ -2170,10 +2192,18 @@ end
 -- 7.5 Payback-Tick R&D Engine (Pure ROI, 100% No Debt)
 function Engine.research(st)
     if not Settings.AutoResearch or State.Paused or type(st) ~= "table" or type(st.research) ~= "table" then return end
-    if st.isSub ~= true and State.MainNeedsMegaCash and Settings.AutoMegaproject then return end
     if Util.onCooldown("Research", 4) then return end
     local spendable = Util.spendableCash(st, true)
-    if spendable <= 0 then return end
+    local npcVal = 0
+    if st.isSub ~= true and Settings.StockParkSavings and type(st.holdings) == "table" then
+        for _, h in ipairs(st.holdings) do
+            if type(h) == "table" and h.kind == "npc" and (tonumber(h.shares) or 0) > 0 then
+                npcVal = npcVal + math.max(0, tonumber(h.value) or 0)
+            end
+        end
+    end
+    local totalLiq = spendable + (npcVal * 0.98)
+    if totalLiq <= 0 then return end
 
     local pnl = type(st.pnl) == "table" and st.pnl or {}
     local mainRev = math.max(1, tonumber(pnl.revenue) or 0)
@@ -2193,7 +2223,7 @@ function Engine.research(st)
     for k, info in pairs(st.research) do
         if type(info) == "table" and type(info.cost) == "number" and info.cost > 0 and not info.maxed then
             local maxLv = tonumber(info.max) or maxLvDefault
-            if (tonumber(info.level) or 0) < maxLv and info.cost <= spendable then
+            if (tonumber(info.level) or 0) < maxLv and info.cost <= totalLiq then
                 local id = tostring(info.id or k)
                 local low = string.lower(id)
                 local resDef = GameData.Config.RESEARCH and GameData.Config.RESEARCH[id]
@@ -2210,9 +2240,9 @@ function Engine.research(st)
                 end
 
                 if gain > 1 then
-                    table.insert(cands, { id = id, name = tostring(info.name or id), cost = info.cost, payback = info.cost / gain })
+                    table.insert(cands, { id = id, name = tostring(info.name or id), cost = info.cost, payback = info.cost / gain, hasRoi = true })
                 elseif low ~= "realestate" or mainRev <= 1 then
-                    table.insert(fallbacks, { id = id, name = tostring(info.name or id), cost = info.cost, payback = info.cost })
+                    table.insert(fallbacks, { id = id, name = tostring(info.name or id), cost = info.cost, payback = info.cost, hasRoi = false })
                 end
             end
         end
@@ -2222,6 +2252,20 @@ function Engine.research(st)
     if #pool == 0 then return end
     table.sort(pool, function(a, b) return a.payback < b.payback end)
     local pick = pool[1]
+    if st.isSub ~= true and State.MainNeedsMegaCash and Settings.AutoMegaproject
+        and (State.MainNextMegaCost or 0) > 0 and pick.cost > (State.MainNextMegaCost * 0.05) then
+        return
+    end
+    if pick.cost > spendable then
+        local worthLiq = (pick.hasRoi and pick.payback <= 120) or (pick.cost <= totalLiq * 0.35)
+        if st.isSub ~= true and worthLiq and Settings.StockParkSavings and type(Market.liquidateForGoal) == "function" then
+            if Market.liquidateForGoal(st, pick.cost, "R&D " .. pick.name, false) then
+                st = Util.freshState() or st
+                spendable = Util.spendableCash(st, true)
+            end
+        end
+        if pick.cost > spendable then return end
+    end
     if Util.invoke("BuyResearch", pick.id) == true then
         Util.trackSpend(st, pick.cost, true)
         Util.log(string.format("R&D: %s (%s)", pick.name, Util.money(pick.cost)))
@@ -2313,8 +2357,16 @@ function Engine.boardroom(st)
                 local body = tostring(card.body or "")
                 local title = tostring(card.title or "")
                 local opts = type(card.opts) == "table" and card.opts or {}
-                local cost = Economy.parseMoney(body) or Economy.parseMoney(tostring(opts[1] or ""))
-                local s1 = scoreOptText(opts[1])
+                local opt1Txt = tostring(opts[1] or "")
+                local opt1Low = string.lower(opt1Txt)
+                local cost = nil
+                if not opt1Low:find("free") and not opt1Txt:find("%+%$") then
+                    cost = Economy.parseMoney(opt1Txt)
+                end
+                if not cost and not body:find("%+%$") then
+                    cost = Economy.parseMoney(body)
+                end
+                local s1 = scoreOptText(opt1Txt)
                 local s2 = scoreOptText(opts[2])
                 local choose = (s2 > s1) and 2 or 1
                 if choose == 1 and cost and cost > spend * 0.60 then
@@ -2347,6 +2399,8 @@ function Engine.boardroom(st)
         end
         table.sort(sortedDirs, function(a, b) return a.mood < b.mood end)
 
+        local megaCap = (State.MainNeedsMegaCash and Settings.AutoMegaproject and (State.MainNextMegaCost or 0) > 0)
+            and (State.MainNextMegaCost * 0.05) or math.huge
         for _, d in ipairs(sortedDirs) do
             local low = string.lower(tostring(d.req.text or ""))
             local isCashHold = (d.req.keep == true or low:find("keep") or low:find("hold") or low:find("reserve"))
@@ -2358,7 +2412,7 @@ function Engine.boardroom(st)
                     if type(st.research) == "table" and spendMain > 0 then
                         local bestR = nil
                         for k, info in pairs(st.research) do
-                            if type(info) == "table" and not info.maxed and type(info.cost) == "number" and info.cost > 0 and info.cost <= spendMain then
+                            if type(info) == "table" and not info.maxed and type(info.cost) == "number" and info.cost > 0 and info.cost <= spendMain and info.cost <= megaCap then
                                 local maxLv = tonumber(info.max) or (GameData.Config.RESEARCH_MAX or 10)
                                 if (tonumber(info.level) or 0) < maxLv and (not bestR or info.cost < bestR.cost) then
                                     bestR = { id = info.id or k, cost = info.cost }
@@ -2374,9 +2428,9 @@ function Engine.boardroom(st)
                 elseif (low:find("rival") or low:find("competitor")) and type(brd.rival) == "table" then
                     local riv = brd.rival
                     local buyC, adC = tonumber(riv.buyCost) or math.huge, tonumber(riv.adCost) or math.huge
-                    if buyC > 0 and buyC <= spendMain * 0.65 and Util.invoke("RivalAction", "buy") == true then
+                    if buyC > 0 and buyC <= math.min(spendMain * 0.65, megaCap) and Util.invoke("RivalAction", "buy") == true then
                         Util.trackSpend(st, buyC, true); Util.log("Director Req -> Rival Buyout"); break
-                    elseif adC > 0 and adC <= spendMain * 0.35 and Util.invoke("RivalAction", "ads") == true then
+                    elseif adC > 0 and adC <= math.min(spendMain * 0.35, megaCap) and Util.invoke("RivalAction", "ads") == true then
                         Util.trackSpend(st, adC, true); Util.log("Director Req -> Rival Ads"); break
                     end
                 elseif low:find("contract") then
@@ -2391,7 +2445,7 @@ function Engine.boardroom(st)
                                 local td = Util.unitKindDef(u.kind) and Util.unitKindDef(u.kind).tiers[tonumber(u.tier) or 1]
                                 if td and td.cost then cost = td.cost * (GameData.Config.UPGRADE_COST or 0.5) * (tonumber(u.level) or 1) end
                             end
-                            if cost > 0 and cost <= spendLoc and (not bestU or cost < bestU.cost) then
+                            if cost > 0 and cost <= spendLoc and cost <= megaCap and (not bestU or cost < bestU.cost) then
                                 bestU = { id = u.id or k, cost = cost, kind = u.kind }
                             end
                         end
@@ -2410,13 +2464,14 @@ function Engine.boardroom(st)
                     if kd and type(kd.tiers) == "table" then
                         local highT = Economy.highestTier(kind, worth)
                         local chosen = nil
+                        local buildCap = math.min(spendLoc * 0.45, megaCap)
                         for t = highT, 1, -1 do
                             local td = kd.tiers[t]
-                            if td and (tonumber(td.unlock) or 0) <= worth and (tonumber(td.cost) or 0) <= spendLoc * 0.45 then
+                            if td and (tonumber(td.unlock) or 0) <= worth and (tonumber(td.cost) or 0) <= buildCap then
                                 chosen = t; break
                             end
                         end
-                        if not chosen and kd.tiers[1] and (tonumber(kd.tiers[1].cost) or 0) <= spendLoc then chosen = 1 end
+                        if not chosen and kd.tiers[1] and (tonumber(kd.tiers[1].cost) or 0) <= math.min(spendLoc, megaCap) then chosen = 1 end
                         if chosen then
                             local prod = kd.usesProduct and bestProd or nil
                             local reg = (kind == "factory") and Economy.bestFactoryRegion(st, snap, prod, chosen)
@@ -2530,6 +2585,9 @@ function Engine.buySubsidiaries(st)
     local worth = Economy.unlockWorth(st)
     local mode = tostring(Settings.SubBuyMode or "AcquireAndFound")
 
+    local megaSaving = State.MainNeedsMegaCash and Settings.AutoMegaproject and (State.MainNextMegaCost or 0) > 0
+    local acqBudget = megaSaving and math.min(totalLiq, State.MainNextMegaCost * 0.10) or totalLiq
+
     -- Try best affordable Acquisition first (st.acquisitions is top-level on state!)
     if mode == "AcquireAndFound" or mode == "Acquire" then
         local acqs = (type(st.acquisitions) == "table" and #st.acquisitions > 0) and st.acquisitions
@@ -2540,7 +2598,7 @@ function Engine.buySubsidiaries(st)
                 local unl = tonumber(a.unlock) or 0
                 local price = tonumber(a.price) or tonumber(a.cost) or 0
                 local estP = tonumber(a.estProfit) or 0
-                if unl <= worth and price > 0 and price <= totalLiq and Util.cdReady("AcqFail_" .. tostring(a.id)) then
+                if unl <= worth and price > 0 and price <= acqBudget and Util.cdReady("AcqFail_" .. tostring(a.id)) then
                     local score = (estP > 0) and (estP / math.max(1, price) * 1e6 + price * 0.0001) or price
                     if not bestAcq or score > bestAcq.score then
                         bestAcq = { id = tostring(a.id), name = tostring(a.name or a.id), price = price, score = score }
@@ -2586,7 +2644,7 @@ function Engine.buySubsidiaries(st)
             end
         end
         if spend >= (minSeed + fee) then
-            local seed = math.floor(math.clamp(spend * 0.25, minSeed, spend - fee))
+            local seed = megaSaving and minSeed or math.floor(math.clamp(spend * 0.25, minSeed, spend - fee))
             local usedNames = {}
             if type(grp.companies) == "table" then
                 for _, c in ipairs(grp.companies) do
@@ -2636,17 +2694,71 @@ function Engine.fundSubsidiaries(st)
     if Util.onCooldown("FundSubs", 8) then return end
 
     local mainId = Util.cid(st)
-    -- If Main needs cash for Megaprojects, sweep excess cash from maxed/cash-heavy subsidiaries back to Main
+    -- If Main needs cash for Megaprojects, sweep excess cash (and maxed-Sub profitable NPC stocks) back to Main
     if State.MainNeedsMegaCash and Settings.AutoMegaproject then
         for _, c in ipairs(grp.companies) do
             if type(c) == "table" and c.id and c.isMain ~= true then
                 local subId = tostring(c.id)
                 local subCash = math.floor(tonumber(c.cash) or 0)
                 local tel = State.SubTelemetry[subId]
-                if subCash >= 5e8 and (not tel or tel.isFullyMaxed or subCash >= 5e10) then
+                if subCash >= 5e7 and (not tel or tel.isFullyMaxed or subCash >= 5e9) then
                     local amt = math.floor(subCash * 0.90)
                     if Util.invoke("TransferCash", subId, mainId, amt) == true then
                         Util.log(string.format("Sweep %s -> Main untuk Megaproject (%s)", tostring(c.name or subId), Util.money(amt)))
+                        return
+                    end
+                end
+            end
+        end
+        -- If maxed Subsidiaries have billions parked in profitable NPC stocks (98% Quant), harvest profit cleanly for Mega!
+        local megaNeed = math.max(0, (tonumber(State.MainNextMegaCost) or 0) - Util.spendableCash(st, true))
+        if megaNeed > 0 and Settings.StockParkSavings and type(Market.liquidateForGoal) == "function" and Util.cdReady("MegaSubStockSweep") then
+            for _, c in ipairs(grp.companies) do
+                if type(c) == "table" and c.id and c.isMain ~= true then
+                    local subId = tostring(c.id)
+                    local tel = State.SubTelemetry[subId]
+                    local ch = State.CompanyHoldings[subId]
+                    if tel and tel.isFullyMaxed and ch and (ch.npcVal or 0) >= 1e9 and ((ch.npcVal or 0) - (ch.npcCost or 0)) > 0 then
+                        Util.setCooldown("MegaSubStockSweep", 25)
+                        local prevSw = State.LastStateAt
+                        if Util.invoke("SwitchCompany", subId) == true then
+                            local sSt = Util.waitState(prevSw, 0.75, subId)
+                            local soldSub = false
+                            if type(sSt) == "table" and Util.cid(sSt) == subId then
+                                local subSpendNow = Util.spendableCash(sSt, false)
+                                local fee = tonumber(GameData.Config.SHARE_FEE) or 0.0025
+                                local profNpcVal = 0
+                                if type(sSt.holdings) == "table" then
+                                    for _, h in ipairs(sSt.holdings) do
+                                        if type(h) == "table" and h.kind == "npc" and (tonumber(h.shares) or 0) > 0 then
+                                            local hv = tonumber(h.value) or 0
+                                            local hc = math.max(1, tonumber(h.cost) or 0)
+                                            if hv > 100 and (((hv * (1 - fee)) / hc) - 1) >= 0.002 then
+                                                profNpcVal = profNpcVal + (hv * (1 - fee))
+                                            end
+                                        end
+                                    end
+                                end
+                                local harvest = math.min(megaNeed, profNpcVal * 0.95)
+                                if harvest >= 1e8 then
+                                    soldSub = Market.liquidateForGoal(sSt, subSpendNow + harvest, "Mega Sweep " .. tostring(c.name or subId), false)
+                                end
+                            end
+                            local prevBack = State.LastStateAt
+                            Util.invoke("SwitchCompany", mainId)
+                            local mainBack = Util.waitState(prevBack, 0.75, mainId) or st
+                            if soldSub and type(mainBack.group) == "table" and type(mainBack.group.companies) == "table" then
+                                for _, sc in ipairs(mainBack.group.companies) do
+                                    if type(sc) == "table" and tostring(sc.id) == subId then
+                                        local avail = math.floor((tonumber(sc.cash) or 0) * 0.90)
+                                        if avail >= 5e7 and Util.invoke("TransferCash", subId, mainId, avail) == true then
+                                            Util.log(string.format("Sweep Saham %s -> Main untuk Megaproject (%s)", tostring(c.name or subId), Util.money(avail)))
+                                        end
+                                        break
+                                    end
+                                end
+                            end
+                        end
                         return
                     end
                 end
@@ -2776,7 +2888,7 @@ function Engine.repayLoan(st, forced)
     local debt = Economy.debtAmount(st)
     if debt <= 0 then return end
     local cid = Util.cid(st)
-    if not forced and Util.onCooldown("Repay_" .. cid, 5) then return end
+    if Util.onCooldown("Repay_" .. cid, forced and 2 or 5) then return end
 
     local spend = Util.spendableCash(st, false)
     local pay = math.floor(math.min(debt, spend))
@@ -2792,8 +2904,9 @@ end
 
 function Engine.manageLoan(st)
     if State.Paused or type(st) ~= "table" then return end
-    if Settings.AutoRepayLoan or (st.isSub ~= true and State.DirectorNoDebt) then
-        Engine.repayLoan(st, true)
+    local dirForce = (st.isSub ~= true and State.DirectorNoDebt == true)
+    if Settings.AutoRepayLoan or dirForce then
+        Engine.repayLoan(st, dirForce)
     end
 end
 
@@ -2807,10 +2920,11 @@ function Engine.repayAllGroupDebt(st)
     local mainDebt = Economy.debtAmount(st)
     if mainDebt > 0 and mainCash >= 100 then
         local pay = math.floor(math.min(mainDebt, mainCash))
+        local prevMain = State.LastStateAt
         if Util.invoke("RepayLoan", pay) == true then
             repaidTotal = repaidTotal + pay
             mainCash = mainCash - pay
-            Util.waitState(State.LastStateAt, 0.5, mainId)
+            Util.waitState(prevMain, 0.5, mainId)
         end
     end
 
@@ -2833,9 +2947,12 @@ function Engine.repayAllGroupDebt(st)
                         local sd = Economy.debtAmount(sSt)
                         local sc = math.floor(tonumber(sSt.cash) or 0)
                         local pay = math.floor(math.min(sd, sc))
-                        if pay >= 100 and Util.invoke("RepayLoan", pay) == true then
-                            repaidTotal = repaidTotal + pay
-                            Util.waitState(State.LastStateAt, 0.45, cid)
+                        if pay >= 100 then
+                            local prevPay = State.LastStateAt
+                            if Util.invoke("RepayLoan", pay) == true then
+                                repaidTotal = repaidTotal + pay
+                                Util.waitState(prevPay, 0.45, cid)
+                            end
                         end
                     end
                 end
@@ -2920,6 +3037,23 @@ function Engine.megaprojects(st)
     table.sort(unmaxed, function(a, b) return (a.cost ~= b.cost) and (a.cost < b.cost) or (a.level < b.level) end)
     local nxt = unmaxed[1]
     local spend = Util.spendableCash(st, true)
+    local mainNpcVal = 0
+    if type(st.holdings) == "table" then
+        for _, h in ipairs(st.holdings) do
+            if type(h) == "table" and h.kind == "npc" and (tonumber(h.shares) or 0) > 0 then
+                mainNpcVal = mainNpcVal + math.max(0, tonumber(h.value) or 0)
+            end
+        end
+    end
+    local mainLiquid = spend + mainNpcVal
+    local endgameFocus = (not Settings.AutoSellEmpire) or (Settings.AutoSellEmpireMode == "Max24")
+
+    -- Check Mega cooldown BEFORE liquidating NPC stocks so we NEVER churn 0.5% fee during cooldown!
+    if not Util.cdReady("Mega") then
+        State.MainNeedsMegaCash = endgameFocus and (mainLiquid >= nxt.cost * 0.65)
+        State.MainNextMegaCost = State.MainNeedsMegaCash and nxt.cost or 0
+        return
+    end
 
     if nxt.cost > spend and Settings.StockParkSavings and type(Market.liquidateForGoal) == "function" then
         if Market.liquidateForGoal(st, nxt.cost, "Megaproject " .. nxt.name) then
@@ -2929,15 +3063,14 @@ function Engine.megaprojects(st)
     end
 
     if nxt.cost > spend then
-        local endgameFocus = (not Settings.AutoSellEmpire) or (Settings.AutoSellEmpireMode == "Max24")
-        State.MainNeedsMegaCash = endgameFocus and (State.MainMaxed or spend >= nxt.cost * 0.70)
+        State.MainNeedsMegaCash = endgameFocus and (mainLiquid >= nxt.cost * 0.65)
         State.MainNextMegaCost = State.MainNeedsMegaCash and nxt.cost or 0
-        Util.setActivity(string.format("Kumpul Megaproject %s (%s / %s)", nxt.name, Util.money(spend), Util.money(nxt.cost)))
+        Util.setActivity(string.format("Kumpul Megaproject %s (%s / %s)", nxt.name, Util.money(mainLiquid), Util.money(nxt.cost)))
         return
     end
 
     State.MainNeedsMegaCash, State.MainNextMegaCost = false, 0
-    if Util.onCooldown("Mega", 6) then return end
+    Util.setCooldown("Mega", 6)
     local ok, err, newLv = Util.invoke("BuildMegaproject", nxt.id)
     if ok == true then
         Util.trackSpend(st, nxt.cost, true)
@@ -2965,6 +3098,7 @@ function Engine.sellEmpire(st)
                 if Controls[k] and type(Controls[k].set) == "function" then pcall(Controls[k].set, v, false) end
             end
             setOpt("AutoSellEmpire", false)
+            setOpt("AutoRaceReset", false)
             setOpt("AutoSellEmpireMode", "Max24")
             setOpt("AutoRepayLoan", true)
             setOpt("AutoMegaproject", true)
@@ -4011,6 +4145,7 @@ do
             local freshGrp = (type(st.group) == "table") and st.group or grp
             if freshGrp and type(freshGrp.companies) == "table" then
                 local pulledTotal = 0
+                local prevPull = State.LastStateAt
                 for _, c in ipairs(freshGrp.companies) do
                     if State.Paused or not State.Alive or not Settings.AutoSweepAllPlayers then break end
                     if type(c) == "table" and c.id and c.isMain ~= true then
@@ -4028,7 +4163,7 @@ do
                 end
                 if pulledTotal > 0 then
                     Util.log(string.format("💰 [BORONG] Tarik kas Subsidiary -> Main: +%s untuk borong player!", Util.money(pulledTotal)))
-                    st = Util.waitState(State.LastStateAt, 0.45, mainId) or st
+                    st = Util.waitState(prevPull, 0.45, mainId) or st
                 end
             end
             Util.setCooldown("SweepDrainSubs", 18)
@@ -4253,7 +4388,7 @@ do
                     if ev and ev.useModel then
                         if netProf >= 0.007 and ev.slope1 <= -0.001 then
                             shouldSell, reason = true, "Peak"
-                        elseif netProf >= minProf and ev.slope1 <= 0.0015 then
+                        elseif netProf >= minProf and ev.slope1 <= 0.0005 then
                             shouldSell, reason = true, "Target"
                         elseif topRiser and topRiser.sym ~= sym and netProf >= 0.012 and (topRiser.ror > (ev.ror + 0.010)) then
                             shouldSell, reason = true, "Rotate->" .. topRiser.sym
@@ -4284,17 +4419,27 @@ do
         end
 
         -- 2. Buy Fastest-Rising NPC Stock (98% Saving/Idle Deployment + Concentrated #1 All-In!)
-        if #buyPool == 0 then return end
+        -- Exclude any stock just sold on this tick to guarantee 0% same-tick sell+rebuy fee churn!
+        local activePool = {}
+        for _, ev in ipairs(buyPool) do
+            if book[ev.sym] ~= curTick then
+                table.insert(activePool, ev)
+            end
+        end
+        if #activePool == 0 then return end
         local spend = Util.spendableCash(st, false)
         if spend < 500 then return end
 
-        -- Director Deadline Guard (T-8..T-2): prefer stocks that peak & TP BEFORE Director checks at nextIn=0!
-        local activePool = buyPool
+        -- Director Deadline Guard (T-8..T-0): prefer short-peak stocks at T-8..T-2, and NEVER spend DirectorReqCash at T-1..T-0!
         if st.isSub ~= true and Settings.KeepDirectorMood and (State.DirectorReqCash or 0) > 0 then
             local dNext = tonumber(State.DirectorNextIn) or 99
-            if dNext >= 2 and dNext <= 8 then
+            if dNext <= 1 then
+                local needHold = math.max(0, (State.DirectorReqCash or 0) - (State.DirectorCashFloor or 0))
+                spend = math.max(0, spend - needHold)
+                if spend < 500 then return end
+            elseif dNext <= 8 then
                 local shortPool = {}
-                for _, ev in ipairs(buyPool) do
+                for _, ev in ipairs(activePool) do
                     if (not ev.useModel) or (tonumber(ev.peakTick) or 99) <= (dNext - 1) then
                         table.insert(shortPool, ev)
                     end
@@ -4337,7 +4482,7 @@ do
 
         for _, pk in ipairs(picks) do
             if State.Paused or not State.Alive then break end
-            if pk.amt >= 100 then
+            if pk.amt >= Market.getMinOrderCash(pk.ev.price) then
                 local prevBuy = State.LastStateAt
                 local ok = Util.invoke("BuyShares", pk.ev.key, pk.amt)
                 if ok == true then
@@ -4750,10 +4895,9 @@ do
                 local spend = Util.spendableCash(st, false)
                 local wantAmt = math.floor(math.min(spend, t.maxCost))
 
-                -- If AutoStocks is ON with ParkSavings, liquidate parked NPC stocks to sweep player floats
-                if wantAmt < math.min(t.maxCost, t.minOrder) and Settings.StockParkSavings and type(Market.liquidateForGoal) == "function" then
-                    local needGoal = math.min(t.maxCost, math.max(t.minOrder, spend + t.minOrder))
-                    if Market.liquidateForGoal(st, needGoal, "Borong " .. t.name, true) then
+                -- If AutoStocks is ON with ParkSavings, liquidate parked NPC stocks to sweep full player float
+                if wantAmt < t.maxCost and Settings.StockParkSavings and type(Market.liquidateForGoal) == "function" then
+                    if Market.liquidateForGoal(st, t.maxCost, "Borong " .. t.name, true) then
                         st = Util.freshState() or st
                         spend = Util.spendableCash(st, false)
                         wantAmt = math.floor(math.min(spend, t.maxCost))
@@ -5025,7 +5169,7 @@ do
         Name = "MinimizedDock", Visible = false, AutoButtonColor = true,
         Size = UDim2.fromOffset(250, 40), Position = UDim2.new(0, 24, 0.5, -20),
         BackgroundColor3 = Theme.Header, TextColor3 = Theme.Text,
-        Font = Enum.Font.GothamBold, TextSize = 13, Text = "Nexus Corp Hub · Drag / 2x Klik",
+        Font = Enum.Font.GothamBold, TextSize = 13, Text = "Serika Engineering · Drag / 2x Klik",
     }, ScreenGui)
     corner(DockBtn, 20); stroke(DockBtn, Theme.Accent, 1.5)
     local DockScale = mk("UIScale", { Scale = computeAutoScale() }, DockBtn)
@@ -5066,7 +5210,7 @@ do
         BackgroundTransparency = 1, Position = UDim2.fromOffset(30, 0), Size = UDim2.new(1, -372, 1, 0),
         Font = Enum.Font.GothamBold, TextSize = 14, TextColor3 = Theme.Text,
         TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
-        Text = "NEXUS CORP HUB · v4.0 PURE QUANT (NO DEBT)",
+        Text = "SERIKA ENGINEERING · v4.0 PURE QUANT (NO DEBT)",
     }, TopBar)
 
     local TopBtns = mk("Frame", {
@@ -5731,7 +5875,7 @@ do
             if rawName == "" then
                 rawName = string.format("Racikan #%d (%s)", #State.CustomPresets + 1, tags[5] or "Quant")
             end
-            local fullName = (rawName:sub(1, 2) == "⭐") and rawName or ("⭐ [CUSTOM] " .. rawName)
+            local fullName = (rawName:sub(1, 3) == "⭐") and rawName or ("⭐ [CUSTOM] " .. rawName)
             return {
                 name = fullName,
                 short = table.concat(tags, " · "),
@@ -6541,7 +6685,7 @@ do
     TitleLbl.TextColor3 = VC.Text
     TitleLbl.TextXAlignment = Enum.TextXAlignment.Left
     TitleLbl.TextTruncate = Enum.TextTruncate.AtEnd
-    TitleLbl.Text = "NEXUS CORP HUB · v4.0 PURE QUANT · 100% NO DEBT (AFK FULLSCREEN)"
+    TitleLbl.Text = "SERIKA ENGINEERING · v4.0 PURE QUANT · 100% NO DEBT (AFK FULLSCREEN)"
     addScaleConstraint(TitleLbl, 18, 36)
     TitleLbl.Parent = Header
 
@@ -7768,18 +7912,19 @@ task.spawn(function()
                             pcall(Engine.research, st)
                             pcall(Engine.pricing, st)
                             pcall(Engine.contracts, st, false)
-                            pcall(Market.tradeCycle, Util.freshState() or st)
                             pcall(Engine.fundSubsidiaries, Util.freshState() or st)
+                            pcall(Market.tradeCycle, Util.freshState() or st)
                             pcall(Engine.cycleSubsidiaries, Util.freshState() or st)
                         end
                     else
                         -- If user manually switched to a Sub, manage it cleanly
+                        pcall(Engine.manageLoan, st)
                         pcall(Engine.propertyArbitrage, st)
                         pcall(Engine.build, st)
                         pcall(Engine.upgrade, Util.freshState() or st)
                         pcall(Engine.pricing, st)
                         pcall(Engine.contracts, st, false)
-                        if Settings.SubAutoStocks then pcall(Market.tradeCycle, st) end
+                        if Settings.AutoStocks and Settings.SubAutoStocks then pcall(Market.tradeCycle, Util.freshState() or st) end
                     end
                     pcall(UI.refreshTelemetry, Util.freshState() or st)
                     if UI.TabPages and UI.TabPages.Market and UI.TabPages.Market.Visible and type(Market.refreshProxyPicker) == "function" then
@@ -7809,4 +7954,4 @@ end
 
 Env.__NexusCorpHubCleanup = cleanup
 Util.addConn(UI.CloseBtn.Activated:Connect(cleanup))
-Util.log("Nexus Corp Hub v4.0 PURE QUANT (100% No Debt) siap! Pilih Preset 1-3 di tab Overview.")
+Util.log("Serika Engineering v4.0 PURE QUANT (100% No Debt) siap! Pilih Preset 1-3 di tab Overview.")
