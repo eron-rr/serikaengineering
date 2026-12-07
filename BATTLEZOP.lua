@@ -1,9 +1,8 @@
---// [Operation Z-Day] Universal Full Auto + Boss/Affix Fix + Auto Revive + Free Scroll/Pinch Zoom (No JSON, 0 Error)
+--// [Operation Z-Day] Universal Full Auto (Optimized Anti-Lag + Boss/Affix Fix + Auto Revive + Free Scroll/Pinch Zoom, No JSON, 0 Error)
 --// - Compatible semua executor PC & Mobile (Real, Solara, Xeno, Wave, Delta, Arceus X, Codex, Vega X, dll.)
 --// - Auto-hapus sisa ZDay_Combat_Config.json di workspace executor
---// - Fix: Boss 100% tertembak (bypass Root transparan + multi-weakspot Sac/Cyst -> Heart + bebas klaster/FOV)
---// - Fix: Zombie bertulisan Affix tetap ditembak (hanya abaikan THRALL) + Smart HealthBar + Anti-Mayat Ragdoll
---// - Fitur Baru: [U] Auto Revive Player (ESP Pink + Instant ProximityPrompt) & Zoom Out awal + bebas Scroll Mouse (PC) / 2 Jari (Mobile)
+--// - Optimasi Anti-Lag: HealthBar Cache, Boss/Body Part Cache, Smart 25Hz Sweep + 60Hz Locked Tracking, Raycast Budget (24), Anti-Redraw UI
+--// - Fitur Utuh: Boss 100% tertembak (Sac/Cyst -> Heart), Affix tetap ditembak (skip THRALL), Anti-Mayat Ragdoll, Auto Revive [U], Smooth Drag, Auto Re-Trigger, Zoom Scroll/2-Jari
 --// - Tab Combat: [F1] Shoot | [F2] Headshot | [F3] Reload | [F4] NoRecoil | [F5] Ulti(E) | [H] Skill(Q) | [F10] Swap 1-2 | BG Reload | [T] MouseFOV | [X] Zoom
 --// - Tab Extra : [J] Auto Gadget(G) | [K] Auto Melee(V) | [U] Auto Revive | [B] Instant Prompt | [N] No Anim | Anti-Slow/Blind | Auto Loot | Auto Fast-Forward | [P] ESP
 --// Hotkey Panel: [RightShift] Hide/Show (bebas konflik dengan skrip Gym F6-F9 & RightAlt)
@@ -90,7 +89,7 @@ local CONFIG = {
 	AutoSkillQ = true,
 	AutoGadget = true,
 	AutoMelee = true,
-	AutoRevive = true,            -- ESP Pink player Downed + otomatis Instant Revive saat dekat
+	AutoRevive = true,
 	AutoSwap = true,
 	BgReload = true,
 	InstantPrompt = true,
@@ -121,6 +120,8 @@ local CONFIG = {
 	MeleeRange = 5.5,
 	MeleeCooldown = 0.70,
 	LootRange = 55,
+	FullScanInterval = 0.04,      -- Sweep semua kandidat tiap 40ms (~25Hz), target aktif tetap dilacak 60+Hz
+	MaxLosChecks = 24,            -- Batas maksimal pengecekan LOS non-boss per sweep (Boss selalu dicek penuh)
 }
 
 --// =========================================================================
@@ -311,7 +312,7 @@ local APEX_BAR_COLOR  = Color3.fromRGB(255, 210, 60)
 local IGNORE_STATE    = { [12] = true, [13] = true }
 
 --// =========================================================================
---// EXTRA MODULES CONTAINER (1 TABEL TUNGGAL — AMAN DARI LIMIT 200 LOCAL!)
+--// EXTRA MODULES & PERFORMANCE CACHE CONTAINER (1 TABEL TUNGGAL)
 --// =========================================================================
 local EXTRA = {
 	Lighting = safeGetService("Lighting"),
@@ -331,6 +332,21 @@ local EXTRA = {
 	LastFastForward = 0,
 	LastEsp = 0,
 	LastRevive = 0,
+	LastZoomCheck = 0,
+	LastMuzzleScan = 0,
+	LastFullScan = 0,
+	LastInfoText = "",
+	LastLockText = "",
+	CachedHp = 0,
+	CachedDist = 0,
+	CachedMinAnyDist = math.huge,
+	CachedNearCount = 0,
+	-- Performance Caches (Weak-Key -> 0 Memory Leak!)
+	HbCache = setmetatable({}, { __mode = "k" }),
+	BodyCache = setmetatable({}, { __mode = "k" }),
+	BossCache = setmetatable({}, { __mode = "k" }),
+	BossFlagCache = setmetatable({}, { __mode = "k" }),
+	ObsFilter = { lastT = 0, char = nil, cam = nil, zFolder = nil, dummyCnt = -1 },
 	OrigBlurs = setmetatable({}, { __mode = "k" }),
 	EspMap = {},
 	EspFolder = nil,
@@ -1099,8 +1115,11 @@ function EXTRA.isCursorOverPanel()
 		and mPos.Y >= pos.Y and mPos.Y <= (pos.Y + size.Y)
 end
 
-function EXTRA.ensureFreeZoomBounds()
+function EXTRA.ensureFreeZoomBounds(now)
 	if not EXTRA.ZoomInitDone or EXTRA.ZoomNudging then return end
+	if now and (now - EXTRA.LastZoomCheck) < 0.35 then return end
+	EXTRA.LastZoomCheck = now or clockFn()
+
 	local maxZ = math.max(origMaxZoomDist or 16, CONFIG.MaxCameraZoom)
 	local minZ = EXTRA.OrigMinZoom or 0.5
 	pcall(function()
@@ -1360,19 +1379,18 @@ function EXTRA.isTeammateDowned(plr, tChar)
 	if hum and hum:GetAttribute("Downed") == true then
 		return true
 	end
-	for _, d in ipairs(tChar:GetDescendants()) do
-		if d:IsA("ProximityPrompt") and d.Enabled then
-			local txt = (tostring(d.ActionText or "") .. " " .. tostring(d.ObjectText or "") .. " " .. tostring(d.Name or "")):lower()
-			if txt:find("revive", 1, true) or txt:find("help", 1, true) then
-				return true
-			end
+	local pr = tChar:FindFirstChildWhichIsA("ProximityPrompt", true)
+	if pr and pr.Enabled then
+		local txt = (tostring(pr.ActionText or "") .. " " .. tostring(pr.ObjectText or "") .. " " .. tostring(pr.Name or "")):lower()
+		if txt:find("revive", 1, true) or txt:find("help", 1, true) then
+			return true
 		end
 	end
 	return false
 end
 
 function EXTRA.stepAutoRevive(char, now)
-	if not CONFIG.AutoRevive or (now - EXTRA.LastRevive) < 0.18 then return end
+	if not CONFIG.AutoRevive or (now - EXTRA.LastRevive) < 0.20 then return end
 	EXTRA.LastRevive = now
 	if not char or char:GetAttribute("Downed") == true or LocalPlayer:GetAttribute("Downed") == true then return end
 	local myRoot = char:FindFirstChild("HumanoidRootPart")
@@ -1415,7 +1433,7 @@ function EXTRA.stepAutoRevive(char, now)
 end
 
 function EXTRA.stepAutoLoot(char, now)
-	if not CONFIG.AutoLoot or (now - EXTRA.LastLoot) < 0.18 then return end
+	if not CONFIG.AutoLoot or (now - EXTRA.LastLoot) < 0.22 then return end
 	EXTRA.LastLoot = now
 	local root = char and char:FindFirstChild("HumanoidRootPart")
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
@@ -1645,10 +1663,12 @@ local function syncWeaponAndAmmoFromHud()
 	local rawName = (HUD.NameLabel and HUD.NameLabel:IsDescendantOf(game)) and tostring(HUD.NameLabel.Text or "") or ""
 	local upperName = string.upper((rawName:gsub("^%s+", ""):gsub("%s+$", "")))
 	local entry = DISPLAY_TO_WEAPON[upperName]
+	local weaponChanged = false
 
 	if entry then
 		local reloadMul = tonumber(LocalPlayer:GetAttribute("ReloadMul")) or 1
 		if currentWeapon.Key ~= entry.Key then
+			weaponChanged = true
 			tapState.active = false
 			isReloading = false
 			starfallReleaseUntil = 0
@@ -1674,8 +1694,12 @@ local function syncWeaponAndAmmoFromHud()
 		currentWeapon.IsStarfall = entry.IsStarfall == true
 		currentWeapon.IsFirearm = liveAmmo.HudVisible
 	else
-		currentWeapon.Key = upperName ~= "" and upperName or "NONE"
-		currentWeapon.Name = currentWeapon.Key
+		local newKey = upperName ~= "" and upperName or "NONE"
+		if currentWeapon.Key ~= newKey then
+			weaponChanged = true
+		end
+		currentWeapon.Key = newKey
+		currentWeapon.Name = newKey
 		currentWeapon.Slot = 1
 		currentWeapon.Mode = liveAmmo.HudVisible and "Auto" or "None"
 		currentWeapon.RPM = 600
@@ -1695,7 +1719,17 @@ local function syncWeaponAndAmmoFromHud()
 		currentWeapon.IsFirearm = false
 	end
 
-	currentWeapon.Muzzle = findWeaponMuzzleInWorld()
+	-- Optimasi: hanya scan Muzzle saat senjata berganti atau Muzzle terlepas (bukan tiap 0.1s!)
+	local now = clockFn()
+	if weaponChanged
+		or not currentWeapon.Muzzle
+		or not currentWeapon.Muzzle.Parent
+		or not currentWeapon.Muzzle:IsDescendantOf(game) then
+		if weaponChanged or (now - EXTRA.LastMuzzleScan) >= 0.75 then
+			EXTRA.LastMuzzleScan = now
+			currentWeapon.Muzzle = findWeaponMuzzleInWorld()
+		end
+	end
 
 	local litStars = 0
 	for i = 1, #HUD.StarFrames do
@@ -1728,7 +1762,7 @@ local function syncWeaponAndAmmoFromHud()
 				mem.reserve = resNum
 				mem.endless = isInf
 
-				if mem.bgPendingCheck and clockFn() >= mem.bgReadyAt then
+				if mem.bgPendingCheck and now >= mem.bgReadyAt then
 					mem.bgPendingCheck = false
 					if magNum > CONFIG.ReloadAtAmmo then
 						bgReloadVerdict = "WORK"
@@ -1964,7 +1998,7 @@ do
 	end
 
 	local function checkModalPopupGuis(now)
-		if (now - lastModalScan) < 0.12 then
+		if (now - lastModalScan) < 0.16 then
 			return cachedModalBlocked, cachedModalLabel
 		end
 		lastModalScan = now
@@ -2075,7 +2109,6 @@ local function isFriendlyOrCrewNpc(inst)
 	if inst.Name == "ZY_Thralls" or inst.Name == "ZY_Revealed" or CREW_NPC_NAMES[inst.Name] then return true end
 	if inst:FindFirstChild("ThrallOutline") then return true end
 
-	-- Hanya abaikan ThrallTag yang benar-benar bertuliskan "THRALL" (bukan label Affix/Tier musuh)
 	local tTag = inst:FindFirstChild("ThrallTag")
 	if tTag then
 		local lbl = tTag:FindFirstChildWhichIsA("TextLabel", true)
@@ -2167,6 +2200,10 @@ local function hookZombieContainer(folder)
 				end
 				deadRegistry[child] = nil
 				everDamaged[child] = nil
+				EXTRA.HbCache[child] = nil
+				EXTRA.BodyCache[child] = nil
+				EXTRA.BossCache[child] = nil
+				EXTRA.BossFlagCache[child] = nil
 			end
 		end
 	end))
@@ -2177,6 +2214,10 @@ local function hookZombieContainer(folder)
 		end
 		deadRegistry[child] = nil
 		everDamaged[child] = nil
+		EXTRA.HbCache[child] = nil
+		EXTRA.BodyCache[child] = nil
+		EXTRA.BossCache[child] = nil
+		EXTRA.BossFlagCache[child] = nil
 		if STATE.LockedModel == child then
 			STATE.LockedModel = nil
 			STATE.LockedPos = nil
@@ -2202,6 +2243,7 @@ table.insert(connections, LocalPlayer.CharacterAdded:Connect(function(newChar)
 	EXTRA.FireWatch.activeSince = 0
 	EXTRA.FireWatch.lastMag = nil
 	EXTRA.FireWatch.repulseUntil = 0
+	EXTRA.ObsFilter.lastT = 0
 	slotMemory[1] = { mag = nil, reserve = nil, endless = false, bgReadyAt = 0, bgPendingCheck = false }
 	slotMemory[2] = { mag = nil, reserve = nil, endless = false, bgReadyAt = 0, bgPendingCheck = false }
 	deferFn(function()
@@ -2229,38 +2271,47 @@ spawnFn(function()
 end)
 
 --// =========================================================================
---// FILTER PERMANEN: BOSS-SAFE + AFFIX-SAFE HEALTHBAR + ANTI-MAYAT RAGDOLL
+--// FILTER PERMANEN (CACHED BOSS/BODY/HEALTHBAR -> ZERO LAG PER FRAME!)
 --// =========================================================================
 local function isBossModel(model)
 	if not model then return false end
+	local cached = EXTRA.BossFlagCache[model]
+	if cached ~= nil then
+		return cached
+	end
+
+	local result = false
 	if model:GetAttribute("Boss") == true or model:GetAttribute("Fixed") == true or model:GetAttribute("Rooted") == true then
-		return true
-	end
-	local typeName = model:GetAttribute("Type") or model:GetAttribute("Kind") or model.Name
-	if BOSS_NAMES[typeName] == true or BOSS_NAMES[model.Name] == true then
-		return true
-	end
-	local combined = (tostring(typeName) .. " " .. tostring(model.Name) .. " " .. tostring(model:GetAttribute("Display") or "")):lower()
-	for _, tok in ipairs(EXTRA.BossTokens) do
-		if combined:find(tok, 1, true) then
-			return true
+		result = true
+	else
+		local typeName = model:GetAttribute("Type") or model:GetAttribute("Kind") or model.Name
+		if BOSS_NAMES[typeName] == true or BOSS_NAMES[model.Name] == true then
+			result = true
+		else
+			local combined = (tostring(typeName) .. " " .. tostring(model.Name) .. " " .. tostring(model:GetAttribute("Display") or "")):lower()
+			for _, tok in ipairs(EXTRA.BossTokens) do
+				if combined:find(tok, 1, true) then
+					result = true
+					break
+				end
+			end
 		end
 	end
-	return false
+
+	EXTRA.BossFlagCache[model] = result
+	return result
 end
 
 local function colorClose(c1, c2)
 	return math.abs(c1.R - c2.R) <= 0.14 and math.abs(c1.G - c2.G) <= 0.14 and math.abs(c1.B - c2.B) <= 0.14
 end
 
---// Cari part tubuh utama (mendukung R6 standar, zombie custom/Affix, & semua Boss/MutantPod)
-function EXTRA.getBodyAndVisibleCheck(model)
+--// Optimasi: Jalur cepat R6 (tanpa GetDescendants) + Cache 0.75s untuk Boss/Custom model
+function EXTRA.getBodyAndVisibleCheck(model, now)
 	local head = model:FindFirstChild("Head")
 	local torso = model:FindFirstChild("Torso") or model:FindFirstChild("UpperTorso")
 	local body = torso or model:FindFirstChild("HumanoidRootPart") or model:FindFirstChild("Root") or model.PrimaryPart
 	local hasVisiblePart = false
-	local bestFallbackPart = nil
-	local bestFallbackVol = -1
 
 	if head and head:IsA("BasePart") and head.Transparency < 0.85 then
 		hasVisiblePart = true
@@ -2269,25 +2320,41 @@ function EXTRA.getBodyAndVisibleCheck(model)
 		hasVisiblePart = true
 	end
 
-	if not body or not hasVisiblePart then
-		for _, d in ipairs(model:GetDescendants()) do
-			if d:IsA("BasePart") and d.Transparency < 0.85 and not EXTRA.SkipPartNames[d.Name:lower()] then
-				hasVisiblePart = true
-				local vol = d.Size.X * d.Size.Y * d.Size.Z
-				if vol > bestFallbackVol then
-					bestFallbackVol = vol
-					bestFallbackPart = d
-				end
+	if body and hasVisiblePart then
+		return head, torso, body, true
+	end
+
+	local tNow = now or clockFn()
+	local cached = EXTRA.BodyCache[model]
+	if cached and (tNow - cached.t) < 0.75 then
+		local fb = cached.fallback
+		if fb and fb.Parent and fb.Transparency < 0.85 then
+			return head, torso, body or fb, true
+		end
+		if cached.hasVis and body and body.Parent then
+			return head, torso, body, true
+		end
+	end
+
+	local bestFallbackPart = nil
+	local bestFallbackVol = -1
+	for _, d in ipairs(model:GetDescendants()) do
+		if d:IsA("BasePart") and d.Transparency < 0.85 and not EXTRA.SkipPartNames[d.Name:lower()] then
+			hasVisiblePart = true
+			local vol = d.Size.X * d.Size.Y * d.Size.Z
+			if vol > bestFallbackVol then
+				bestFallbackVol = vol
+				bestFallbackPart = d
 			end
 		end
 	end
 
-	body = body or bestFallbackPart
-	return head, torso, body, hasVisiblePart
+	EXTRA.BodyCache[model] = { fallback = bestFallbackPart, hasVis = hasVisiblePart, t = tNow }
+	return head, torso, body or bestFallbackPart, hasVisiblePart
 end
 
---// Affix-Safe HealthBar Reader: pindai semua bar fill (abaikan wadah teks Affix & warna cyan Affix)
-local function readHealthBarMetrics(model)
+--// Optimasi: Cache bar Frame di dalam HealthBar selama 1.2 detik (nol GetDescendants per frame!)
+local function readHealthBarMetrics(model, now)
 	if isBossModel(model) then
 		return false, 1.0, 1.0
 	end
@@ -2297,33 +2364,47 @@ local function readHealthBarMetrics(model)
 		return false, 1.0, 1.0
 	end
 
+	local tNow = now or clockFn()
+	local cache = EXTRA.HbCache[model]
+	if not cache or cache.hb ~= hb or (tNow - cache.t) >= 1.2 or (#cache.bars == 0 and hb.Enabled) then
+		local bars = {}
+		for _, ch in ipairs(hb:GetDescendants()) do
+			if ch:IsA("Frame") and ch.Parent ~= hb and ch.Size.X.Offset == 0 and ch.Size.Y.Scale >= 0.5
+				and not ch:FindFirstChildWhichIsA("TextLabel") then
+				local parentFrame = ch.Parent
+				if parentFrame and parentFrame:IsA("Frame") and not parentFrame:FindFirstChildWhichIsA("TextLabel") then
+					table.insert(bars, ch)
+				end
+			end
+		end
+		cache = { hb = hb, bars = bars, t = tNow }
+		EXTRA.HbCache[model] = cache
+	end
+
 	local maxColoredScale = nil
 	local coloredFrame = nil
 	local maxAnyScale = nil
 	local anyFrame = nil
 
-	for _, ch in ipairs(hb:GetDescendants()) do
-		if ch:IsA("Frame") and ch.Visible and ch.Parent ~= hb and ch.BackgroundTransparency < 0.9
-			and ch.Size.X.Offset == 0 and ch.Size.Y.Scale >= 0.5
-			and not ch:FindFirstChildWhichIsA("TextLabel") then
-			local parentFrame = ch.Parent
-			if parentFrame and parentFrame:IsA("Frame") and not parentFrame:FindFirstChildWhichIsA("TextLabel") then
-				local sx = ch.Size.X.Scale
-				local c = ch.BackgroundColor3
-				local maxCh = math.max(c.R, c.G, c.B)
-				local minCh = math.min(c.R, c.G, c.B)
-				local isColored = (maxCh - minCh) > 0.15 and not colorClose(c, EXTRA.AffixBarColor)
+	local bars = cache.bars
+	for i = 1, #bars do
+		local ch = bars[i]
+		if ch and ch.Parent and ch.Visible and ch.BackgroundTransparency < 0.9 then
+			local sx = ch.Size.X.Scale
+			local c = ch.BackgroundColor3
+			local maxCh = math.max(c.R, c.G, c.B)
+			local minCh = math.min(c.R, c.G, c.B)
+			local isColored = (maxCh - minCh) > 0.15 and not colorClose(c, EXTRA.AffixBarColor)
 
-				if isColored then
-					if maxColoredScale == nil or sx > maxColoredScale then
-						maxColoredScale = sx
-						coloredFrame = ch
-					end
+			if isColored then
+				if maxColoredScale == nil or sx > maxColoredScale then
+					maxColoredScale = sx
+					coloredFrame = ch
 				end
-				if maxAnyScale == nil or sx > maxAnyScale then
-					maxAnyScale = sx
-					anyFrame = ch
-				end
+			end
+			if maxAnyScale == nil or sx > maxAnyScale then
+				maxAnyScale = sx
+				anyFrame = ch
 			end
 		end
 	end
@@ -2407,15 +2488,16 @@ local function formatShortHP(hp)
 	return tostring(math.floor(hp + 0.5))
 end
 
-local function isZombieAlive(model)
+local function isZombieAlive(model, now)
 	if not model or not model:IsA("Model") or not model.Parent then return false, 1.0, 1.0 end
 	if model == LocalPlayer.Character then return false, 1.0, 1.0 end
 	if Players:GetPlayerFromCharacter(model) then return false, 1.0, 1.0 end
 	if isFriendlyOrCrewNpc(model) then return false, 1.0, 1.0 end
 
+	local tNow = now or clockFn()
 	local deadExp = deadRegistry[model]
 	if deadExp then
-		if clockFn() < deadExp then
+		if tNow < deadExp then
 			return false, 0, 1.0
 		else
 			deadRegistry[model] = nil
@@ -2426,7 +2508,7 @@ local function isZombieAlive(model)
 	if zId ~= nil then
 		local exp = deadIdExpiry[zId]
 		if exp then
-			if clockFn() < exp then
+			if tNow < exp then
 				return false, 0, 1.0
 			else
 				deadIdExpiry[zId] = nil
@@ -2443,7 +2525,7 @@ local function isZombieAlive(model)
 
 	local isBoss = isBossModel(model)
 
-	local depleted, barRatio, barTierMul = readHealthBarMetrics(model)
+	local depleted, barRatio, barTierMul = readHealthBarMetrics(model, tNow)
 	if depleted then
 		return false, 0, barTierMul
 	end
@@ -2471,12 +2553,11 @@ local function isZombieAlive(model)
 		end
 	end
 
-	local head, torso, body, hasVisiblePart = EXTRA.getBodyAndVisibleCheck(model)
+	local head, torso, body, hasVisiblePart = EXTRA.getBodyAndVisibleCheck(model, tNow)
 	if not body or not hasVisiblePart then
 		return false, 0, barTierMul
 	end
 
-	-- Boss: bypass cek transparency Root/HumanoidRootPart & bypass cek tinggi/kemiringan kepala
 	if isBoss then
 		if torso and torso:IsA("BasePart") and not torso.Anchored then
 			for _, ch in ipairs(torso:GetChildren()) do
@@ -2488,7 +2569,6 @@ local function isZombieAlive(model)
 		return true, barRatio, barTierMul
 	end
 
-	-- Non-boss R6: cek fade-out hanya pada Head / Torso asli (BUKAN HumanoidRootPart/Root!)
 	if head and head:IsA("BasePart") and head.Transparency >= 0.45 then
 		return false, 0, barTierMul
 	end
@@ -2496,7 +2576,6 @@ local function isZombieAlive(model)
 		return false, 0, barTierMul
 	end
 
-	-- Anti-Mayat Ragdoll: di ZY_Zombies, zombie R6 hidup Anchored=true, mayat tergeletak Anchored=false
 	local zFolder = workspace:FindFirstChild("ZY_Zombies")
 	local inZFolder = (zFolder ~= nil and model:IsDescendantOf(zFolder))
 
@@ -2506,7 +2585,6 @@ local function isZombieAlive(model)
 		end
 	end
 
-	-- Anti-Mayat Tergeletak / Roboh (aman untuk Crawler, Leaper, Charger & Affix)
 	local typeName = model:GetAttribute("Type") or model:GetAttribute("Kind") or model.Name
 	if torso and torso:IsA("BasePart") then
 		if not EXTRA.TiltExempt[typeName] then
@@ -2581,7 +2659,7 @@ if ZombieEventRemote and ZombieEventRemote:IsA("RemoteEvent") then
 end
 
 function EXTRA.stepEsp(now)
-	if (now - EXTRA.LastEsp) < 0.35 then return end
+	if (now - EXTRA.LastEsp) < 0.45 then return end
 	EXTRA.LastEsp = now
 	if (not CONFIG.ESP and not CONFIG.AutoRevive) or not EXTRA.EspFolder then
 		if next(EXTRA.EspMap) ~= nil then
@@ -2598,7 +2676,6 @@ function EXTRA.stepEsp(now)
 		table.insert(list, { inst = inst, col = col, prio = prio })
 	end
 
-	-- Prioritas 0: Rekan satu tim yang Downed (ESP Pink untuk Revive!)
 	if CONFIG.AutoRevive or CONFIG.ESP then
 		for _, plr in ipairs(Players:GetPlayers()) do
 			if plr ~= LocalPlayer then
@@ -2613,7 +2690,7 @@ function EXTRA.stepEsp(now)
 	if CONFIG.ESP then
 		for i = 1, #activeTargets do
 			local m = activeTargets[i]
-			local alive, _, tMul = isZombieAlive(m)
+			local alive, _, tMul = isZombieAlive(m, now)
 			if alive then
 				local tn = m:GetAttribute("Type") or m:GetAttribute("Kind") or m.Name
 				local ta = m:GetAttribute("Tier")
@@ -2680,23 +2757,43 @@ function EXTRA.stepEsp(now)
 end
 
 --// =========================================================================
---// ANTI TEMBOK & ANTI BUKIT + MULTI-POINT BOSS WEAKSPOT + FULL LOS TARGETING
+--// ANTI TEMBOK & ANTI BUKIT + CACHED BOSS WEAKSPOT + BUDGETED LOS TARGETING
 --// =========================================================================
 local obstacleParams = RaycastParams.new()
 obstacleParams.FilterType = Enum.RaycastFilterType.Exclude
 obstacleParams.RespectCanCollide = true
 obstacleParams.IgnoreWater = true
 
-local function updateObstacleFilter()
+--// Optimasi: hanya rebuild FilterDescendantsInstances saat berubah / tiap 0.75 detik (bukan 60x/detik!)
+local function updateObstacleFilter(now)
+	local of = EXTRA.ObsFilter
+	local char = LocalPlayer.Character
+	local zFolder = workspace:FindFirstChild("ZY_Zombies")
+	local dCnt = #lobbyDummyModels
+
+	if of.char == char
+		and of.cam == Camera
+		and of.zFolder == zFolder
+		and of.dummyCnt == dCnt
+		and (now - of.lastT) < 0.75 then
+		return
+	end
+
+	of.lastT = now
+	of.char = char
+	of.cam = Camera
+	of.zFolder = zFolder
+	of.dummyCnt = dCnt
+
 	local ignore = {}
-	if LocalPlayer.Character then table.insert(ignore, LocalPlayer.Character) end
+	if char then table.insert(ignore, char) end
 	if Camera then table.insert(ignore, Camera) end
 	if EXTRA.EspInWorkspace and EXTRA.EspFolder then table.insert(ignore, EXTRA.EspFolder) end
 	for _, folderName in ipairs({ "ZY_Zombies", "ZY_Allies", "ZY_Loot", "ZY_Supply" }) do
 		local f = workspace:FindFirstChild(folderName)
 		if f then table.insert(ignore, f) end
 	end
-	for i = 1, #lobbyDummyModels do
+	for i = 1, dCnt do
 		table.insert(ignore, lobbyDummyModels[i])
 	end
 	obstacleParams.FilterDescendantsInstances = ignore
@@ -2797,61 +2894,72 @@ do
 	end
 end
 
---// Daftar titik bidik Boss terurut: Sac/Cyst/Weak dulu -> Heart/Core -> Neon -> Head -> BoundingBox
-function EXTRA.getBossAimPoints(model, camPos)
-	local sacs = {}
-	local hearts = {}
-	local neons = {}
-	local headPart = nil
+--// Optimasi: Cache daftar weakspot/part Boss selama 0.6 detik (hilangkan GetDescendants per frame!)
+function EXTRA.getBossAimPoints(model, camPos, now)
+	local tNow = now or clockFn()
+	local cache = EXTRA.BossCache[model]
 
-	for _, desc in ipairs(model:GetDescendants()) do
-		if desc:IsA("BasePart") and desc.Transparency < 0.85 and desc.Size.Magnitude >= 0.35 then
-			local n = desc.Name:lower()
-			if not EXTRA.SkipPartNames[n] then
-				local dist = (desc.Position - camPos).Magnitude
-				if n:find("sac", 1, true) or n:find("cyst", 1, true) or n:find("weak", 1, true) or n:find("pod", 1, true) or n:find("bulb", 1, true) then
-					table.insert(sacs, { part = desc, d = dist })
-				elseif n:find("heart", 1, true) or n:find("core", 1, true) then
-					table.insert(hearts, { part = desc, d = dist })
-				elseif n == "head" or n:find("skull", 1, true) or n:find("jaw", 1, true) then
-					if not headPart then
-						headPart = desc
+	if not cache or (tNow - cache.t) >= 0.60 then
+		local sacs = {}
+		local hearts = {}
+		local neons = {}
+		local headPart = nil
+
+		for _, desc in ipairs(model:GetDescendants()) do
+			if desc:IsA("BasePart") and desc.Size.Magnitude >= 0.35 then
+				local n = desc.Name:lower()
+				if not EXTRA.SkipPartNames[n] then
+					if n:find("sac", 1, true) or n:find("cyst", 1, true) or n:find("weak", 1, true) or n:find("pod", 1, true) or n:find("bulb", 1, true) then
+						table.insert(sacs, desc)
+					elseif n:find("heart", 1, true) or n:find("core", 1, true) then
+						table.insert(hearts, desc)
+					elseif n == "head" or n:find("skull", 1, true) or n:find("jaw", 1, true) then
+						if not headPart then
+							headPart = desc
+						end
+					elseif desc.Material == Enum.Material.Neon and not n:find("eye", 1, true) and not n:find("beam", 1, true) then
+						table.insert(neons, desc)
 					end
-				elseif desc.Material == Enum.Material.Neon and not n:find("eye", 1, true) and not n:find("beam", 1, true) then
-					table.insert(neons, { part = desc, d = dist })
 				end
 			end
 		end
-	end
 
-	table.sort(sacs, function(a, b) return a.d < b.d end)
-	table.sort(hearts, function(a, b) return a.d < b.d end)
-	table.sort(neons, function(a, b) return a.d < b.d end)
+		cache = { sacs = sacs, hearts = hearts, neons = neons, head = headPart, t = tNow }
+		EXTRA.BossCache[model] = cache
+	end
 
 	local pts = {}
-	local function pushPart(p)
-		if not p then return end
-		table.insert(pts, p.Position + (p.AssemblyLinearVelocity * CONFIG.LeadFactor))
+	local function collectClosest(partList, limitCount)
+		local best = {}
+		for i = 1, #partList do
+			local p = partList[i]
+			if p and p.Parent and p.Transparency < 0.85 then
+				table.insert(best, { part = p, d = (p.Position - camPos).Magnitude })
+			end
+		end
+		if #best > 1 then
+			table.sort(best, function(a, b)
+				return a.d < b.d
+			end)
+		end
+		for i = 1, math.min(#best, limitCount) do
+			local p = best[i].part
+			table.insert(pts, p.Position + (p.AssemblyLinearVelocity * CONFIG.LeadFactor))
+		end
 	end
 
-	-- 1. Sac / Cyst / Weakspot menyala dulu (sesuai mekanik HiveMind & Progenitor)
-	for i = 1, math.min(#sacs, 3) do
-		pushPart(sacs[i].part)
-	end
+	-- 1. Sac / Cyst / Weakspot menyala dulu (HiveMind & Progenitor)
+	collectClosest(cache.sacs, 3)
 	-- 2. Heart / Core
-	for i = 1, math.min(#hearts, 2) do
-		pushPart(hearts[i].part)
-	end
+	collectClosest(cache.hearts, 2)
 	-- 3. Head Boss (Goliath / Dunemaw / Kahuna / Dreadnought)
-	if headPart then
-		pushPart(headPart)
+	if cache.head and cache.head.Parent and cache.head.Transparency < 0.85 then
+		table.insert(pts, cache.head.Position + (cache.head.AssemblyLinearVelocity * CONFIG.LeadFactor))
 	end
 	-- 4. Neon part fallback
-	for i = 1, math.min(#neons, 2) do
-		pushPart(neons[i].part)
-	end
+	collectClosest(cache.neons, 2)
 
-	-- 5. BoundingBox HeadHeight + Center fallback (menjamin SEMUA Boss/MutantPod selalu punya titik bidik!)
+	-- 5. BoundingBox HeadHeight + Center fallback
 	local typeName = model:GetAttribute("Type") or model:GetAttribute("Kind") or model.Name
 	local okBb, bbCf, bbSize = pcall(model.GetBoundingBox, model)
 	local centerPos = nil
@@ -2866,7 +2974,7 @@ function EXTRA.getBossAimPoints(model, camPos)
 		end
 		table.insert(pts, bbCf.Position)
 	else
-		local _, _, body = EXTRA.getBodyAndVisibleCheck(model)
+		local _, _, body = EXTRA.getBodyAndVisibleCheck(model, tNow)
 		if body then
 			centerPos = body.Position
 			table.insert(pts, body.Position)
@@ -2876,8 +2984,8 @@ function EXTRA.getBossAimPoints(model, camPos)
 	return pts, centerPos or pts[1]
 end
 
-local function getHeadPosition(model)
-	local head, _, body = EXTRA.getBodyAndVisibleCheck(model)
+local function getHeadPosition(model, now)
+	local head, _, body = EXTRA.getBodyAndVisibleCheck(model, now)
 	if head and head:IsA("BasePart") and head.Transparency < 0.45 then
 		return head.Position + (head.AssemblyLinearVelocity * CONFIG.LeadFactor)
 	end
@@ -2898,6 +3006,23 @@ local function getHeadPosition(model)
 	return nil
 end
 
+local function getGunOriginPos(char, root, camPos)
+	if currentWeapon.Muzzle and currentWeapon.Muzzle.Parent and char and currentWeapon.Muzzle:IsDescendantOf(char) then
+		if currentWeapon.Muzzle:IsA("Attachment") then
+			return currentWeapon.Muzzle.WorldPosition
+		end
+		return currentWeapon.Muzzle.Position
+	end
+	local cHead = char and char:FindFirstChild("Head")
+	if cHead and cHead:IsA("BasePart") then
+		return cHead.Position
+	end
+	if root and root:IsA("BasePart") then
+		return root.Position + Vector3.new(0, 1.5, 0)
+	end
+	return camPos
+end
+
 local function getMouseFovOrigin(vp)
 	if UserInputService.MouseBehavior == Enum.MouseBehavior.Default then
 		return UserInputService:GetMouseLocation()
@@ -2905,20 +3030,67 @@ local function getMouseFovOrigin(vp)
 	return Vector2.new(vp.X * 0.5, vp.Y * 0.5)
 end
 
-local function findBestCleanTarget(fovOrigin)
+--// Pelacakan cepat 60+ FPS khusus target yang sedang terkunci (di sela-sela full scan 40ms)
+function EXTRA.trackLockedTargetFast(model, fovOrigin, now)
+	local alive, barRatio, barTierMul = isZombieAlive(model, now)
+	if not alive then return nil end
+
 	local camPos = Camera.CFrame.Position
 	local char = LocalPlayer.Character
 	local root = char and char:FindFirstChild("HumanoidRootPart")
 	local charPos = (root and root.Position) or camPos
+	local gunOrigin = getGunOriginPos(char, root, camPos)
+	local maxRange = math.min(CONFIG.MaxDistance, currentWeapon.Range or CONFIG.MaxDistance)
+	local boss = isBossModel(model)
 
-	local gunOrigin = camPos
-	if currentWeapon.Muzzle and currentWeapon.Muzzle.Parent and char and currentWeapon.Muzzle:IsDescendantOf(char) then
-		gunOrigin = currentWeapon.Muzzle:IsA("Attachment") and currentWeapon.Muzzle.WorldPosition or currentWeapon.Muzzle.Position
-	elseif char and char:FindFirstChild("Head") and char.Head:IsA("BasePart") then
-		gunOrigin = char.Head.Position
-	elseif root and root:IsA("BasePart") then
-		gunOrigin = root.Position + Vector3.new(0, 1.5, 0)
+	local aimPos = nil
+	if boss then
+		local bossPts, centerPos = EXTRA.getBossAimPoints(model, camPos, now)
+		if not centerPos or (centerPos - charPos).Magnitude > maxRange then return nil end
+		for i = 1, math.min(#bossPts, 4) do
+			local pt = bossPts[i]
+			if isPathFreeOfWallsAndHills(camPos, pt) and isPathFreeOfWallsAndHills(gunOrigin, pt) then
+				aimPos = pt
+				break
+			end
+		end
+		if not aimPos then return nil end
+		if CONFIG.MouseFOV then
+			local sp, onS = Camera:WorldToViewportPoint(aimPos)
+			local spC, onC = Camera:WorldToViewportPoint(centerPos)
+			local bRad = CONFIG.MouseFOVRadius + 65
+			local inAim = onS and sp.Z > 0 and (Vector2.new(sp.X, sp.Y) - fovOrigin).Magnitude <= bRad
+			local inCen = onC and spC.Z > 0 and (Vector2.new(spC.X, spC.Y) - fovOrigin).Magnitude <= bRad
+			if not inAim and not inCen then return nil end
+		end
+	else
+		aimPos = getHeadPosition(model, now)
+		if not aimPos or (aimPos - charPos).Magnitude > maxRange then return nil end
+		if CONFIG.MouseFOV then
+			local sp, onS = Camera:WorldToViewportPoint(aimPos)
+			if not onS or sp.Z <= 0 or (Vector2.new(sp.X, sp.Y) - fovOrigin).Magnitude > CONFIG.MouseFOVRadius then
+				return nil
+			end
+		end
+		if isHeadBuriedInGround(aimPos)
+			or not isPathFreeOfWallsAndHills(camPos, aimPos)
+			or not isPathFreeOfWallsAndHills(gunOrigin, aimPos) then
+			return nil
+		end
 	end
+
+	local dist = (aimPos - charPos).Magnitude
+	local estHp = getZombieEstimatedHP(model, barRatio, barTierMul)
+	return aimPos, dist, estHp
+end
+
+--// Full Candidate Scan (berjalan tiap 40ms + Raycast Budget 24 non-boss + Boss selalu dicek penuh)
+local function findBestCleanTarget(fovOrigin, now)
+	local camPos = Camera.CFrame.Position
+	local char = LocalPlayer.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	local charPos = (root and root.Position) or camPos
+	local gunOrigin = getGunOriginPos(char, root, camPos)
 
 	local maxRange = math.min(CONFIG.MaxDistance, currentWeapon.Range or CONFIG.MaxDistance)
 	local useMouseFov = CONFIG.MouseFOV
@@ -2929,11 +3101,11 @@ local function findBestCleanTarget(fovOrigin)
 
 	for i = 1, #activeTargets do
 		local model = activeTargets[i]
-		local alive, barRatio, barTierMul = isZombieAlive(model)
+		local alive, barRatio, barTierMul = isZombieAlive(model, now)
 		if alive then
 			local boss = isBossModel(model)
 			if boss then
-				local bossPts, centerPos = EXTRA.getBossAimPoints(model, camPos)
+				local bossPts, centerPos = EXTRA.getBossAimPoints(model, camPos, now)
 				if centerPos and #bossPts > 0 then
 					local d3 = (centerPos - charPos).Magnitude
 					if d3 < minAnyDist then
@@ -2976,7 +3148,7 @@ local function findBestCleanTarget(fovOrigin)
 					end
 				end
 			else
-				local headPos = getHeadPosition(model)
+				local headPos = getHeadPosition(model, now)
 				if headPos then
 					local dist3D = (headPos - charPos).Magnitude
 					if dist3D < minAnyDist then
@@ -3033,13 +3205,14 @@ local function findBestCleanTarget(fovOrigin)
 	local bestScore = -1
 	local minCleanDist = nil
 	local cleanNormalEval = 0
+	local losChecked = 0
+	local maxLosBudget = CONFIG.MaxLosChecks
 
 	for i = 1, #candidates do
 		local c = candidates[i]
 		if c.isBoss then
-			-- Boss selalu dicek LOS multi-titik (Sac/Cyst -> Heart -> Head -> Center), tidak terpotong klaster zombie kecil
 			local chosenPt = nil
-			for pIdx = 1, #c.aimPoints do
+			for pIdx = 1, math.min(#c.aimPoints, 5) do
 				local pt = c.aimPoints[pIdx]
 				if isPathFreeOfWallsAndHills(camPos, pt) and isPathFreeOfWallsAndHills(gunOrigin, pt) then
 					chosenPt = pt
@@ -3055,9 +3228,10 @@ local function findBestCleanTarget(fovOrigin)
 					bestPos = chosenPt
 				end
 			end
-		else
+		elseif losChecked < maxLosBudget then
 			local withinBand = (not minCleanDist or c.dist3D <= (minCleanDist + CONFIG.HighHpNearBand))
-			if withinBand and cleanNormalEval < 12 then
+			if withinBand and cleanNormalEval < 10 then
+				losChecked = losChecked + 1
 				if not isHeadBuriedInGround(c.pos)
 					and isPathFreeOfWallsAndHills(camPos, c.pos)
 					and isPathFreeOfWallsAndHills(gunOrigin, c.pos) then
@@ -3972,16 +4146,19 @@ do
 	end
 	fovBtn.MouseButton1Click:Connect(function()
 		CONFIG.MouseFOV = not CONFIG.MouseFOV
+		EXTRA.LastFullScan = 0
 		refreshMouseFov()
 	end)
 	fovMinus.MouseButton1Click:Connect(function()
 		CONFIG.MouseFOVRadius = math.clamp(CONFIG.MouseFOVRadius - 25, 60, 500)
 		CONFIG.MouseFOV = true
+		EXTRA.LastFullScan = 0
 		refreshMouseFov()
 	end)
 	fovPlus.MouseButton1Click:Connect(function()
 		CONFIG.MouseFOVRadius = math.clamp(CONFIG.MouseFOVRadius + 25, 60, 500)
 		CONFIG.MouseFOV = true
+		EXTRA.LastFullScan = 0
 		refreshMouseFov()
 	end)
 	refreshMouseFov()
@@ -4128,6 +4305,7 @@ table.insert(connections, UserInputService.InputBegan:Connect(function(input, gp
 		UI.Buttons.NoAnim()
 	elseif kc == Enum.KeyCode.T then
 		CONFIG.MouseFOV = not CONFIG.MouseFOV
+		EXTRA.LastFullScan = 0
 		UI.Buttons.MouseFOV()
 	elseif kc == Enum.KeyCode.X then
 		setZoomEnabled(not CONFIG.Zoom)
@@ -4151,7 +4329,7 @@ table.insert(connections, RunService.Heartbeat:Connect(function()
 	pcall(function()
 		local now = clockFn()
 		local char = LocalPlayer.Character
-		EXTRA.ensureFreeZoomBounds()
+		EXTRA.ensureFreeZoomBounds(now)
 		EXTRA.stepAntiSlowBlind(char)
 		EXTRA.stepAutoRevive(char, now)
 		EXTRA.stepAutoLoot(char, now)
@@ -4161,7 +4339,7 @@ table.insert(connections, RunService.Heartbeat:Connect(function()
 end))
 
 --// =========================================================================
---// LOOP UTAMA (CORE LOGIC + AUTO RE-TRIGGER + BOSS/AFFIX FIX + Q/E/G/V)
+--// LOOP UTAMA (RINGAN: SMART 25Hz SWEEP + 60Hz LOCKED TRACKING + ANTI-REDRAW)
 --// =========================================================================
 local currentCrossPos = Vector2.new(
 	((Camera and Camera.ViewportSize.X) or 1280) * 0.5,
@@ -4173,6 +4351,20 @@ pcall(syncSkillQState)
 pcall(syncUltiState)
 
 local hkTag = hookSupported and "HK:ON" or "HK:NO"
+
+local function setInfoBarText(txt)
+	if txt ~= EXTRA.LastInfoText then
+		EXTRA.LastInfoText = txt
+		UI.InfoBar.Text = txt
+	end
+end
+
+local function setLockTagText(txt)
+	if txt ~= EXTRA.LastLockText then
+		EXTRA.LastLockText = txt
+		UI.LockTag.Text = txt
+	end
+end
 
 table.insert(connections, RunService.RenderStepped:Connect(function()
 	if not running then return end
@@ -4245,7 +4437,7 @@ table.insert(connections, RunService.RenderStepped:Connect(function()
 			STATE.LockedPos = nil
 			forceReleaseFire()
 			UI.Crosshair.Visible = false
-			UI.InfoBar.Text = string.format("%s [S%d] | %s | %s\nPAUSED: %s", currentWeapon.Name, currentWeapon.Slot, ammoStr, abTag, guardReason)
+			setInfoBarText(string.format("%s [S%d] | %s | %s\nPAUSED: %s", currentWeapon.Name, currentWeapon.Slot, ammoStr, abTag, guardReason))
 			return
 		end
 
@@ -4261,20 +4453,44 @@ table.insert(connections, RunService.RenderStepped:Connect(function()
 			end
 		end
 
-		if STATE.LockedModel then
-			local stillAlive = isZombieAlive(STATE.LockedModel)
-			if not stillAlive then
-				STATE.LockedModel = nil
-				STATE.LockedPos = nil
+		updateObstacleFilter(now)
+
+		local targetModel = nil
+		local targetPos = nil
+		local targetDist = 0
+		local targetHp = 0
+		local minAnyDist = EXTRA.CachedMinAnyDist
+		local nearCount = EXTRA.CachedNearCount
+
+		if CONFIG.AutoHeadshot or CONFIG.AutoShoot or CONFIG.AutoUlti or CONFIG.AutoSkillQ or CONFIG.AutoGadget or CONFIG.AutoMelee then
+			local needFullScan = (now - EXTRA.LastFullScan) >= CONFIG.FullScanInterval
+
+			if not needFullScan and STATE.LockedModel then
+				local fastPos, fastDist, fastHp = EXTRA.trackLockedTargetFast(STATE.LockedModel, fovOrigin, now)
+				if fastPos then
+					targetModel = STATE.LockedModel
+					targetPos = fastPos
+					targetDist = fastDist
+					targetHp = fastHp
+					EXTRA.CachedDist = fastDist
+					EXTRA.CachedHp = fastHp
+				else
+					STATE.LockedModel = nil
+					STATE.LockedPos = nil
+					needFullScan = true
+				end
+			end
+
+			if needFullScan then
+				EXTRA.LastFullScan = now
+				targetModel, targetPos, targetDist, targetHp, minAnyDist, nearCount = findBestCleanTarget(fovOrigin, now)
+				EXTRA.CachedDist = targetDist
+				EXTRA.CachedHp = targetHp
+				EXTRA.CachedMinAnyDist = minAnyDist
+				EXTRA.CachedNearCount = nearCount
 			end
 		end
 
-		updateObstacleFilter()
-
-		local targetModel, targetPos, targetDist, targetHp, minAnyDist, nearCount = nil, nil, 0, 0, math.huge, 0
-		if CONFIG.AutoHeadshot or CONFIG.AutoShoot or CONFIG.AutoUlti or CONFIG.AutoSkillQ or CONFIG.AutoGadget or CONFIG.AutoMelee then
-			targetModel, targetPos, targetDist, targetHp, minAnyDist, nearCount = findBestCleanTarget(fovOrigin)
-		end
 		STATE.LockedModel = targetModel
 		STATE.LockedPos = targetPos
 
@@ -4327,10 +4543,10 @@ table.insert(connections, RunService.RenderStepped:Connect(function()
 					math.clamp(sp.X, 16, vp.X - 16),
 					math.clamp(sp.Y, 16, vp.Y - 16)
 				)
-				UI.LockTag.Text = string.format("%s • %s [%dm | %s HP]", prefix, targetModel.Name, math.floor(targetDist), hpTxt)
+				setLockTagText(string.format("%s • %s [%dm | %s HP]", prefix, targetModel.Name, math.floor(targetDist), hpTxt))
 			else
 				goalPos = center
-				UI.LockTag.Text = string.format("360° %s • %s [%dm | %s HP]", prefix, targetModel.Name, math.floor(targetDist), hpTxt)
+				setLockTagText(string.format("360° %s • %s [%dm | %s HP]", prefix, targetModel.Name, math.floor(targetDist), hpTxt))
 			end
 			UI.CrossRingStroke.Color = Color3.fromRGB(255, 60, 60)
 			UI.FovStroke.Color = Color3.fromRGB(255, 80, 80)
@@ -4343,11 +4559,11 @@ table.insert(connections, RunService.RenderStepped:Connect(function()
 			else
 				statusLine = string.format("LOCK: %s [%dm|%s] | %s", targetModel.Name, math.floor(targetDist), hpTxt, bgTag)
 			end
-			UI.InfoBar.Text = string.format("%s [S%d|%s] | %s | %s\n%s", currentWeapon.Name, currentWeapon.Slot, fovModeTag, ammoStr, abTag, statusLine)
+			setInfoBarText(string.format("%s [S%d|%s] | %s | %s\n%s", currentWeapon.Name, currentWeapon.Slot, fovModeTag, ammoStr, abTag, statusLine))
 		else
 			UI.CrossRingStroke.Color = Color3.fromRGB(0, 255, 160)
 			UI.FovStroke.Color = Color3.fromRGB(0, 235, 165)
-			UI.LockTag.Text = ""
+			setLockTagText("")
 			local statusLine
 			if isSwapping then
 				statusLine = string.format("SWAPPING... | %s | %s", bgTag, hkTag)
@@ -4356,7 +4572,7 @@ table.insert(connections, RunService.RenderStepped:Connect(function()
 			else
 				statusLine = string.format("Wait (%d) | NR:%d | %s", #activeTargets, patchedWeaponCount, bgTag)
 			end
-			UI.InfoBar.Text = string.format("%s [S%d|%s] | %s | %s\n%s", currentWeapon.Name, currentWeapon.Slot, fovModeTag, ammoStr, abTag, statusLine)
+			setInfoBarText(string.format("%s [S%d|%s] | %s | %s\n%s", currentWeapon.Name, currentWeapon.Slot, fovModeTag, ammoStr, abTag, statusLine))
 		end
 
 		currentCrossPos = currentCrossPos:Lerp(goalPos, CONFIG.CrosshairSmooth)
