@@ -1,9 +1,10 @@
---// [Operation Z-Day] Universal Full Auto (Optimized Anti-Lag + Boss/Affix Fix + Auto Revive + Free Scroll/Pinch Zoom, No JSON, 0 Error)
+--// [Operation Z-Day] Universal Full Auto Final (Anti-Lag + Native Weapon Range + No Auto Swap + Boss/Affix/Revive/Zoom, No JSON, 0 Error)
 --// - Compatible semua executor PC & Mobile (Real, Solara, Xeno, Wave, Delta, Arceus X, Codex, Vega X, dll.)
 --// - Auto-hapus sisa ZDay_Combat_Config.json di workspace executor
 --// - Optimasi Anti-Lag: HealthBar Cache, Boss/Body Part Cache, Smart 25Hz Sweep + 60Hz Locked Tracking, Raycast Budget (24), Anti-Redraw UI
+--// - Update Final: Auto Swap & BG Reload dihapus total; jarak tembak 100% mengikuti Range asli senjata (tanpa batas 360 stud)
 --// - Fitur Utuh: Boss 100% tertembak (Sac/Cyst -> Heart), Affix tetap ditembak (skip THRALL), Anti-Mayat Ragdoll, Auto Revive [U], Smooth Drag, Auto Re-Trigger, Zoom Scroll/2-Jari
---// - Tab Combat: [F1] Shoot | [F2] Headshot | [F3] Reload | [F4] NoRecoil | [F5] Ulti(E) | [H] Skill(Q) | [F10] Swap 1-2 | BG Reload | [T] MouseFOV | [X] Zoom
+--// - Tab Combat: [F1] Shoot | [F2] Headshot | [F3] Reload | [F4] NoRecoil | [F5] Ulti(E) | [H] Skill(Q) | [T] MouseFOV | [X] Zoom
 --// - Tab Extra : [J] Auto Gadget(G) | [K] Auto Melee(V) | [U] Auto Revive | [B] Instant Prompt | [N] No Anim | Anti-Slow/Blind | Auto Loot | Auto Fast-Forward | [P] ESP
 --// Hotkey Panel: [RightShift] Hide/Show (bebas konflik dengan skrip Gym F6-F9 & RightAlt)
 
@@ -90,8 +91,6 @@ local CONFIG = {
 	AutoGadget = true,
 	AutoMelee = true,
 	AutoRevive = true,
-	AutoSwap = true,
-	BgReload = true,
 	InstantPrompt = true,
 	NoAnim = true,
 	AntiSlowBlind = true,
@@ -104,10 +103,8 @@ local CONFIG = {
 	Zoom = false,
 	ZoomFOV = 35,
 	MaxCameraZoom = 120,          -- Langsung zoom out jauh saat execute, bebas scroll/pinch 0.5-120
-	BgReloadPreSwapDelay = 0.05,
-	SwapCooldown = 0.60,
 	IdleReloadDelay = 1.1,
-	MaxDistance = 360,
+	FallbackRange = 600,          -- Hanya dipakai jika senjata baru belum terdaftar di WeaponsConfig
 	LeadFactor = 0.025,
 	ObstacleClearance = 0.15,
 	FireHoldBuffer = 0.025,
@@ -408,7 +405,6 @@ end
 
 local KillCreditRemote  = getRemote("KillCredit")
 local ZombieEventRemote = getRemote("ZombieEvent")
-local ReloadRemote      = getRemote("Reload")
 EXTRA.FastForwardRemote = getRemote("FastForward")
 
 local ClientHud = nil
@@ -461,6 +457,7 @@ if WeaponsConfig then
 		if typeof(tbl) == "table" and tbl.DisplayName and tbl.Model then
 			local dispUpper = string.upper(tbl.DisplayName)
 			local shouldWrite = (key ~= "M4A1Blackout") or (DISPLAY_TO_WEAPON[dispUpper] == nil)
+			local nativeRange = (typeof(tbl.Range) == "number" and tbl.Range > 0) and tbl.Range or CONFIG.FallbackRange
 			local entry = {
 				Key = key,
 				Name = tbl.DisplayName,
@@ -470,7 +467,7 @@ if WeaponsConfig then
 				Reload = tbl.EmptyReloadTime or tbl.ReloadTime or 1.6,
 				ShellTime = tbl.ShellTime,
 				MagSize = tbl.MagSize or 30,
-				Range = tbl.Range or CONFIG.MaxDistance,
+				Range = nativeRange,
 				WalkSpeed = tbl.WalkSpeed or 15,
 				BurstDelay = tbl.BurstDelay or 0.28,
 				ChargeTime = (tbl.Charge and tbl.Charge.Time) or 1.0,
@@ -789,7 +786,7 @@ end
 pcall(syncWeaponConfigPatches, false)
 
 --// =========================================================================
---// VARIABEL INTERNAL & MEMORY SLOT 1 / SLOT 2
+--// VARIABEL INTERNAL
 --// =========================================================================
 local running = true
 local isMinimized = false
@@ -815,7 +812,7 @@ local currentWeapon = {
 	ShellTime = nil,
 	BaseMagSize = 30,
 	EffectiveMag = 30,
-	Range = CONFIG.MaxDistance,
+	Range = CONFIG.FallbackRange,
 	WalkSpeed = 15,
 	IsHeat = false,
 	IsStarfall = false,
@@ -832,13 +829,6 @@ local liveAmmo = {
 	LitStars = 0,
 }
 
-local slotMemory = {
-	[1] = { mag = nil, reserve = nil, endless = false, bgReadyAt = 0, bgPendingCheck = false },
-	[2] = { mag = nil, reserve = nil, endless = false, bgReadyAt = 0, bgPendingCheck = false },
-}
-local bgReloadVerdict = "TEST"
-local swapLockUntil = 0
-local swapFailCooldownUntil = 0
 local noTargetSince = 0
 
 local liveUlti = {
@@ -901,8 +891,6 @@ local UI = {
 		AutoGadget = nil,
 		AutoMelee = nil,
 		AutoRevive = nil,
-		AutoSwap = nil,
-		BgReload = nil,
 		InstantPrompt = nil,
 		NoAnim = nil,
 		AntiSlowBlind = nil,
@@ -1031,7 +1019,7 @@ do
 
 		if isAction then
 			local now = clockFn()
-			if now >= swapLockUntil and (STATE.Firing or isReloading or (now - lastTargetSeen) <= 0.25 or (now - lastReloadTime) <= 0.6) then
+			if STATE.Firing or isReloading or (now - lastTargetSeen) <= 0.25 or (now - lastReloadTime) <= 0.6 then
 				return true
 			end
 		end
@@ -1688,7 +1676,7 @@ local function syncWeaponAndAmmoFromHud()
 		currentWeapon.ShellTime = entry.ShellTime and math.max(0.12, entry.ShellTime * reloadMul) or nil
 		currentWeapon.BaseMagSize = entry.MagSize or 30
 		currentWeapon.EffectiveMag = computeEffectiveMag(currentWeapon.BaseMagSize)
-		currentWeapon.Range = entry.Range or CONFIG.MaxDistance
+		currentWeapon.Range = (typeof(entry.Range) == "number" and entry.Range > 0) and entry.Range or CONFIG.FallbackRange
 		currentWeapon.WalkSpeed = entry.WalkSpeed or 15
 		currentWeapon.IsHeat = entry.IsHeat == true
 		currentWeapon.IsStarfall = entry.IsStarfall == true
@@ -1707,7 +1695,7 @@ local function syncWeaponAndAmmoFromHud()
 		currentWeapon.ShellTime = nil
 		currentWeapon.BaseMagSize = 30
 		currentWeapon.EffectiveMag = 30
-		currentWeapon.Range = CONFIG.MaxDistance
+		currentWeapon.Range = CONFIG.FallbackRange
 		currentWeapon.WalkSpeed = 15
 		currentWeapon.IsHeat = false
 		currentWeapon.IsStarfall = false
@@ -1719,7 +1707,7 @@ local function syncWeaponAndAmmoFromHud()
 		currentWeapon.IsFirearm = false
 	end
 
-	-- Optimasi: hanya scan Muzzle saat senjata berganti atau Muzzle terlepas (bukan tiap 0.1s!)
+	-- Optimasi: hanya scan Muzzle saat senjata berganti atau Muzzle terlepas
 	local now = clockFn()
 	if weaponChanged
 		or not currentWeapon.Muzzle
@@ -1755,22 +1743,6 @@ local function syncWeaponAndAmmoFromHud()
 			liveAmmo.Mag = magNum
 			liveAmmo.Reserve = resNum
 			liveAmmo.Endless = isInf
-
-			local mem = slotMemory[currentWeapon.Slot]
-			if mem and magNum ~= nil then
-				mem.mag = magNum
-				mem.reserve = resNum
-				mem.endless = isInf
-
-				if mem.bgPendingCheck and now >= mem.bgReadyAt then
-					mem.bgPendingCheck = false
-					if magNum > CONFIG.ReloadAtAmmo then
-						bgReloadVerdict = "WORK"
-					else
-						bgReloadVerdict = "STRICT"
-					end
-				end
-			end
 
 			if isReloading and magNum ~= nil then
 				if currentWeapon.ShellTime then
@@ -2244,8 +2216,6 @@ table.insert(connections, LocalPlayer.CharacterAdded:Connect(function(newChar)
 	EXTRA.FireWatch.lastMag = nil
 	EXTRA.FireWatch.repulseUntil = 0
 	EXTRA.ObsFilter.lastT = 0
-	slotMemory[1] = { mag = nil, reserve = nil, endless = false, bgReadyAt = 0, bgPendingCheck = false }
-	slotMemory[2] = { mag = nil, reserve = nil, endless = false, bgReadyAt = 0, bgPendingCheck = false }
 	deferFn(function()
 		pcall(cacheIgnoredScripts)
 	end)
@@ -2757,14 +2727,14 @@ function EXTRA.stepEsp(now)
 end
 
 --// =========================================================================
---// ANTI TEMBOK & ANTI BUKIT + CACHED BOSS WEAKSPOT + BUDGETED LOS TARGETING
+--// ANTI TEMBOK & ANTI BUKIT + CACHED BOSS WEAKSPOT + NATIVE WEAPON RANGE
 --// =========================================================================
 local obstacleParams = RaycastParams.new()
 obstacleParams.FilterType = Enum.RaycastFilterType.Exclude
 obstacleParams.RespectCanCollide = true
 obstacleParams.IgnoreWater = true
 
---// Optimasi: hanya rebuild FilterDescendantsInstances saat berubah / tiap 0.75 detik (bukan 60x/detik!)
+--// Optimasi: hanya rebuild FilterDescendantsInstances saat berubah / tiap 0.75 detik
 local function updateObstacleFilter(now)
 	local of = EXTRA.ObsFilter
 	local char = LocalPlayer.Character
@@ -2894,7 +2864,7 @@ do
 	end
 end
 
---// Optimasi: Cache daftar weakspot/part Boss selama 0.6 detik (hilangkan GetDescendants per frame!)
+--// Optimasi: Cache daftar weakspot/part Boss selama 0.6 detik
 function EXTRA.getBossAimPoints(model, camPos, now)
 	local tNow = now or clockFn()
 	local cache = EXTRA.BossCache[model]
@@ -3023,6 +2993,12 @@ local function getGunOriginPos(char, root, camPos)
 	return camPos
 end
 
+local function getActiveWeaponRange()
+	return (typeof(currentWeapon.Range) == "number" and currentWeapon.Range > 0)
+		and currentWeapon.Range
+		or CONFIG.FallbackRange
+end
+
 local function getMouseFovOrigin(vp)
 	if UserInputService.MouseBehavior == Enum.MouseBehavior.Default then
 		return UserInputService:GetMouseLocation()
@@ -3030,7 +3006,7 @@ local function getMouseFovOrigin(vp)
 	return Vector2.new(vp.X * 0.5, vp.Y * 0.5)
 end
 
---// Pelacakan cepat 60+ FPS khusus target yang sedang terkunci (di sela-sela full scan 40ms)
+--// Pelacakan cepat 60+ FPS khusus target yang sedang terkunci (100% ikut Range asli senjata)
 function EXTRA.trackLockedTargetFast(model, fovOrigin, now)
 	local alive, barRatio, barTierMul = isZombieAlive(model, now)
 	if not alive then return nil end
@@ -3040,7 +3016,7 @@ function EXTRA.trackLockedTargetFast(model, fovOrigin, now)
 	local root = char and char:FindFirstChild("HumanoidRootPart")
 	local charPos = (root and root.Position) or camPos
 	local gunOrigin = getGunOriginPos(char, root, camPos)
-	local maxRange = math.min(CONFIG.MaxDistance, currentWeapon.Range or CONFIG.MaxDistance)
+	local maxRange = getActiveWeaponRange()
 	local boss = isBossModel(model)
 
 	local aimPos = nil
@@ -3084,7 +3060,7 @@ function EXTRA.trackLockedTargetFast(model, fovOrigin, now)
 	return aimPos, dist, estHp
 end
 
---// Full Candidate Scan (berjalan tiap 40ms + Raycast Budget 24 non-boss + Boss selalu dicek penuh)
+--// Full Candidate Scan (berjalan tiap 40ms + Raycast Budget 24 non-boss + 100% Range asli senjata)
 local function findBestCleanTarget(fovOrigin, now)
 	local camPos = Camera.CFrame.Position
 	local char = LocalPlayer.Character
@@ -3092,7 +3068,7 @@ local function findBestCleanTarget(fovOrigin, now)
 	local charPos = (root and root.Position) or camPos
 	local gunOrigin = getGunOriginPos(char, root, camPos)
 
-	local maxRange = math.min(CONFIG.MaxDistance, currentWeapon.Range or CONFIG.MaxDistance)
+	local maxRange = getActiveWeaponRange()
 	local useMouseFov = CONFIG.MouseFOV
 	local fovRad = CONFIG.MouseFOVRadius
 	local candidates = {}
@@ -3260,7 +3236,7 @@ local function findBestCleanTarget(fovOrigin, now)
 end
 
 --// =========================================================================
---// ENGINE TEMBAK (+ AUTO RE-TRIGGER ANTI-MACET), SWAP 1↔2, RELOAD, Q/E/G/V
+--// ENGINE TEMBAK (+ AUTO RE-TRIGGER ANTI-MACET), RELOAD, Q/E/G/V
 --// =========================================================================
 local function safeSendKey(keyCode, holdSec)
 	if not VirtualInputManager then return end
@@ -3483,85 +3459,6 @@ local function triggerReload()
 	end)
 end
 
-local function canSwapToOtherSlot(curSlot, now)
-	if now < swapFailCooldownUntil then return false end
-	local otherSlot = (curSlot == 1) and 2 or 1
-	local other = slotMemory[otherSlot]
-
-	if other.mag ~= nil and other.mag <= 0 and not other.endless and other.reserve ~= nil and other.reserve <= 0 then
-		return false
-	end
-
-	if other.mag ~= nil and other.mag <= CONFIG.ReloadAtAmmo then
-		if bgReloadVerdict == "STRICT" then return false end
-		if other.bgPendingCheck and now < other.bgReadyAt then return false end
-		if not other.bgPendingCheck then return false end
-	end
-
-	return true
-end
-
-local function triggerAutoSwap(curSlot, tryBgReload)
-	local now = clockFn()
-	if now < swapLockUntil or not isWindowFocused then return false end
-
-	local otherSlot = (curSlot == 1) and 2 or 1
-	local targetKey = (otherSlot == 2) and Enum.KeyCode.Two or Enum.KeyCode.One
-	local oldReloadDur = currentWeapon.ReloadTime or 1.6
-	local canBg = tryBgReload and CONFIG.BgReload and (bgReloadVerdict ~= "STRICT")
-		and (liveAmmo.Endless or liveAmmo.Reserve == nil or liveAmmo.Reserve > 0)
-
-	swapLockUntil = now + CONFIG.SwapCooldown
-	forceReleaseFire()
-
-	spawnFn(function()
-		if canBg then
-			local firedRemote = false
-			if ReloadRemote and ReloadRemote:IsA("RemoteEvent") then
-				firedRemote = pcall(function()
-					ReloadRemote:FireServer()
-				end)
-			end
-			if not firedRemote and VirtualInputManager then
-				pcall(function()
-					VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.R, false, game)
-					waitFn(0.03)
-					VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.R, false, game)
-				end)
-			end
-
-			local mem = slotMemory[curSlot]
-			if mem then
-				mem.bgReadyAt = clockFn() + oldReloadDur + 0.15
-				mem.bgPendingCheck = true
-			end
-
-			waitFn(CONFIG.BgReloadPreSwapDelay)
-		end
-
-		if VirtualInputManager then
-			pcall(function()
-				VirtualInputManager:SendKeyEvent(true, targetKey, false, game)
-				waitFn(0.05)
-				VirtualInputManager:SendKeyEvent(false, targetKey, false, game)
-			end)
-		end
-
-		waitFn(0.48)
-		if running then
-			pcall(syncWeaponAndAmmoFromHud)
-			if currentWeapon.Slot == curSlot then
-				swapFailCooldownUntil = clockFn() + 2.5
-				if CONFIG.AutoReload and liveAmmo.Mag ~= nil and liveAmmo.Mag <= CONFIG.ReloadAtAmmo then
-					triggerReload()
-				end
-			end
-		end
-	end)
-
-	return true
-end
-
 local function tryTriggerSkillQ(now, targetDist, char)
 	if not CONFIG.AutoSkillQ or not liveSkillQ.Ready or not isWindowFocused then return end
 	if (now - lastSkillQTrigger) < CONFIG.SkillQCooldown then return end
@@ -3635,11 +3532,9 @@ end
 
 function EXTRA.tryTriggerMelee(now, minAnyDist)
 	if not CONFIG.AutoMelee or not isWindowFocused or (now - EXTRA.LastMelee) < CONFIG.MeleeCooldown then return end
-	local m1 = slotMemory[1]
-	local m2 = slotMemory[2]
-	local bothDry = (m1.mag ~= nil and m1.mag <= 0 and not m1.endless and m1.reserve ~= nil and m1.reserve <= 0)
-		and (m2.mag ~= nil and m2.mag <= 0 and not m2.endless and m2.reserve ~= nil and m2.reserve <= 0)
-	if minAnyDist > CONFIG.MeleeRange and not (bothDry and minAnyDist <= 9.0) then return end
+	local isDry = (not liveAmmo.Heat and liveAmmo.Mag ~= nil and liveAmmo.Mag <= 0
+		and not liveAmmo.Endless and liveAmmo.Reserve ~= nil and liveAmmo.Reserve <= 0)
+	if minAnyDist > CONFIG.MeleeRange and not (isDry and minAnyDist <= 9.0) then return end
 
 	EXTRA.LastMelee = now
 	safeSendKey(Enum.KeyCode.V, 0.05)
@@ -4076,8 +3971,6 @@ do
 				forceReleaseFire()
 			elseif key == "NoRecoil" or key == "NoAnim" then
 				pcall(syncWeaponConfigPatches, false)
-			elseif key == "BgReload" and CONFIG.BgReload then
-				bgReloadVerdict = "TEST"
 			elseif key == "InstantPrompt" then
 				pcall(refreshAllPrompts, CONFIG.InstantPrompt)
 			elseif key == "AntiSlowBlind" and not CONFIG.AntiSlowBlind then
@@ -4092,20 +3985,18 @@ do
 		UI.Buttons[key] = refresh
 	end
 
-	-- Tab 1: Combat
-	makeToggle(combatPage, 0,   "[F1] Auto Shoot",     "AutoShoot")
-	makeToggle(combatPage, 26,  "[F2] Auto Headshot",  "AutoHeadshot")
-	makeToggle(combatPage, 52,  "[F3] Auto Reload",    "AutoReload")
-	makeToggle(combatPage, 78,  "[F4] No Recoil",      "NoRecoil")
-	makeToggle(combatPage, 104, "[F5] Auto Ulti (E)",  "AutoUlti")
-	makeToggle(combatPage, 130, "[H] Auto Skill (Q)",  "AutoSkillQ")
-	makeToggle(combatPage, 156, "[F10] Auto Swap 1-2", "AutoSwap")
-	makeToggle(combatPage, 182, "BG Reload Exploit",   "BgReload")
+	-- Tab 1: Combat (Bersih tanpa Auto Swap & BG Reload)
+	makeToggle(combatPage, 0,   "[F1] Auto Shoot",    "AutoShoot")
+	makeToggle(combatPage, 26,  "[F2] Auto Headshot", "AutoHeadshot")
+	makeToggle(combatPage, 52,  "[F3] Auto Reload",   "AutoReload")
+	makeToggle(combatPage, 78,  "[F4] No Recoil",     "NoRecoil")
+	makeToggle(combatPage, 104, "[F5] Auto Ulti (E)", "AutoUlti")
+	makeToggle(combatPage, 130, "[H] Auto Skill (Q)", "AutoSkillQ")
 
 	-- Mouse FOV row
 	local fovBtn = Instance.new("TextButton")
 	fovBtn.Size = UDim2.new(1, -76, 0, 22)
-	fovBtn.Position = UDim2.fromOffset(8, 208)
+	fovBtn.Position = UDim2.fromOffset(8, 156)
 	fovBtn.Font = Enum.Font.GothamBold
 	fovBtn.TextSize = 11
 	fovBtn.TextColor3 = Color3.new(1, 1, 1)
@@ -4115,7 +4006,7 @@ do
 
 	local fovMinus = Instance.new("TextButton")
 	fovMinus.Size = UDim2.fromOffset(26, 22)
-	fovMinus.Position = UDim2.new(1, -64, 0, 208)
+	fovMinus.Position = UDim2.new(1, -64, 0, 156)
 	fovMinus.BackgroundColor3 = Color3.fromRGB(45, 50, 62)
 	fovMinus.Font = Enum.Font.GothamBold
 	fovMinus.TextSize = 14
@@ -4127,7 +4018,7 @@ do
 
 	local fovPlus = Instance.new("TextButton")
 	fovPlus.Size = UDim2.fromOffset(26, 22)
-	fovPlus.Position = UDim2.new(1, -34, 0, 208)
+	fovPlus.Position = UDim2.new(1, -34, 0, 156)
 	fovPlus.BackgroundColor3 = Color3.fromRGB(45, 50, 62)
 	fovPlus.Font = Enum.Font.GothamBold
 	fovPlus.TextSize = 14
@@ -4167,7 +4058,7 @@ do
 	-- Zoom FOV row
 	local zoomBtn = Instance.new("TextButton")
 	zoomBtn.Size = UDim2.new(1, -76, 0, 22)
-	zoomBtn.Position = UDim2.fromOffset(8, 234)
+	zoomBtn.Position = UDim2.fromOffset(8, 182)
 	zoomBtn.Font = Enum.Font.GothamBold
 	zoomBtn.TextSize = 11
 	zoomBtn.TextColor3 = Color3.new(1, 1, 1)
@@ -4177,7 +4068,7 @@ do
 
 	local zoomMinus = Instance.new("TextButton")
 	zoomMinus.Size = UDim2.fromOffset(26, 22)
-	zoomMinus.Position = UDim2.new(1, -64, 0, 234)
+	zoomMinus.Position = UDim2.new(1, -64, 0, 182)
 	zoomMinus.BackgroundColor3 = Color3.fromRGB(45, 50, 62)
 	zoomMinus.Font = Enum.Font.GothamBold
 	zoomMinus.TextSize = 14
@@ -4189,7 +4080,7 @@ do
 
 	local zoomPlus = Instance.new("TextButton")
 	zoomPlus.Size = UDim2.fromOffset(26, 22)
-	zoomPlus.Position = UDim2.new(1, -34, 0, 234)
+	zoomPlus.Position = UDim2.new(1, -34, 0, 182)
 	zoomPlus.BackgroundColor3 = Color3.fromRGB(45, 50, 62)
 	zoomPlus.Font = Enum.Font.GothamBold
 	zoomPlus.TextSize = 14
@@ -4221,17 +4112,18 @@ do
 	refreshZoom()
 	UI.Buttons.Zoom = refreshZoom
 
-	local zoomNote = Instance.new("TextLabel")
-	zoomNote.Size = UDim2.new(1, -16, 0, 22)
-	zoomNote.Position = UDim2.fromOffset(8, 260)
-	zoomNote.BackgroundColor3 = Color3.fromRGB(26, 29, 36)
-	zoomNote.BorderSizePixel = 0
-	zoomNote.Font = Enum.Font.GothamMedium
-	zoomNote.TextSize = 10
-	zoomNote.TextColor3 = Color3.fromRGB(165, 185, 210)
-	zoomNote.Text = "Cam Zoom: Scroll Mouse (PC) / 2 Jari (Mobile)"
-	zoomNote.Parent = combatPage
-	Instance.new("UICorner", zoomNote).CornerRadius = UDim.new(0, 5)
+	local combatNote = Instance.new("TextLabel")
+	combatNote.Size = UDim2.new(1, -16, 0, 44)
+	combatNote.Position = UDim2.fromOffset(8, 212)
+	combatNote.BackgroundColor3 = Color3.fromRGB(26, 29, 36)
+	combatNote.BorderSizePixel = 0
+	combatNote.Font = Enum.Font.GothamMedium
+	combatNote.TextSize = 10
+	combatNote.TextWrapped = true
+	combatNote.TextColor3 = Color3.fromRGB(165, 185, 210)
+	combatNote.Text = "Range: 100% Ikut Jarak Asli Senjata\nCam Zoom: Scroll Mouse (PC) / 2 Jari (Mobile)"
+	combatNote.Parent = combatPage
+	Instance.new("UICorner", combatNote).CornerRadius = UDim.new(0, 5)
 
 	-- Tab 2: Extra & ESP
 	makeToggle(extraPage, 0,   "[J] Auto Gadget (G)",    "AutoGadget")
@@ -4292,9 +4184,6 @@ table.insert(connections, UserInputService.InputBegan:Connect(function(input, gp
 	elseif kc == Enum.KeyCode.U then
 		CONFIG.AutoRevive = not CONFIG.AutoRevive
 		UI.Buttons.AutoRevive()
-	elseif kc == Enum.KeyCode.F10 then
-		CONFIG.AutoSwap = not CONFIG.AutoSwap
-		UI.Buttons.AutoSwap()
 	elseif kc == Enum.KeyCode.B then
 		CONFIG.InstantPrompt = not CONFIG.InstantPrompt
 		pcall(refreshAllPrompts, CONFIG.InstantPrompt)
@@ -4395,7 +4284,7 @@ table.insert(connections, RunService.RenderStepped:Connect(function()
 		local char = LocalPlayer.Character
 		local root = char and char:FindFirstChild("HumanoidRootPart")
 
-		if CONFIG.NoAnim and char and now >= swapLockUntil and (STATE.Firing or isReloading) then
+		if CONFIG.NoAnim and char and (STATE.Firing or isReloading) then
 			local hum = char:FindFirstChildOfClass("Humanoid")
 			local anim = hum and hum:FindFirstChildOfClass("Animator")
 			if anim then
@@ -4426,7 +4315,7 @@ table.insert(connections, RunService.RenderStepped:Connect(function()
 			end
 		end
 
-		local bgTag = CONFIG.BgReload and ("BG:" .. bgReloadVerdict) or "BG:OFF"
+		local rngTag = string.format("R:%dm", math.floor(getActiveWeaponRange()))
 		local abTag = liveSkillQ.Tag .. " " .. liveUlti.Tag .. " " .. EXTRA.Gadget.Tag
 
 		UI.FovCircle.Position = UDim2.fromOffset(fovOrigin.X, fovOrigin.Y)
@@ -4441,15 +4330,9 @@ table.insert(connections, RunService.RenderStepped:Connect(function()
 			return
 		end
 
-		if not liveAmmo.Heat and liveAmmo.Mag ~= nil and liveAmmo.Mag <= CONFIG.ReloadAtAmmo and not isReloading and now >= swapLockUntil then
-			local swapped = false
-			if CONFIG.AutoSwap and canSwapToOtherSlot(currentWeapon.Slot, now) then
-				swapped = triggerAutoSwap(currentWeapon.Slot, CONFIG.BgReload)
-			end
-			if not swapped and CONFIG.AutoReload then
-				if liveAmmo.Endless or (liveAmmo.Reserve ~= nil and liveAmmo.Reserve > 0) then
-					triggerReload()
-				end
+		if CONFIG.AutoReload and not liveAmmo.Heat and liveAmmo.Mag ~= nil and liveAmmo.Mag <= CONFIG.ReloadAtAmmo and not isReloading then
+			if liveAmmo.Endless or (liveAmmo.Reserve ~= nil and liveAmmo.Reserve > 0) then
+				triggerReload()
 			end
 		end
 
@@ -4500,16 +4383,10 @@ table.insert(connections, RunService.RenderStepped:Connect(function()
 			if noTargetSince == 0 then
 				noTargetSince = now
 			end
-			if CONFIG.AutoReload and not isReloading and now >= swapLockUntil and (now - noTargetSince) >= CONFIG.IdleReloadDelay then
-				local otherSlot = (currentWeapon.Slot == 1) and 2 or 1
-				local otherMem = slotMemory[otherSlot]
+			if CONFIG.AutoReload and not isReloading and (now - noTargetSince) >= CONFIG.IdleReloadDelay then
 				if not liveAmmo.Heat and liveAmmo.Mag ~= nil and liveAmmo.Mag < currentWeapon.EffectiveMag and liveAmmo.Mag <= math.floor(currentWeapon.EffectiveMag * 0.35) then
 					if liveAmmo.Endless or (liveAmmo.Reserve ~= nil and liveAmmo.Reserve > 0) then
 						triggerReload()
-					end
-				elseif CONFIG.AutoSwap and bgReloadVerdict == "STRICT" and otherMem and otherMem.mag ~= nil and otherMem.mag <= CONFIG.ReloadAtAmmo then
-					if otherMem.endless or (otherMem.reserve ~= nil and otherMem.reserve > 0) then
-						triggerAutoSwap(currentWeapon.Slot, false)
 					end
 				end
 			end
@@ -4531,7 +4408,6 @@ table.insert(connections, RunService.RenderStepped:Connect(function()
 		UI.Crosshair.Visible = CONFIG.AutoHeadshot
 		local goalPos = CONFIG.MouseFOV and fovOrigin or center
 
-		local isSwapping = (now < swapLockUntil)
 		local fovModeTag = CONFIG.MouseFOV and ("F" .. CONFIG.MouseFOVRadius) or "360°"
 
 		if targetPos and targetModel then
@@ -4552,12 +4428,10 @@ table.insert(connections, RunService.RenderStepped:Connect(function()
 			UI.FovStroke.Color = Color3.fromRGB(255, 80, 80)
 
 			local statusLine
-			if isSwapping then
-				statusLine = string.format("SWAPPING... | %s | %s", bgTag, hkTag)
-			elseif isReloading then
-				statusLine = string.format("RELOADING %s | %s | %s", ammoStr, bgTag, hkTag)
+			if isReloading then
+				statusLine = string.format("RELOADING %s | %s | %s", ammoStr, rngTag, hkTag)
 			else
-				statusLine = string.format("LOCK: %s [%dm|%s] | %s", targetModel.Name, math.floor(targetDist), hpTxt, bgTag)
+				statusLine = string.format("LOCK: %s [%dm|%s] | %s", targetModel.Name, math.floor(targetDist), hpTxt, rngTag)
 			end
 			setInfoBarText(string.format("%s [S%d|%s] | %s | %s\n%s", currentWeapon.Name, currentWeapon.Slot, fovModeTag, ammoStr, abTag, statusLine))
 		else
@@ -4565,12 +4439,10 @@ table.insert(connections, RunService.RenderStepped:Connect(function()
 			UI.FovStroke.Color = Color3.fromRGB(0, 235, 165)
 			setLockTagText("")
 			local statusLine
-			if isSwapping then
-				statusLine = string.format("SWAPPING... | %s | %s", bgTag, hkTag)
-			elseif isReloading then
-				statusLine = string.format("RELOADING %s | %s | %s", ammoStr, bgTag, hkTag)
+			if isReloading then
+				statusLine = string.format("RELOADING %s | %s | %s", ammoStr, rngTag, hkTag)
 			else
-				statusLine = string.format("Wait (%d) | NR:%d | %s", #activeTargets, patchedWeaponCount, bgTag)
+				statusLine = string.format("Wait (%d) | %s | NR:%d | %s", #activeTargets, rngTag, patchedWeaponCount, hkTag)
 			end
 			setInfoBarText(string.format("%s [S%d|%s] | %s | %s\n%s", currentWeapon.Name, currentWeapon.Slot, fovModeTag, ammoStr, abTag, statusLine))
 		end
@@ -4578,7 +4450,7 @@ table.insert(connections, RunService.RenderStepped:Connect(function()
 		currentCrossPos = currentCrossPos:Lerp(goalPos, CONFIG.CrosshairSmooth)
 		UI.Crosshair.Position = UDim2.fromOffset(currentCrossPos.X, currentCrossPos.Y)
 
-		if isReloading or isSwapping or not CONFIG.AutoShoot then
+		if isReloading or not CONFIG.AutoShoot then
 			stepWeaponFire(false, now)
 			return
 		end
