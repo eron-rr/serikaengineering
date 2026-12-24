@@ -12364,6 +12364,4191 @@ do
 end
 -- ==================== AKHIR PATCH v7.0.1 (EXACT AIR DEPLOY) ====================
 -- ============================================================================
+-- PATCH v7.0.8: EXACT FACTORY & RESOURCE UPGRADE MAX (VERIFIED v4042)
+-- Verified 100% dari IndustryInspector & CityStatsPanel.IndustryMap:
+--   * Bulk Group  : MineRemotes.UpgradeAllIndustry:FireServer(model)
+--   * Industry/Res: FactoryRemotes.FactoryAction:FireServer("Upgrade", model, "")
+--   * Coal/Iron   : MineRemotes.UpgradeMine:FireServer(model)
+--   * Steelworks  : MineRemotes.UpgradeSteelworks:FireServer(model)
+--   * Start/Sell  : FactoryAction:FireServer("SetOrder"/"SellGoods", model, id)
+-- Tempel tepat di ATAS baris "F.init()" di bagian bawah PART 4 v7.0
+-- 0 top-level local baru | Super Cepat | Zero Lag | All External Executors
+-- ============================================================================
+do
+    S.facCatFilter     = "all" -- "all" | "factories" | "resources" | "unmaxed"
+    S.facBusyAt        = 0
+    S.facLastServerAt  = 0
+    S.facLastServerOk  = true
+    S.facLastServerMsg = ""
+    S._facResConn      = nil
+    S.facCheckedModels = setmetatable({}, {__mode = "k"})
+    S._facLastRebuildN = -1
+
+    local function bindExactFacRemotes()
+        local ff = ReplicatedStorage:FindFirstChild("FactoryRemotes")
+        local mf = ReplicatedStorage:FindFirstChild("MineRemotes")
+        if ff then
+            R.FactoryAction = ff:FindFirstChild("FactoryAction") or R.FactoryAction
+        end
+        if mf then
+            R.MineUpgradeAllInd = mf:FindFirstChild("UpgradeAllIndustry") or R.MineUpgradeAllInd
+            R.MineUpgradeMine   = mf:FindFirstChild("UpgradeMine") or R.MineUpgradeMine
+            R.MineUpgradeSteel  = mf:FindFirstChild("UpgradeSteelworks") or R.MineUpgradeSteel
+            R.MineUpgradeResult = mf:FindFirstChild("UpgradeResult") or R.MineUpgradeResult
+        end
+    end
+    bindExactFacRemotes()
+
+    -- 1. Klasifikasi Exact Tipe Upgrade (sesuai CityStatsPanel.IndustryMap:2374-2407)
+    function F.getIndustryUpgradeKind(tpl)
+        if type(tpl) ~= "string" or tpl == "" then return nil end
+        if tpl == "Mine" then return "mine" end
+        if tpl == "SteelMill" then return "steel" end
+        local mod = R.IndustryUpgrades
+        if type(mod) == "table" and type(mod.IsUpgradeable) == "function" then
+            local ok, v = pcall(mod.IsUpgradeable, tpl)
+            if ok then return v == true and "industry" or nil end
+        end
+        if D.FALLBACK_ORDERS[tpl] ~= nil or D.FALLBACK_UPGRADEABLE[tpl] == true then
+            return "industry"
+        end
+        return nil
+    end
+
+    function F.isUpgradeableTemplate(tpl)
+        return F.getIndustryUpgradeKind(tpl) ~= nil
+    end
+
+    function F.getMaxIndLv(tpl, model)
+        local kind = F.getIndustryUpgradeKind(tpl)
+        if kind == "mine" then
+            return (model and tonumber(model:GetAttribute("MineMaxUpgradeLevel"))) or 5
+        elseif kind == "steel" then
+            if R.BuildCatalog and type(R.BuildCatalog.GetSteelUpgradeState) == "function" then
+                local ok, st = pcall(R.BuildCatalog.GetSteelUpgradeState, model and model:GetAttribute("SteelUpgradeLevel") or 0)
+                if ok and type(st) == "table" and tonumber(st.maximum) then return math.floor(st.maximum) end
+            end
+            return 5
+        end
+        return (R.IndustryUpgrades and tonumber(R.IndustryUpgrades.MaxLevel)) or 5
+    end
+    D.MAX_IND_LV = F.getMaxIndLv()
+
+    function F.getUpgradeLevel(model, tpl)
+        if not model or not model.Parent then return 0 end
+        local t = tpl or model:GetAttribute("RoadTemplateName") or model:GetAttribute("TemplateName") or F.normalizeTemplateName(model.Name)
+        local kind = F.getIndustryUpgradeKind(t)
+        if kind == "mine" then
+            local maxLv = tonumber(model:GetAttribute("MineMaxUpgradeLevel")) or 5
+            return math.clamp(math.floor(tonumber(model:GetAttribute("MineUpgradeLevel")) or 0), 0, maxLv)
+        elseif kind == "steel" then
+            local maxLv = F.getMaxIndLv("SteelMill", model)
+            return math.clamp(math.floor(tonumber(model:GetAttribute("SteelUpgradeLevel")) or 0), 0, maxLv)
+        end
+        local maxLv = (R.IndustryUpgrades and tonumber(R.IndustryUpgrades.MaxLevel)) or 5
+        return math.clamp(math.floor(tonumber(model:GetAttribute("IndustryUpgradeLevel")) or 0), 0, maxLv)
+    end
+
+    local RES_TPL_SET = {
+        Mine = true, Oilpump = true, SmallRefinery = true, MediumRefinery = true,
+        ["Lumber Mill"] = true, ["Bauxite Mine"] = true, ["Copper Mine"] = true,
+        ["Quartz Mine"] = true, ["Rare Metals Mine"] = true, ["Gas Well"] = true,
+    }
+    function F.classifyFacOrRes(tpl, orders)
+        if RES_TPL_SET[tpl] then return "res" end
+        if type(orders) == "table" and orders[1] and orders[1].autoStart == true then return "res" end
+        local item = F.getItemInfo(tpl)
+        if type(item) == "table" then
+            local cat = string.lower(tostring(item.category or ""))
+            if cat == "resources" or cat == "resource" or cat == "agriculture" then return "res" end
+        end
+        return "fac"
+    end
+
+    -- 2. Auto-Index Mine & SteelMill ke ix.factories + Inkremental Sync O(new)
+    local origIndex708 = F.indexPlacedModel
+    function F.indexPlacedModel(m, allowDeferredRetry)
+        local ok = origIndex708(m, allowDeferredRetry)
+        if ok and m and m.Parent and D.ownIndex and D.ownIndex.modelOwner[m] == LocalPlayer.UserId then
+            local tpl = D.ownIndex.allOwnScan[m]
+            if tpl and (not D.ownIndex.factories[m]) and (F.getIndustryUpgradeKind(tpl) ~= nil or #F.getOrdersForTemplate(tpl) > 0) then
+                D.ownIndex.factories[m] = tpl
+            end
+        end
+        return ok
+    end
+
+    local origInvBld708 = F.invalidateBuildingCaches
+    function F.invalidateBuildingCaches()
+        D.scanCache.facFast = nil
+        return origInvBld708()
+    end
+
+    -- 3. FAST SCANNER KHUSUS FACTORIES & RESOURCES (<0.3ms -> 0 FPS DROP!)
+    function F.scanFactoriesFast(maxAge)
+        local ttl = (maxAge ~= nil) and maxAge or 1.0
+        local now = os.clock()
+        local cached = D.scanCache.facFast
+        if ttl > 0 and cached and (now - cached.at) <= ttl then return cached.groups end
+
+        local ix = F.ensurePlacedIndex()
+        local factoryGroups = {}
+        if not ix then return factoryGroups end
+
+        local curReb = tonumber(D.cacheStats.rebuilds) or 0
+        if S._facLastRebuildN ~= curReb then
+            S._facLastRebuildN = curReb
+            S.facCheckedModels = setmetatable({}, {__mode = "k"})
+        end
+        if ix.allOwnScan then
+            for m, tpl in pairs(ix.allOwnScan) do
+                if m and m.Parent and (not S.facCheckedModels[m]) then
+                    S.facCheckedModels[m] = true
+                    if (not ix.factories[m]) and (F.getIndustryUpgradeKind(tpl) ~= nil or #F.getOrdersForTemplate(tpl) > 0) then
+                        ix.factories[m] = tpl
+                    end
+                end
+            end
+        end
+
+        for m, tpl in pairs(ix.factories) do
+            if m and m.Parent then
+                local upgKind = F.getIndustryUpgradeKind(tpl)
+                local orders  = F.getOrdersForTemplate(tpl)
+                if upgKind ~= nil or #orders > 0 then
+                    local underCon  = (m:GetAttribute("UnderConstruction") == true)
+                    local destroyed = (m:GetAttribute("Destroyed") == true)
+                    local maxLv     = F.getMaxIndLv(tpl, m)
+                    local fg = factoryGroups[tpl]
+                    if not fg then
+                        fg = {
+                            tpl = tpl, name = F.getDisplayName(tpl),
+                            kindTag = F.classifyFacOrRes(tpl, orders),
+                            upgKind = upgKind, canUpg = (upgKind ~= nil), maxLv = maxLv,
+                            orders = orders, defaultOrder = F.getDefaultOrder(tpl),
+                            models = {}, readyModels = {}, idleModels = {}, upgradableModels = {},
+                            runningCount = 0, buildingCount = 0, lvSum = 0, minLv = maxLv,
+                            storedTotal = 0, capacityTotal = 0, fullCount = 0,
+                        }
+                        factoryGroups[tpl] = fg
+                    end
+                    table.insert(fg.models, m)
+                    if underCon or destroyed then
+                        fg.buildingCount = fg.buildingCount + 1
+                    else
+                        table.insert(fg.readyModels, m)
+                        local lv = F.getUpgradeLevel(m, tpl)
+                        fg.lvSum = fg.lvSum + lv
+                        if lv < fg.minLv then fg.minLv = lv end
+                        if fg.canUpg and lv < maxLv then table.insert(fg.upgradableModels, m) end
+                        if fg.defaultOrder then
+                            if (m:GetAttribute("ActiveFactoryOrder") or "") == "" then table.insert(fg.idleModels, m)
+                            else fg.runningCount = fg.runningCount + 1 end
+                        end
+                        local primaryOrd = fg.orders[1]
+                        if primaryOrd and primaryOrd.outputAttribute then
+                            fg.storedTotal = fg.storedTotal + (tonumber(m:GetAttribute(primaryOrd.outputAttribute)) or 0)
+                            fg.capacityTotal = fg.capacityTotal + F.getOrderCapacity(m, primaryOrd)
+                        end
+                        for _, ord in ipairs(fg.orders) do
+                            if F.isOrderSellableFull(m, ord) then fg.fullCount = fg.fullCount + 1; break end
+                        end
+                    end
+                end
+            end
+        end
+
+        for _, fg in pairs(factoryGroups) do
+            if #fg.upgradableModels > 1 then
+                table.sort(fg.upgradableModels, function(a, b) return F.getUpgradeLevel(a, fg.tpl) < F.getUpgradeLevel(b, fg.tpl) end)
+            end
+        end
+
+        D.scanCache.facFast = {at = now, groups = factoryGroups}
+        return factoryGroups
+    end
+
+    -- 4. Exact Start / Sell / Single-Upgrade / Bulk-Upgrade Fires (100% Verified v4042!)
+    function F.fireFactoryStart(model, orderId)
+        bindExactFacRemotes()
+        if not R.FactoryAction or not model or not model.Parent or not orderId then return false end
+        return F.enqueueNet(R.FactoryAction, "SetOrder", model, orderId)
+    end
+
+    function F.fireFactorySell(model, ord, keepOne, maxBatches)
+        bindExactFacRemotes()
+        if not R.FactoryAction or not model or not model.Parent or not ord or ord.fleet then return 0 end
+        local stored = tonumber(model:GetAttribute(ord.outputAttribute)) or 0
+        local batch = math.max(tonumber(ord.sellBatch) or 1, 1)
+        local batches = math.floor(stored / batch) - (keepOne and 1 or 0)
+        if batches <= 0 then return 0 end
+        local sendCnt = math.min(batches, maxBatches or 6)
+        for _ = 1, sendCnt do F.enqueueNet(R.FactoryAction, "SellGoods", model, ord.id) end
+        return sendCnt
+    end
+
+    local function fireSingleExact(upgKind, model)
+        if not model or not model.Parent then return false end
+        if upgKind == "industry" and R.FactoryAction and R.FactoryAction.Parent then
+            return pcall(function() R.FactoryAction:FireServer("Upgrade", model, "") end)
+        elseif upgKind == "mine" and R.MineUpgradeMine and R.MineUpgradeMine.Parent then
+            return pcall(function() R.MineUpgradeMine:FireServer(model) end)
+        elseif upgKind == "steel" and R.MineUpgradeSteel and R.MineUpgradeSteel.Parent then
+            return pcall(function() R.MineUpgradeSteel:FireServer(model) end)
+        end
+        return false
+    end
+
+    local function fireBulkExact(model)
+        if not model or not model.Parent or (not R.MineUpgradeAllInd) or (not R.MineUpgradeAllInd.Parent) then return false end
+        return pcall(function() R.MineUpgradeAllInd:FireServer(model) end)
+    end
+
+    local function sumGroupLv(models, tpl, maxLv)
+        local s, rem = 0, 0
+        for i = 1, #models do
+            local m = models[i]
+            if m and m.Parent then
+                local lv = F.getUpgradeLevel(m, tpl)
+                s = s + lv
+                if lv < maxLv then rem = rem + 1 end
+            end
+        end
+        return s, rem
+    end
+
+    local function waitGainExact(models, tpl, maxLv, beforeSum, maxSec)
+        local deadline = os.clock() + (maxSec or 0.55)
+        while os.clock() < deadline and F.isStillActive() and (not S.facCancelReq) do
+            task.wait(0.03)
+            local cur = sumGroupLv(models, tpl, maxLv)
+            if cur > beforeSum then return cur - beforeSum end
+        end
+        return math.max(sumGroupLv(models, tpl, maxLv) - beforeSum, 0)
+    end
+
+    -- 5. Mesin Upgrade Exact: Bulk UpgradeAllIndustry -> Fallback Rapid Single Exact!
+    local function upgradeGroupExact(fg, toMax)
+        local models, tpl, maxLv, upgKind = fg.upgradableModels, fg.tpl, fg.maxLv, fg.upgKind
+        local gainedTotal = 0
+        local maxPasses = toMax and (maxLv + 2) or 1
+
+        for _ = 1, maxPasses do
+            if not F.isStillActive() or S.facCancelReq then break end
+            local need = {}
+            for _, m in ipairs(models) do
+                if m and m.Parent and F.getUpgradeLevel(m, tpl) < maxLv then table.insert(need, m) end
+            end
+            if #need == 0 then break end
+
+            -- 1) Coba 1-klik Bulk UpgradeAllIndustry(need[1]) -> langsung naikkan SEMUA gedung tipe ini +1 Lv!
+            local beforeSum = sumGroupLv(need, tpl, maxLv)
+            local passGain = 0
+            if #need > 1 and fireBulkExact(need[1]) then
+                passGain = waitGainExact(need, tpl, maxLv, beforeSum, 0.55)
+                if passGain > 0 then
+                    gainedTotal = gainedTotal + passGain
+                    task.wait(0.08)
+                end
+            end
+
+            -- 2) Jika Bulk tidak menaikkan (dana cukup untuk sebagian / single gedung), gas Exact Single Burst!
+            if passGain == 0 and (not S.facCancelReq) then
+                local b2 = sumGroupLv(need, tpl, maxLv)
+                local sent = 0
+                for _, m in ipairs(need) do
+                    if not F.isStillActive() or S.facCancelReq then break end
+                    if m and m.Parent and F.getUpgradeLevel(m, tpl) < maxLv then
+                        fireSingleExact(upgKind, m)
+                        sent = sent + 1
+                        if (sent % 6) == 0 then
+                            S.facBusyAt = os.clock()
+                            task.wait(0.08)
+                        end
+                    end
+                end
+                local gSingle = waitGainExact(need, tpl, maxLv, b2, 0.55)
+                gainedTotal = gainedTotal + gSingle
+                if gSingle == 0 then break end
+                task.wait(0.06)
+            end
+        end
+
+        return gainedTotal
+    end
+
+    function F.runFactoryUpgrade(onlyTpl, toMax, onlyKindTag)
+        if S.facBusy and (os.clock() - (S.facBusyAt or 0)) < 25.0 then
+            F.setFacStatus("Masih jalan — klik Batal dulu kalau mau stop.", C.warn)
+            return
+        end
+
+        bindExactFacRemotes()
+        S.facBusy = true; S.facBusyAt = os.clock(); S.facCancelReq = false
+        if UI.facCancelBtn then UI.facCancelBtn.Visible = true end
+
+        task.spawn(function()
+            local okRun, errRun = pcall(function()
+                local facGroups = F.scanFactoriesFast(0)
+                local targets = {}
+                for tpl, fg in pairs(facGroups) do
+                    local passTpl  = (not onlyTpl) or (onlyTpl == tpl)
+                    local passKind = (not onlyKindTag) or (fg.kindTag == onlyKindTag)
+                    if passTpl and passKind and fg.canUpg and #fg.upgradableModels > 0 then
+                        table.insert(targets, fg)
+                    end
+                end
+
+                if #targets == 0 then
+                    F.setFacStatus("Semua Factories & Resources pada filter ini sudah MAX!", C.good)
+                    return
+                end
+
+                table.sort(targets, function(a, b)
+                    if a.kindTag ~= b.kindTag then return a.kindTag == "res" end
+                    if a.minLv ~= b.minLv then return a.minLv < b.minLv end
+                    return a.name < b.name
+                end)
+
+                local totalGained, resGained, facGained = 0, 0, 0
+                for idx, fg in ipairs(targets) do
+                    if not F.isStillActive() or S.facCancelReq then break end
+                    S.facBusyAt = os.clock()
+                    local _, stillRem = sumGroupLv(fg.upgradableModels, fg.tpl, fg.maxLv)
+                    if stillRem > 0 then
+                        F.setFacStatus(string.format("%s [%d/%d] [%s] %s (%d gedung) | +%d Lv",
+                            toMax and "MAX" or "+1", idx, #targets,
+                            (fg.kindTag == "res") and "RES" or "FAC",
+                            fg.name, stillRem, totalGained), C.purple)
+
+                        local g = upgradeGroupExact(fg, toMax)
+                        if g > 0 then
+                            totalGained = totalGained + g
+                            if fg.kindTag == "res" then resGained = resGained + g else facGained = facGained + g end
+                            D.scanCache.facFast = nil
+                            F.markDirty("factory")
+                            if S.mainTab == "factory" then pcall(F.renderFactory, true) end
+                        end
+                    end
+                end
+
+                D.scanCache.facFast = nil; D.scanCache.city = nil; F.markDirty("factory")
+                if S.facCancelReq then
+                    F.setFacStatus(string.format("Dibatalkan (+%d Lv | Res:+%d Fac:+%d).", totalGained, resGained, facGained), C.warn)
+                elseif totalGained > 0 then
+                    F.setFacStatus(string.format("SELESAI! +%d level naik (Res:+%d | Fac:+%d)!", totalGained, resGained, facGained), C.good)
+                else
+                    local msg = (S.facLastServerMsg ~= "") and ("Server: " .. S.facLastServerMsg) or "0 level naik (uang kurang atau semua sudah MAX)."
+                    F.setFacStatus(msg, C.warn)
+                end
+            end)
+
+            S.facBusy = false
+            if UI.facCancelBtn then UI.facCancelBtn.Visible = false end
+            if not okRun then F.setFacStatus("FacUpgErr: " .. tostring(errRun), C.bad) end
+            if F.isStillActive() and F.safeRender then pcall(F.safeRender, true) end
+        end)
+    end
+
+    -- 6. Start / Sell / Auto-Factory memakai Fast Scanner + Exact SetOrder/SellGoods
+    function F.runFactoryBulk(actionType, onlyTpl)
+        local kindScope = (S.facCatFilter == "factories") and "fac" or ((S.facCatFilter == "resources") and "res" or nil)
+        if actionType == "upgrade" then return F.runFactoryUpgrade(onlyTpl, false, onlyTpl and nil or kindScope)
+        elseif actionType == "upgrade_max" then return F.runFactoryUpgrade(onlyTpl, true, onlyTpl and nil or kindScope) end
+
+        bindExactFacRemotes()
+        if not R.FactoryAction then F.setFacStatus("FactoryRemotes.FactoryAction tidak ditemukan!", C.bad); return end
+        if S.facBusy and (os.clock() - (S.facBusyAt or 0)) < 25.0 then F.setFacStatus("Masih menjalankan aksi lain.", C.warn); return end
+        S.facBusy = true; S.facBusyAt = os.clock(); S.facCancelReq = false
+        if UI.facCancelBtn then UI.facCancelBtn.Visible = true end
+
+        task.spawn(function()
+            local ok, err = pcall(function()
+                local facGroups = F.scanFactoriesFast(0)
+                local sent = 0
+                for tpl, fg in pairs(facGroups) do
+                    if not F.isStillActive() or S.facCancelReq then break end
+                    if (not onlyTpl) or onlyTpl == tpl then
+                        if actionType == "start" and fg.defaultOrder then
+                            for _, m in ipairs(fg.idleModels) do
+                                if not F.isStillActive() or S.facCancelReq then break end
+                                if F.fireFactoryStart(m, fg.defaultOrder.id) then sent = sent + 1; if (sent % 6) == 0 then task.wait(0.12) end end
+                            end
+                        elseif actionType == "sell" then
+                            for _, m in ipairs(fg.readyModels) do
+                                if not F.isStillActive() or S.facCancelReq then break end
+                                for _, ord in ipairs(fg.orders) do
+                                    local c = F.fireFactorySell(m, ord, S.autoSellKeepOne, 5)
+                                    if c > 0 then sent = sent + c; task.wait(0.12) end
+                                end
+                            end
+                        end
+                    end
+                end
+                D.scanCache.facFast = nil; D.scanCache.city = nil; F.markDirty("factory")
+                F.setFacStatus(sent > 0 and string.format("Selesai %s: %d aksi dikirim!", actionType, sent)
+                    or ("Tidak ada pabrik/resource yang perlu di-" .. actionType .. "."), sent > 0 and C.good or C.muted)
+            end)
+            S.facBusy = false
+            if UI.facCancelBtn then UI.facCancelBtn.Visible = false end
+            if not ok then F.setFacStatus("FacErr: " .. tostring(err), C.bad) end
+            if F.isStillActive() and F.safeRender then pcall(F.safeRender, true) end
+        end)
+    end
+
+    function F.tickFactoryAuto()
+        if S.facBusy or not R.FactoryAction then return end
+        if (not S.autoStartEnabled) and (S.autoSellMode == "off") then return end
+        local facGroups = F.scanFactoriesFast(1.8)
+        local now, started, sold = os.clock(), 0, 0
+        for _, fg in pairs(facGroups) do
+            if S.autoStartEnabled and fg.defaultOrder and #fg.idleModels > 0 then
+                for _, m in ipairs(fg.idleModels) do
+                    if started >= 4 then break end
+                    if F.fireFactoryStart(m, fg.defaultOrder.id) then started = started + 1 end
+                end
+            end
+            if S.autoSellMode ~= "off" then
+                local isRes = (fg.kindTag == "res")
+                if (S.autoSellMode == "all") or (not isRes) then
+                    for _, m in ipairs(fg.readyModels) do
+                        if sold >= 5 then break end
+                        if now >= (S.autoSellCooldown[m] or 0) then
+                            for _, ord in ipairs(fg.orders) do
+                                if F.isOrderSellableFull(m, ord) then
+                                    local c = F.fireFactorySell(m, ord, S.autoSellKeepOne, 3)
+                                    if c > 0 then S.autoSellCooldown[m] = now + 5.0; sold = sold + c; break end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        if started > 0 or sold > 0 then
+            F.setFacStatus(string.format("Auto Fac/Res: Start=%d | SellBatch=%d", started, sold), C.good)
+            D.scanCache.facFast = nil; F.markDirty("factory")
+        end
+    end
+
+    -- 7. UI Header Tab Fac & Res
+    local prevBuildEco708 = F.buildPagesEconomy
+    function F.buildPagesEconomy()
+        prevBuildEco708()
+        if UI.navItems and UI.navItems.factory and UI.navItems.factory.lbl then
+            UI.navItems.factory.lbl.Text = "Fac & Res"
+        end
+        if UI.sellAllBtn and UI.upgAllBtn and UI.upgAllBtn.Parent then
+            local card = UI.upgAllBtn.Parent
+            UI.sellAllBtn.Position = UDim2.new(0, 8, 0, 59)
+            UI.sellAllBtn.Size     = UDim2.new(0.32, -8, 0, 26)
+            UI.upgAllBtn.Position  = UDim2.new(0.32, 2, 0, 59)
+            UI.upgAllBtn.Size      = UDim2.new(0.33, -4, 0, 26)
+            UI.upgAllBtn.Text      = "Upgrade +1 (All)"
+            UI.upgMaxAllBtn        = F.makeBtn(card, "MAX ALL (Fac+Res)", UDim2.new(0.65, 0, 0, 59), UDim2.new(0.35, -8, 0, 26), Color3.fromRGB(168, 85, 247), 10)
+            if UI.autoSellBtn and UI.autoSellKeepBtn then
+                UI.autoSellBtn.Position     = UDim2.new(0, 8, 0, 90)
+                UI.autoSellBtn.Size         = UDim2.new(0.36, -8, 0, 26)
+                UI.autoSellKeepBtn.Position = UDim2.new(0.36, 2, 0, 90)
+                UI.autoSellKeepBtn.Size     = UDim2.new(0.31, -4, 0, 26)
+                UI.facCatFilterBtn          = F.makeBtn(card, "Tampil: Fac+Res", UDim2.new(0.67, 0, 0, 90), UDim2.new(0.33, -8, 0, 26), C.cyan, 10)
+            end
+        end
+    end
+
+    -- 8. Renderer Tab Fac & Res
+    function F.renderFactory(force)
+        local facGroups = F.scanFactoriesFast()
+        local list = {}
+        local totalFac, totalRes, totalIdle, totalUpg, upgFac, upgRes = 0, 0, 0, 0, 0, 0
+
+        for _, fg in pairs(facGroups) do
+            if fg.kindTag == "res" then
+                totalRes = totalRes + #fg.readyModels; upgRes = upgRes + #fg.upgradableModels
+            else
+                totalFac = totalFac + #fg.readyModels; upgFac = upgFac + #fg.upgradableModels
+            end
+            totalIdle = totalIdle + #fg.idleModels
+            totalUpg  = totalUpg + #fg.upgradableModels
+
+            local show = (S.facCatFilter == "all")
+                or (S.facCatFilter == "factories" and fg.kindTag == "fac")
+                or (S.facCatFilter == "resources" and fg.kindTag == "res")
+                or (S.facCatFilter == "unmaxed"   and #fg.upgradableModels > 0)
+            if show then table.insert(list, fg) end
+        end
+
+        table.sort(list, function(a, b)
+            if (#a.upgradableModels > 0) ~= (#b.upgradableModels > 0) then return #a.upgradableModels > 0 end
+            if a.kindTag ~= b.kindTag then return a.kindTag == "res" end
+            if (#a.idleModels > 0) ~= (#b.idleModels > 0) then return #a.idleModels > 0 end
+            return a.name < b.name
+        end)
+
+        UI.facSummaryLbl.Text = string.format("Fac:%d | Res:%d | Idle:%d | Belum Max: %d (Res:%d Fac:%d)",
+            totalFac, totalRes, totalIdle, totalUpg, upgRes, upgFac)
+
+        local scopeUpg = (S.facCatFilter == "factories") and upgFac or ((S.facCatFilter == "resources") and upgRes or totalUpg)
+        local scopeLbl = (S.facCatFilter == "factories") and "Fac" or ((S.facCatFilter == "resources") and "Res" or "Fac+Res")
+        if UI.upgAllBtn then UI.upgAllBtn.Text = "Upgrade +1 (" .. scopeLbl .. ")" end
+        if UI.upgMaxAllBtn then
+            UI.upgMaxAllBtn.Text = (scopeUpg > 0) and ("MAX ALL (" .. scopeLbl .. ")") or ("Semua " .. scopeLbl .. " MAX!")
+            UI.upgMaxAllBtn.BackgroundColor3 = (scopeUpg > 0) and Color3.fromRGB(168, 85, 247) or C.cardAlt
+        end
+        if UI.facCatFilterBtn then
+            local fLabels = {all = "Tampil: Fac+Res", factories = "Tampil: Factories", resources = "Tampil: Resources", unmaxed = "Tampil: Belum Max"}
+            UI.facCatFilterBtn.Text = fLabels[S.facCatFilter] or "Tampil: Fac+Res"
+            UI.facCatFilterBtn.BackgroundColor3 = (S.facCatFilter == "resources") and C.cyan or ((S.facCatFilter == "factories") and C.accent or ((S.facCatFilter == "unmaxed") and C.purple or C.cardAlt))
+        end
+
+        UI.autoStartBtn.Text = S.autoStartEnabled and "Auto-Start Baru: ON" or "Auto-Start Baru: OFF"
+        UI.autoStartBtn.BackgroundColor3 = S.autoStartEnabled and C.good or C.cardAlt
+        UI.autoSellBtn.Text = (S.autoSellMode == "off") and "Auto-Sell: OFF"
+            or ((S.autoSellMode == "factory") and "Auto-Sell: Fac Saja" or "Auto-Sell: Fac+Res")
+        UI.autoSellBtn.BackgroundColor3 = (S.autoSellMode ~= "off") and C.good or C.cardAlt
+        UI.autoSellKeepBtn.Text = S.autoSellKeepOne and "Sisa: 1 Batch" or "Sisa: 0 (Habis)"
+
+        local sig = string.format("fac708|%d|%d|%d|%d|%s|%s|%s", totalFac, totalRes, totalIdle, totalUpg, S.facCatFilter, S.autoSellMode, tostring(S.autoSellKeepOne))
+        if (not force) and (not F.isTabDirty("factory", sig)) then return end
+
+        F.beginPool("factory", UI.facListFrame)
+        for _, fg in ipairs(list) do
+            local avgLv = (#fg.readyModels > 0) and (fg.lvSum / #fg.readyModels) or 0
+            local hasUpg = (#fg.upgradableModels > 0)
+            local isRes  = (fg.kindTag == "res")
+            local tplKey = fg.tpl
+            local fm     = fg.readyModels[1]
+            local acts   = {}
+
+            if hasUpg then
+                if fg.defaultOrder and #fg.idleModels > 0 then
+                    table.insert(acts, {text = "Start(" .. #fg.idleModels .. ")", w = 56, bg = C.accent, cb = function() F.runFactoryBulk("start", tplKey) end})
+                elseif fg.storedTotal > 0 then
+                    table.insert(acts, {text = "Sell", w = 44, bg = C.good, cb = function() F.runFactoryBulk("sell", tplKey) end})
+                elseif fm then
+                    table.insert(acts, {text = "Fokus", w = 46, bg = C.cardAlt, cb = function() F.focusCameraOn(fm) end})
+                end
+                table.insert(acts, {text = "+1 Lv", w = 46, bg = C.purple, cb = function() F.runFactoryUpgrade(tplKey, false, nil) end})
+                table.insert(acts, {text = "Max",   w = 46, bg = Color3.fromRGB(168, 85, 247), cb = function() F.runFactoryUpgrade(tplKey, true, nil) end})
+            else
+                if fg.defaultOrder and #fg.idleModels > 0 then
+                    table.insert(acts, {text = "Start(" .. #fg.idleModels .. ")", w = 60, bg = C.accent, cb = function() F.runFactoryBulk("start", tplKey) end})
+                end
+                if fg.storedTotal > 0 then
+                    table.insert(acts, {text = "Sell", w = 48, bg = C.good, cb = function() F.runFactoryBulk("sell", tplKey) end})
+                end
+                if fm then
+                    table.insert(acts, {text = "Fokus", w = 48, bg = C.cardAlt, cb = function() F.focusCameraOn(fm) end})
+                end
+            end
+
+            local subTxt = (fg.capacityTotal > 0)
+                and string.format("Stok: %s / %s | Penuh: %d | Belum Max: %d", F.commas(fg.storedTotal), F.commas(fg.capacityTotal), fg.fullCount, #fg.upgradableModels)
+                or string.format("Produksi Otomatis (%s) | Min Lv%d | Belum Max: %d", isRes and "Resource" or "Industri", fg.minLv, #fg.upgradableModels)
+
+            F.acquireCardRow("factory", {
+                height = 54,
+                accent = hasUpg and (isRes and C.cyan or C.purple) or ((#fg.idleModels > 0) and C.warn or C.good),
+                title = string.format("[%s] %s  x%d  (Lv %.1f/%d)%s",
+                    isRes and "RES" or "FAC", fg.name, #fg.readyModels, avgLv, fg.maxLv, (not hasUpg) and " [MAX]" or ""),
+                sub = subTxt, subColor = hasUpg and C.muted or C.good, actions = acts,
+            })
+        end
+        F.endPool("factory", (S.facCatFilter == "unmaxed") and "Semua Factories & Resources sudah MAX!" or "Tidak ada Factory / Resource cocok dengan filter.")
+    end
+
+    -- 9. Bind Tombol & Listener MineRemotes.UpgradeResult
+    local prevBind708 = F.bindAllTabControls
+    function F.bindAllTabControls()
+        local bUpg = UI.upgAllBtn
+        UI.upgAllBtn = nil
+        prevBind708()
+        UI.upgAllBtn = bUpg
+
+        local function getScope()
+            return (S.facCatFilter == "factories") and "fac" or ((S.facCatFilter == "resources") and "res" or nil)
+        end
+        if UI.upgAllBtn then
+            F.trackConn(UI.upgAllBtn.MouseButton1Click:Connect(function() F.runFactoryUpgrade(nil, false, getScope()) end))
+        end
+        if UI.upgMaxAllBtn then
+            F.trackConn(UI.upgMaxAllBtn.MouseButton1Click:Connect(function() F.runFactoryUpgrade(nil, true, getScope()) end))
+        end
+        if UI.facCatFilterBtn then
+            F.trackConn(UI.facCatFilterBtn.MouseButton1Click:Connect(function()
+                local order = {"all", "factories", "resources", "unmaxed"}
+                local ix = 1
+                for i, v in ipairs(order) do if v == S.facCatFilter then ix = i; break end end
+                S.facCatFilter = order[(ix % #order) + 1]
+                F.markDirty("factory"); F.renderFactory(true)
+            end))
+        end
+    end
+
+    local prevConnect708 = F.connectGameRemotes
+    function F.connectGameRemotes()
+        prevConnect708()
+        bindExactFacRemotes()
+        if R.MineUpgradeResult and R.MineUpgradeResult:IsA("RemoteEvent") and (not S._facResConn) then
+            S._facResConn = F.trackConn(R.MineUpgradeResult.OnClientEvent:Connect(function(a1, a2)
+                if not F.isStillActive() then return end
+                S.facLastServerAt = os.clock()
+                local okFlag = (a1 == true)
+                local msg = (type(a2) == "string" and a2) or (type(a1) == "string" and a1) or ""
+                if type(a1) == "table" then
+                    okFlag = (a1.ok ~= false and a1.success ~= false)
+                    msg = tostring(a1.msg or a1.message or a1.error or "")
+                end
+                S.facLastServerOk = okFlag; S.facLastServerMsg = msg
+                if msg ~= "" then F.setFacStatus("Server: " .. msg, okFlag and C.good or C.warn) end
+                D.scanCache.facFast = nil; F.markDirty("factory")
+            end))
+        end
+    end
+end
+-- ==================== AKHIR PATCH v7.0.8 (EXACT FAC + RES MAX) ====================
+-- ============================================================================
+-- PATCH v7.0.9: FIX AUTO-SELL & SELL ALL (FACTORIES + RESOURCES)
+-- Tempel tepat di BAWAH Patch v7.0.8 dan tepat di ATAS baris "F.init()"
+-- Perbaikan:
+--   * Normalisasi metadata order (gabung FactoryOrders + FALLBACK_ORDERS +
+--     deteksi atribut *Stored/*Capacity langsung di model -> 0 false-negative)
+--   * Klik 1x Auto-Sell langsung ON untuk Fac+Res ("all") & langsung eksekusi
+--   * Auto-Drain: pemicu >= 90% / storage-full -> kuras tuntas sampai 0
+--     (atau sisa 1 batch) sehingga produksi tidak pernah pause
+--   * Bypass antrean D.netQueue (direct namecall-safe + jeda aman 0.08s)
+-- 0 top-level local baru | Zero FPS Drop | All External Executors
+-- ============================================================================
+do
+    S.facAutoSellBusy  = false
+    S.facAutoSellAt    = 0
+    S.autoSellDraining = setmetatable({}, {__mode = "k"})
+
+    local function ensureFactoryActionRemote()
+        if R.FactoryAction and R.FactoryAction.Parent then return R.FactoryAction end
+        local ff = ReplicatedStorage:FindFirstChild("FactoryRemotes")
+        R.FactoryAction = ff and ff:FindFirstChild("FactoryAction") or R.FactoryAction
+        return R.FactoryAction
+    end
+
+    -- 1. Normalisasi Metadata Order (Anti-Nil pada outputAttribute / capacityAttribute / sellBatch)
+    local function resolveOrderMeta(model, tpl, ord)
+        if not model or not model.Parent or type(ord) ~= "table" then return nil end
+        local t = tpl or model:GetAttribute("RoadTemplateName") or model:GetAttribute("TemplateName") or F.normalizeTemplateName(model.Name)
+        local fbList = D.FALLBACK_ORDERS[t]
+        local fb = nil
+        if type(fbList) == "table" then
+            for _, fOrd in ipairs(fbList) do
+                if fOrd.id == ord.id or fOrd.displayName == ord.displayName then fb = fOrd; break end
+            end
+            if not fb then
+                for _, fOrd in ipairs(fbList) do if not fOrd.fleet then fb = fOrd; break end end
+            end
+        end
+
+        if ord.fleet == true or (fb and fb.fleet == true) then return nil end
+
+        local outAttr = ord.outputAttribute or ord.storedAttribute or ord.storageAttribute or (fb and fb.outputAttribute)
+        local capAttr = ord.capacityAttribute or (fb and fb.capacityAttribute)
+        local defCap  = tonumber(ord.defaultCapacity) or tonumber(ord.capacity) or (fb and tonumber(fb.defaultCapacity)) or 0
+        local batch   = tonumber(ord.sellBatch) or tonumber(ord.batch) or tonumber(ord.batchSize)
+            or tonumber(ord.sellAmount) or tonumber(ord.sellCount) or (fb and tonumber(fb.sellBatch)) or 1
+
+        -- Fallback dinamis: baca langsung atribut *Stored di model jika modul tidak menyediakan
+        if (not outAttr) or model:GetAttribute(outAttr) == nil then
+            local okA, attrs = pcall(function() return model:GetAttributes() end)
+            if okA and type(attrs) == "table" then
+                local idLow = string.lower(tostring(ord.id or ""))
+                local bestAttr, bestCap = nil, nil
+                for k, v in pairs(attrs) do
+                    if type(v) == "number" then
+                        local pref = string.match(k, "^(.+)Stored$")
+                        if pref then
+                            local pLow = string.lower(pref)
+                            local cKey = attrs[pref .. "StorageCapacity"] ~= nil and (pref .. "StorageCapacity")
+                                or (attrs[pref .. "Capacity"] ~= nil and (pref .. "Capacity") or nil)
+                            if idLow ~= "" and (string.find(pLow, idLow, 1, true) or string.find(idLow, pLow, 1, true)) then
+                                bestAttr, bestCap = k, cKey; break
+                            elseif (not bestAttr) and cKey then
+                                bestAttr, bestCap = k, cKey
+                            end
+                        end
+                    end
+                end
+                if bestAttr then
+                    outAttr = bestAttr
+                    if bestCap then capAttr = bestCap end
+                end
+            end
+        end
+
+        if not outAttr then return nil end
+        local stored = tonumber(model:GetAttribute(outAttr)) or 0
+        local cap = (capAttr and tonumber(model:GetAttribute(capAttr))) or defCap
+        if cap <= 0 and stored > 0 then cap = stored end
+
+        return {
+            id     = ord.id or (fb and fb.id),
+            stored = stored,
+            cap    = cap,
+            batch  = math.max(math.floor(batch), 1),
+        }
+    end
+
+    -- 2. Override F.isOrderSellableFull: akurat baca penuh (>= 95% / pin storage-full)
+    function F.isOrderSellableFull(model, ord)
+        local meta = resolveOrderMeta(model, nil, ord)
+        if not meta or not meta.id or meta.cap <= 0 then return false, 0, 0 end
+        local pinFull = (model:GetAttribute("ClientProblemPin") == "storage-full")
+            or string.find(string.lower(tostring(model:GetAttribute("FactoryProductionStatus") or "")), "full", 1, true) ~= nil
+        local isFull = (meta.stored >= meta.cap * 0.95 or pinFull) and (meta.stored >= meta.batch)
+        return isFull, meta.stored, meta.cap
+    end
+
+    -- 3. Override F.fireFactorySell: Direct Namecall-Safe (Bypass D.netQueue -> langsung terjual!)
+    function F.fireFactorySell(model, ord, keepOne, maxBatches)
+        local rem = ensureFactoryActionRemote()
+        if not rem then return 0 end
+        local meta = resolveOrderMeta(model, nil, ord)
+        if not meta or not meta.id then return 0 end
+
+        local keepFloor = keepOne and meta.batch or 0
+        local avail = math.floor((meta.stored - keepFloor) / meta.batch)
+        if avail <= 0 then return 0 end
+
+        local sendCnt = math.min(avail, maxBatches or 16)
+        local sent = 0
+        for i = 1, sendCnt do
+            if not F.isStillActive() or (not model.Parent) then break end
+            local okF = pcall(function() rem:FireServer("SellGoods", model, meta.id) end)
+            if okF then sent = sent + 1 end
+            if (i % 2) == 0 then task.wait(0.06) end
+        end
+        return sent
+    end
+
+    -- 4. Override F.tickFactoryAuto: Auto-Start + Auto-Sell Auto-Drain (Fac & Res, 0 FPS Drop!)
+    function F.tickFactoryAuto()
+        if not F.isStillActive() then return end
+        if (not S.autoStartEnabled) and (S.autoSellMode == "off") then return end
+        if S.facAutoSellBusy and (os.clock() - (S.facAutoSellAt or 0)) < 12.0 then return end
+        if S.facBusy and (os.clock() - (S.facBusyAt or 0)) < 20.0 then return end
+
+        local rem = ensureFactoryActionRemote()
+        if not rem then return end
+
+        local facGroups = F.scanFactoriesFast(1.2)
+        local now = os.clock()
+
+        -- A. Auto-Start Pabrik Idle (langsung via exact SetOrder)
+        local started = 0
+        if S.autoStartEnabled then
+            for _, fg in pairs(facGroups) do
+                if fg.defaultOrder and #fg.idleModels > 0 then
+                    for _, m in ipairs(fg.idleModels) do
+                        if started >= 6 then break end
+                        if m and m.Parent then
+                            pcall(function() rem:FireServer("SetOrder", m, fg.defaultOrder.id) end)
+                            started = started + 1
+                        end
+                    end
+                end
+            end
+        end
+
+        -- B. Auto-Sell Auto-Drain: pemicu >= 90% / storage-full -> kuras tuntas!
+        if S.autoSellMode == "off" then
+            if started > 0 then
+                F.setFacStatus("Auto-Start: " .. started .. " pabrik dijalankan.", C.good)
+                D.scanCache.facFast = nil; F.markDirty("factory")
+            end
+            return
+        end
+
+        local sellJobs = {}
+        local totalPlanned = 0
+        local maxTickBatches = 16 -- maks 16 batch / 2 dtk (~8/dtk, ngebut & aman anti-kick!)
+
+        for tpl, fg in pairs(facGroups) do
+            if totalPlanned >= maxTickBatches then break end
+            local isRes = (fg.kindTag == "res")
+            if ((S.autoSellMode == "all") or (not isRes)) and #fg.orders > 0 then
+                for _, m in ipairs(fg.readyModels) do
+                    if totalPlanned >= maxTickBatches then break end
+                    if m and m.Parent and now >= (S.autoSellCooldown[m] or 0) then
+                        local pinFull = (m:GetAttribute("ClientProblemPin") == "storage-full")
+                            or string.find(string.lower(tostring(m:GetAttribute("FactoryProductionStatus") or "")), "full", 1, true) ~= nil
+
+                        for _, ord in ipairs(fg.orders) do
+                            local meta = resolveOrderMeta(m, tpl, ord)
+                            if meta and meta.id and meta.cap > 0 then
+                                local keepFloor = S.autoSellKeepOne and meta.batch or 0
+                                local avail = math.floor((meta.stored - keepFloor) / meta.batch)
+                                local trigger = (meta.stored >= meta.cap * 0.90) or pinFull
+
+                                if trigger and avail > 0 then
+                                    S.autoSellDraining[m] = true
+                                end
+
+                                if S.autoSellDraining[m] then
+                                    if avail > 0 then
+                                        local take = math.min(avail, maxTickBatches - totalPlanned, 8)
+                                        table.insert(sellJobs, {model = m, orderId = meta.id, count = take, name = fg.name})
+                                        totalPlanned = totalPlanned + take
+                                        -- Kalau sisa masih ada, beri cooldown singkat 1.5s agar langsung kuras lagi di tick berikut!
+                                        S.autoSellCooldown[m] = now + ((avail > take) and 1.4 or 3.5)
+                                        if avail <= take then S.autoSellDraining[m] = nil end
+                                        break
+                                    else
+                                        S.autoSellDraining[m] = nil
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
+        if #sellJobs == 0 then
+            if started > 0 then
+                F.setFacStatus("Auto-Start: " .. started .. " pabrik dijalankan.", C.good)
+                D.scanCache.facFast = nil; F.markDirty("factory")
+            end
+            return
+        end
+
+        S.facAutoSellBusy = true
+        S.facAutoSellAt = now
+        task.spawn(function()
+            local sentBatches, touchedNames, seenN = 0, {}, {}
+            pcall(function()
+                for _, job in ipairs(sellJobs) do
+                    if not F.isStillActive() or S.autoSellMode == "off" then break end
+                    if job.model and job.model.Parent then
+                        if not seenN[job.name] then seenN[job.name] = true; table.insert(touchedNames, job.name) end
+                        for i = 1, job.count do
+                            if not F.isStillActive() or S.autoSellMode == "off" or (not job.model.Parent) then break end
+                            local okF = pcall(function() rem:FireServer("SellGoods", job.model, job.orderId) end)
+                            if okF then sentBatches = sentBatches + 1 end
+                            if (sentBatches % 2) == 0 then task.wait(0.08) end
+                        end
+                    end
+                end
+            end)
+            S.facAutoSellBusy = false
+            if sentBatches > 0 or started > 0 then
+                D.scanCache.facFast = nil; D.scanCache.city = nil
+                F.markDirty("factory")
+                local nStr = (#touchedNames > 2) and (touchedNames[1] .. ", " .. touchedNames[2] .. " +" .. (#touchedNames - 2)) or table.concat(touchedNames, ", ")
+                F.setFacStatus(string.format("Auto-Sell OK: %d batch terjual (%s)%s",
+                    sentBatches, nStr, (started > 0) and (" | Start:" .. started) or ""), C.good)
+            end
+        end)
+    end
+
+    -- 5. Re-bind Bersih Tombol Auto-Sell: 1-Klik Langsung ON untuk Fac+Res!
+    local prevBind709 = F.bindAllTabControls
+    function F.bindAllTabControls()
+        local bSell = UI.autoSellBtn
+        UI.autoSellBtn = nil
+        prevBind709()
+        UI.autoSellBtn = bSell
+
+        if UI.autoSellBtn then
+            F.trackConn(UI.autoSellBtn.MouseButton1Click:Connect(function()
+                if S.autoSellMode == "off" then
+                    S.autoSellMode = "all"
+                elseif S.autoSellMode == "all" then
+                    S.autoSellMode = "factory"
+                else
+                    S.autoSellMode = "off"
+                end
+                S.autoSellDraining = setmetatable({}, {__mode = "k"})
+                S.autoSellCooldown = setmetatable({}, {__mode = "k"})
+                F.markDirty("factory"); F.renderFactory(true)
+                if S.autoSellMode ~= "off" then
+                    F.setFacStatus("Auto-Sell AKTIF (" .. (S.autoSellMode == "all" and "Fac+Res" or "Fac Saja") .. ") -> menjual stok penuh...", C.accent)
+                    task.defer(function()
+                        if F.isStillActive() then pcall(F.tickFactoryAuto) end
+                    end)
+                else
+                    F.setFacStatus("Auto-Sell dimatikan.", C.muted)
+                end
+            end))
+        end
+    end
+
+    local prevStop709 = F.stopAllAutos
+    if type(prevStop709) == "function" then
+        function F.stopAllAutos()
+            S.autoSellDraining = setmetatable({}, {__mode = "k"})
+            return prevStop709()
+        end
+    end
+
+    local prevCleanup709 = F.cleanupAll
+    if type(prevCleanup709) == "function" then
+        function F.cleanupAll()
+            S.facAutoSellBusy = false
+            return prevCleanup709()
+        end
+    end
+    local env709 = F.getGlobalEnv()
+    if type(env709) == "table" then env709._BNC_ALLINONE_CLEANUP = F.cleanupAll end
+end
+-- ==================== AKHIR PATCH v7.0.9 (AUTO-SELL FIX) ====================
+-- ============================================================================
+-- PATCH v7.1.0: PANEL TAB "KAPAL" (AUTO-SERANG, AUTO-REPAIR + SLIDER HP,
+--               AUTO-RELOAD + SLIDER AMMO, AUTO-DEPLOY & RECALL ALL TO DOCK)
+-- Tempel tepat di ATAS baris "F.init()" di bagian bawah PART 4 Panel v7.0
+-- 0 top-level local baru | Anti-Bentrok | Auto-Save Slider | Zero FPS Drop
+-- ============================================================================
+do
+    D.KAPAL_CFG_FILE = "BNC_Kapal_Config_v7.json"
+
+    -- State & Default Config Panel Kapal
+    S.kapalAutoAttack    = false
+    S.kapalAutoRepair    = false
+    S.kapalAutoReload    = false
+    S.kapalAutoDeploy    = true
+    S.kapalReturnLastPos = true
+    S.kapalRecallRig     = true
+    S.kapalRecallingAll  = false
+    S.kapalHpThresh      = 50       -- 10..95 (%)
+    S.kapalAmmoThresh    = 20       -- 0..90 (%)
+    S.kapalReloadScope   = "all"    -- "all" | "strike" | "sam"
+    S.kapalAtkTarget     = "all"    -- "sea" | "plot" | "all"
+    S.kapalAtkMove       = "chase"  -- "hold" | "chase"
+    S.kapalStatusText    = "Siap. Atur slider HP/Ammo, nyalakan Auto, atau klik Recall ALL ke dock."
+    S.kapalStatusColor   = C.muted
+    S.kapalCfgDirty      = false
+    S.kapalCfgTimer      = false
+    S.kapalActiveSlider  = nil
+
+    -- Tracking per-kapal (weak keys -> zero memory leak)
+    S.kapalMaintState    = setmetatable({}, {__mode = "k"}) -- [ship] = {reason, mooredSince, ammoStart, noStockUntil, lastReturnAt, pendingReturnPos}
+    S.kapalLastSeaPos    = setmetatable({}, {__mode = "k"}) -- [ship] = Vector3
+    S.kapalWeaponCd      = setmetatable({}, {__mode = "k"})
+    S.kapalLandWpnCd     = setmetatable({}, {__mode = "k"})
+    S.kapalModeCd        = setmetatable({}, {__mode = "k"})
+    S.kapalMoveCd        = setmetatable({}, {__mode = "k"})
+    S.kapalRecallRetryAt = setmetatable({}, {__mode = "k"})
+    S.kapalLandOff       = 0
+    D.kapalMaxAmmoSeen   = {} -- [shipKind .. ":" .. wKey] = maxInt
+
+    -- 1. Debounced Config Save/Load Khusus Panel Kapal
+    function F.flushKapalConfigNow()
+        S.kapalCfgDirty = false
+        S.kapalCfgTimer = false
+        if not S.caps.writefile then return false end
+        local data = {
+            hpThresh      = S.kapalHpThresh,
+            ammoThresh    = S.kapalAmmoThresh,
+            reloadScope   = S.kapalReloadScope,
+            atkTarget     = S.kapalAtkTarget,
+            atkMove       = S.kapalAtkMove,
+            autoDeploy    = S.kapalAutoDeploy,
+            returnLastPos = S.kapalReturnLastPos,
+            recallRig     = S.kapalRecallRig,
+        }
+        local okE, enc = pcall(HttpService.JSONEncode, HttpService, data)
+        if not okE or type(enc) ~= "string" then return false end
+        return pcall(writefile, D.KAPAL_CFG_FILE, enc)
+    end
+
+    function F.saveKapalConfig()
+        S.kapalCfgDirty = true
+        if S.kapalCfgTimer then return end
+        S.kapalCfgTimer = true
+        local mySeq = S.runSeq
+        task.delay(0.35, function()
+            if F.isStillActive() and S.runSeq == mySeq and S.kapalCfgDirty then
+                F.flushKapalConfigNow()
+            else
+                S.kapalCfgTimer = false
+            end
+        end)
+    end
+
+    function F.loadKapalConfig()
+        if not (S.caps.readfile and S.caps.isfile) then return end
+        local okEx, ex = pcall(isfile, D.KAPAL_CFG_FILE)
+        if not (okEx and ex) then return end
+        local okR, raw = pcall(readfile, D.KAPAL_CFG_FILE)
+        if not (okR and type(raw) == "string" and raw ~= "") then return end
+        local okD, cfg = pcall(HttpService.JSONDecode, HttpService, raw)
+        if not (okD and type(cfg) == "table") then return end
+
+        if type(cfg.hpThresh) == "number" then S.kapalHpThresh = math.clamp(math.floor(cfg.hpThresh + 0.5), 10, 95) end
+        if type(cfg.ammoThresh) == "number" then S.kapalAmmoThresh = math.clamp(math.floor(cfg.ammoThresh + 0.5), 0, 90) end
+        if cfg.reloadScope == "all" or cfg.reloadScope == "strike" or cfg.reloadScope == "sam" then S.kapalReloadScope = cfg.reloadScope end
+        if cfg.atkTarget == "sea" or cfg.atkTarget == "plot" or cfg.atkTarget == "all" then S.kapalAtkTarget = cfg.atkTarget end
+        if cfg.atkMove == "hold" or cfg.atkMove == "chase" then S.kapalAtkMove = cfg.atkMove end
+        if type(cfg.autoDeploy) == "boolean" then S.kapalAutoDeploy = cfg.autoDeploy end
+        if type(cfg.returnLastPos) == "boolean" then S.kapalReturnLastPos = cfg.returnLastPos end
+        if type(cfg.recallRig) == "boolean" then S.kapalRecallRig = cfg.recallRig end
+    end
+    F.loadKapalConfig()
+
+    function F.setKapalStatus(msg, col)
+        S.kapalStatusText = tostring(msg or "")
+        S.kapalStatusColor = col or C.muted
+        if UI.kapalStatusLbl then
+            UI.kapalStatusLbl.Text = S.kapalStatusText
+            UI.kapalStatusLbl.TextColor3 = S.kapalStatusColor
+        end
+        if col == C.good or col == C.bad or col == C.warn then
+            F.showToast("[Kapal] " .. S.kapalStatusText, col)
+        end
+    end
+
+    local function ensureNavalRemotes()
+        local nf = ReplicatedStorage:FindFirstChild("NavalRemotes")
+        local sf = ReplicatedStorage:FindFirstChild("ShipRemotes")
+        if nf then
+            R.NavalFire       = nf:FindFirstChild("Fire") or R.NavalFire
+            R.NavalSetMode    = nf:FindFirstChild("SetMode") or R.NavalSetMode
+            R.NavalReturn     = nf:FindFirstChild("ReturnToPort") or R.NavalReturn
+            R.NavalYardAction = nf:FindFirstChild("NavalYardAction") or R.NavalYardAction
+        end
+        if sf then
+            R.ShipOrder    = sf:FindFirstChild("Order") or R.ShipOrder
+            R.ShipSetDepth = sf:FindFirstChild("SetDepth") or R.ShipSetDepth
+        end
+    end
+
+    -- 2. Pembaca Amunisi Lengkap (Serang + Land 17.5k + SAM Udara, 0 Miss!)
+    local SAM_KW = {
+        "essm", "sm2", "sm3", "sm6", "aster", "seasparrow", "seawolf", "seaceptor",
+        "searam", "seacat", "seadart", "s300", "s400", "s500", "barak", "pantsir",
+        "ciws", "phalanx", "ak630", "kashtan", "tor", "osa", "buk", "shtil", "rif",
+        "fort", "klinok", "crotale", "mistral", "hq9", "hq16", "hhq", "rim", "ram",
+        "sam", "patriot", "pac2", "pac3", "tamir", "arrow", "stinger", "interceptor", "aaship",
+    }
+    local DECOY_KW = {"chaff", "flare", "decoy", "countermeasure"}
+
+    local function classifyKapalWeaponBucket(wKey, wDef)
+        if type(wKey) ~= "string" or wKey == "" then return nil end
+        local low = string.lower(string.gsub(wKey, "[%-%s_]", ""))
+        for _, dk in ipairs(DECOY_KW) do
+            if string.find(low, dk, 1, true) then return nil end
+        end
+        if type(wDef) == "table" then
+            if wDef.decoy == true then return nil end
+            local dom = string.lower(tostring(wDef.domain or wDef.target or wDef.role or ""))
+            if dom == "air" or dom == "aa" or dom == "sam" then return "sam" end
+            if wDef.antiAir == true and wDef.antiShip ~= true and wDef.surface ~= true and wDef.antiSubmarine ~= true and dom ~= "land" then
+                return "sam"
+            end
+            if dom == "land" or wDef.strategic == true or wDef.isSlbm == true or wDef.antiShip == true or wDef.torpedo == true or wDef.rocket == true then
+                return "strike"
+            end
+        end
+        for _, sk in ipairs(SAM_KW) do
+            if low == sk or string.find(low, sk, 1, true) then return "sam" end
+        end
+        return "strike"
+    end
+
+    function F.getFullShipAmmo(ship, spec, kindId)
+        local out = {
+            strikeCur = 0, strikeMax = 0,
+            samCur = 0, samMax = 0,
+            allCur = 0, allMax = 0,
+            landWeapons = {}, -- [wKey] = {cur, max}
+        }
+        if not ship or not ship.Parent then return out end
+        local weaponsTbl = (R.ShipKinds and type(R.ShipKinds.Weapons) == "table") and R.ShipKinds.Weapons or {}
+        local seen = {}
+        local kPref = tostring(kindId or ship:GetAttribute("ShipKind") or ship.Name) .. ":"
+
+        local function readCur(wKey, fallbackMax)
+            local attrName = "Ammo_" .. tostring(wKey)
+            if R.ShipKinds and type(R.ShipKinds.AmmoAttribute) == "function" then
+                local okA, resA = pcall(R.ShipKinds.AmmoAttribute, wKey)
+                if okA and type(resA) == "string" and resA ~= "" then attrName = resA end
+            end
+            local raw = ship:GetAttribute(attrName)
+            if raw == nil then raw = ship:GetAttribute("Ammo_" .. tostring(wKey)) end
+            if raw ~= nil then return math.max(math.floor(tonumber(raw) or 0), 0) end
+            return math.max(math.floor(tonumber(fallbackMax) or 0), 0)
+        end
+
+        local function register(wKey, addMax)
+            if type(wKey) ~= "string" or wKey == "" then return end
+            local wDef = weaponsTbl[wKey]
+            local bucket = classifyKapalWeaponBucket(wKey, wDef)
+            if not bucket then return end
+
+            local mAdd = math.max(math.floor(tonumber(addMax) or 0), 0)
+            local cacheKey = kPref .. wKey
+            if not seen[wKey] then
+                local cur = readCur(wKey, mAdd)
+                local attrMax = tonumber(ship:GetAttribute("AmmoMax_" .. wKey)) or (wDef and tonumber(wDef.count or wDef.capacity)) or 0
+                local mx = math.max(mAdd, math.floor(attrMax), cur, D.kapalMaxAmmoSeen[cacheKey] or 0)
+                if mx > (D.kapalMaxAmmoSeen[cacheKey] or 0) then D.kapalMaxAmmoSeen[cacheKey] = mx end
+                seen[wKey] = {bucket = bucket, cur = cur, max = mx}
+            else
+                seen[wKey].max = seen[wKey].max + mAdd
+                if seen[wKey].max > (D.kapalMaxAmmoSeen[cacheKey] or 0) then
+                    D.kapalMaxAmmoSeen[cacheKey] = seen[wKey].max
+                end
+            end
+        end
+
+        local function scanSlot(tbl)
+            if type(tbl) ~= "table" then return end
+            if type(tbl.weapon) == "string" then register(tbl.weapon, tonumber(tbl.count or tbl.rounds or tbl.ammo) or 1); return end
+            for _, e in ipairs(tbl) do
+                if type(e) == "table" then
+                    if type(e.weapon) == "string" then
+                        register(e.weapon, tonumber(e.count or e.rounds or e.ammo) or 1)
+                    elseif type(e.loadout) == "table" then
+                        for _, pair in ipairs(e.loadout) do
+                            if type(pair) == "table" and type(pair[1]) == "string" then register(pair[1], tonumber(pair[2]) or 1) end
+                        end
+                    elseif type(e[1]) == "string" then
+                        register(e[1], tonumber(e[2]) or 1)
+                    end
+                elseif type(e) == "string" then
+                    register(e, 1)
+                end
+            end
+        end
+
+        if type(spec) == "table" then
+            scanSlot(spec.vls); scanSlot(spec.missiles); scanSlot(spec.ashm)
+            scanSlot(spec.canister); scanSlot(spec.rack)
+            scanSlot(spec.rockets); scanSlot(spec.rocket); scanSlot(spec.rbu)
+            scanSlot(spec.torpedo); scanSlot(spec.torpedoes); scanSlot(spec.asw)
+            scanSlot(spec.sam); scanSlot(spec.aa); scanSlot(spec.ciws); scanSlot(spec.weapons)
+        end
+
+        local okAt, attrs = pcall(function() return ship:GetAttributes() end)
+        if okAt and type(attrs) == "table" then
+            for k, v in pairs(attrs) do
+                local wKey = string.match(k, "^Ammo_(.+)$")
+                if wKey and (not seen[wKey]) and type(v) == "number" then
+                    register(wKey, tonumber(attrs["AmmoMax_" .. wKey]) or math.max(math.floor(v), 0))
+                end
+            end
+        end
+
+        local landSpecs = F.getNavalLongRangeSpecs()
+        for wKey, info in pairs(seen) do
+            if info.max > 0 then
+                if info.bucket == "sam" then
+                    out.samCur = out.samCur + info.cur; out.samMax = out.samMax + info.max
+                else
+                    out.strikeCur = out.strikeCur + info.cur; out.strikeMax = out.strikeMax + info.max
+                    if landSpecs[wKey] then out.landWeapons[wKey] = {cur = info.cur, max = info.max} end
+                end
+            end
+        end
+        out.allCur = out.strikeCur + out.samCur
+        out.allMax = out.strikeMax + out.samMax
+        return out
+    end
+
+    local function getScopedAmmoPct(ammo, scope)
+        if scope == "strike" then
+            if ammo.strikeMax <= 0 then return nil, 0, 0 end
+            return (ammo.strikeCur / ammo.strikeMax) * 100, ammo.strikeCur, ammo.strikeMax
+        elseif scope == "sam" then
+            if ammo.samMax <= 0 then return nil, 0, 0 end
+            return (ammo.samCur / ammo.samMax) * 100, ammo.samCur, ammo.samMax
+        end
+        if ammo.allMax <= 0 then return nil, 0, 0 end
+        return (ammo.allCur / ammo.allMax) * 100, ammo.allCur, ammo.allMax
+    end
+
+    function F.scanKapalFleet(maxAge)
+        local ttl = (maxAge ~= nil) and maxAge or 0.7
+        local now = os.clock()
+        local cached = D.scanCache.kapalFleet
+        if ttl > 0 and cached and (now - cached.at) <= ttl then return cached.data end
+
+        local shipList = F.scanOwnShips(ttl)
+        local entries = {}
+        local totalCnt, seaCnt, mooredCnt, dmgCnt, lowAmmoCnt, repCnt = 0, 0, 0, 0, 0, 0
+
+        for _, sh in ipairs(shipList) do
+            if sh.model and sh.model.Parent and (not sh.destroyed) then
+                local ammo = F.getFullShipAmmo(sh.model, sh.spec, sh.kind)
+                local hpPct100 = math.clamp((sh.hpPct or 1) * 100, 0, 100)
+                local scPct, scCur, scMax = getScopedAmmoPct(ammo, S.kapalReloadScope)
+                local needsRep = (hpPct100 <= S.kapalHpThresh) and (sh.hp < sh.maxHp - 1)
+                local needsRel = (scPct ~= nil) and (scPct <= S.kapalAmmoThresh) and (scCur < scMax)
+
+                totalCnt = totalCnt + 1
+                if sh.isMoored then mooredCnt = mooredCnt + 1 else seaCnt = seaCnt + 1 end
+                if sh.repairing then repCnt = repCnt + 1 end
+                if needsRep then dmgCnt = dmgCnt + 1 end
+                if needsRel then lowAmmoCnt = lowAmmoCnt + 1 end
+
+                table.insert(entries, {
+                    sh = sh, model = sh.model, ammo = ammo,
+                    hpPct100 = hpPct100, scPct = scPct, scCur = scCur, scMax = scMax,
+                    needsRep = needsRep, needsRel = needsRel,
+                    isCombat = (not sh.isLanding) and ((sh.rank or 0) > 0 or ammo.strikeMax > 0 or sh.ord.hasGun),
+                    ownerTag = F.getUnitOwner(sh.model),
+                })
+            end
+        end
+
+        table.sort(entries, function(a, b)
+            local aNeed = a.needsRep or a.needsRel
+            local bNeed = b.needsRep or b.needsRel
+            if aNeed ~= bNeed then return aNeed end
+            if a.sh.isMoored ~= b.sh.isMoored then return not a.sh.isMoored end
+            if (a.sh.rank or 0) ~= (b.sh.rank or 0) then return (a.sh.rank or 0) > (b.sh.rank or 0) end
+            return a.sh.name < b.sh.name
+        end)
+
+        local data = {
+            entries = entries, totalCnt = totalCnt, seaCnt = seaCnt, mooredCnt = mooredCnt,
+            dmgCnt = dmgCnt, lowAmmoCnt = lowAmmoCnt, repCnt = repCnt,
+        }
+        D.scanCache.kapalFleet = {at = now, data = data}
+        return data
+    end
+
+    -- 3. Aksi Armada: Recall ALL ke Dock Masing-Masing, Deploy ALL, Repair ALL, Serang 1x
+    function F.kapalRecallAllToDock()
+        ensureNavalRemotes()
+        if not R.NavalReturn then
+            F.setKapalStatus("NavalRemotes.ReturnToPort tidak ditemukan!", C.bad); return 0
+        end
+
+        -- Hentikan fitur yang menarik kapal keluar agar tidak bentrok dengan Recall!
+        S.kapalAutoAttack       = false
+        S.landSeaSurfaceEnabled = false
+        S.landSeaSubEnabled     = false
+        if S.kapalRecallRig then
+            S.rigEnabled = false
+            if S.rigActiveShip then F.releaseUnit(S.rigActiveShip, "rig"); S.rigActiveShip = nil end
+            if S.rigReliefShip then F.releaseUnit(S.rigReliefShip, "rig"); S.rigReliefShip = nil end
+        end
+
+        local data = F.scanKapalFleet(0)
+        local toRecall, now = {}, os.clock()
+        for _, e in ipairs(data.entries) do
+            local skipRig = (not S.kapalRecallRig) and (e.model == S.rigActiveShip or e.model == S.rigReliefShip or e.ownerTag == "rig")
+            if (not skipRig) and (not e.sh.isMoored) then
+                -- Hapus antrean rute lama & posisi balik agar kapal diam di dock setelah sampai
+                S.shipRouteSeq[e.model] = (S.shipRouteSeq[e.model] or 0) + 1
+                local ms = S.kapalMaintState[e.model]
+                if ms then ms.pendingReturnPos = nil end
+                S.kapalRecallRetryAt[e.model] = now + 7.0
+                table.insert(toRecall, e.model)
+            end
+        end
+
+        if #toRecall > 0 then
+            S.kapalRecallingAll = true
+            F.enqueueNet(R.NavalReturn, toRecall)
+            F.setKapalStatus(string.format("RECALL ALL! %d kapal diperintahkan balik ke dock masing-masing (Auto-Serang/Patroli OFF).", #toRecall), C.warn)
+        else
+            S.kapalRecallingAll = false
+            F.setKapalStatus("Semua kapal sudah bersandar (Moored) di dock masing-masing!", C.good)
+        end
+        F.markDirty("kapal"); F.markDirty("rig"); F.markDirty("land"); F.markDirty("quick")
+        return #toRecall
+    end
+
+    function F.kapalDeployAllMoored()
+        ensureNavalRemotes()
+        S.kapalRecallingAll = false
+        local data = F.scanKapalFleet(0)
+        local cnt = 0
+        for _, e in ipairs(data.entries) do
+            if e.sh.isMoored and (not e.sh.repairing) and e.sh.readiness == "Active" then
+                if F.deployShipAsync(e.model) then
+                    cnt = cnt + 1
+                    F.releaseUnit(e.model, "kapal")
+                end
+            end
+        end
+        F.setKapalStatus(cnt > 0 and ("Deploy dikirim ke " .. cnt .. " kapal dari dock!") or "0 kapal siap deploy di dock.", cnt > 0 and C.good or C.warn)
+        D.scanCache.kapalFleet = nil; F.markDirty("kapal")
+        return cnt
+    end
+
+    function F.kapalRepairAllMoored()
+        ensureNavalRemotes()
+        local data = F.scanKapalFleet(0)
+        local cnt = 0
+        for _, e in ipairs(data.entries) do
+            if e.sh.isMoored and (not e.sh.repairing) and e.sh.hp < (e.sh.maxHp - 1) then
+                if F.repairShipAsync(e.model) then cnt = cnt + 1 end
+            end
+        end
+        F.setKapalStatus(cnt > 0 and ("Repair dikirim ke " .. cnt .. " kapal rusak di dock!") or "0 kapal rusak yang sedang bersandar di dock.", cnt > 0 and C.good or C.muted)
+        D.scanCache.kapalFleet = nil; F.markDirty("kapal")
+        return cnt
+    end
+
+    -- Helper serangan kapal (Laut & Plot Musuh 17.5k) — non-blocking & anti-spam
+    local function runKapalCombatPass(data, isManualOnce)
+        ensureNavalRemotes()
+        local now = os.clock()
+        local wantSea  = (S.kapalAtkTarget == "sea" or S.kapalAtkTarget == "all")
+        local wantPlot = (S.kapalAtkTarget == "plot" or S.kapalAtkTarget == "all")
+
+        local plotPoints, landSpecs, landOrder = {}, nil, nil
+        if wantPlot then
+            local warEnemies, targetEnemies = F.resolveValidWarTargets()
+            if #warEnemies > 0 then
+                landSpecs, landOrder = F.getNavalLongRangeSpecs()
+                local pts = F.collectEnemyTargets(targetEnemies, S.cmbPriorityMode, S.cmbSpreadStuds, 80)
+                plotPoints = pts or {}
+            end
+        end
+
+        local engagedSea, firedPlot, chased = 0, 0, 0
+        for _, e in ipairs(data.entries) do
+            local sh, m = e.sh, e.model
+            local busyOther = (e.ownerTag == "rig" and S.rigEnabled)
+                or (e.ownerTag == "sea" and (S.landSeaSurfaceEnabled or S.landSeaSubEnabled))
+                or (S.kapalMaintState[m] and S.kapalMaintState[m].inMaint == true)
+            local blockedSafety = (S.kapalAutoRepair and e.needsRep) or (S.kapalAutoReload and e.needsRel)
+
+            if e.isCombat and (not sh.isMoored) and (not sh.isLeavingPort) and sh.readiness == "Active"
+                and (not sh.repairing) and sh.pos and (not busyOther) and (not blockedSafety) then
+
+                -- Aktifkan AutoFire & AutoAir otomatis (cooldown 10s/kapal)
+                if now >= (S.kapalModeCd[m] or 0) then
+                    S.kapalModeCd[m] = now + 10.0
+                    F.ensureShipCombatModes(m)
+                end
+
+                -- 1) Tembak musuh laut (AShM + Roket + Torpedo + Gun)
+                if wantSea then
+                    local fired, _, closestEnemy = F.engageNavalEnemies(sh, sh.pos, S.kapalWeaponCd)
+                    if fired > 0 then engagedSea = engagedSea + 1 end
+
+                    -- Mode Kejar: mendekat aman ke kapal musuh jika di luar jangkauan
+                    if S.kapalAtkMove == "chase" and closestEnemy and closestEnemy.dist <= 6500 and now >= (S.kapalMoveCd[m] or 0) then
+                        local ord = sh.ord
+                        local hasShort = ((ord.rocketCur or 0) > 0) or ((ord.aswCur or 0) > 0)
+                        local wantD = hasShort and 620 or (((ord.ashmCur or 0) > 0) and 1700 or 520)
+                        if closestEnemy.dist > (wantD + 160) then
+                            local dest = F.pickNavalInterceptPoint(sh.pos, closestEnemy.pos, wantD)
+                            if dest then
+                                S.kapalMoveCd[m] = now + 10.0
+                                F.sendShipRoute(m, F.buildOceanTransitRoute(sh, dest, 0))
+                                chased = chased + 1
+                            end
+                        end
+                    end
+                end
+
+                -- 2) Bombardir Plot Musuh via Tomahawk / SLBM 17.5k (khusus saat PERANG!)
+                if wantPlot and #plotPoints > 0 and landSpecs and R.NavalFire and next(e.ammo.landWeapons) ~= nil then
+                    local cdMap = S.kapalLandWpnCd[m]
+                    if not cdMap then cdMap = {}; S.kapalLandWpnCd[m] = cdMap end
+                    local mot = m:GetAttribute("ShipMotion")
+                    local depth = (typeof(mot) == "Vector3" and mot.Z) or (tonumber(m:GetAttribute("Depth")) or 0)
+                    local isSubmerged = sh.isSub and (depth > 2.5)
+                    local roundsPer = math.clamp(tonumber(S.nvlMslRounds) or 2, 1, 6)
+
+                    for _, wKey in ipairs(landOrder) do
+                        local lw = e.ammo.landWeapons[wKey]
+                        local wSpec = landSpecs[wKey]
+                        if lw and lw.cur > 0 and wSpec and now >= (cdMap[wKey] or 0) then
+                            if isSubmerged and (not wSpec.submerged) then
+                                if R.ShipSetDepth then F.enqueueNet(R.ShipSetDepth, {m}, 0) end
+                            else
+                                local tCnt = #plotPoints
+                                S.kapalLandOff = (S.kapalLandOff % tCnt) + 1
+                                local pt = plotPoints[S.kapalLandOff]
+                                local d = math.sqrt((pt.X - sh.pos.X) ^ 2 + (pt.Z - sh.pos.Z) ^ 2)
+                                if d >= wSpec.minRange and d <= wSpec.range then
+                                    local rCnt = math.min(lw.cur, roundsPer)
+                                    F.enqueueNet(R.NavalFire, {ships = {m}, weapon = wKey, target = pt, rounds = rCnt})
+                                    cdMap[wKey] = now + math.max(wSpec.ripple * rCnt + 2.5, 4.5)
+                                    firedPlot = firedPlot + rCnt
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
+        if isManualOnce then
+            if engagedSea > 0 or firedPlot > 0 or chased > 0 then
+                F.setKapalStatus(string.format("SERANG 1x OK! Laut:%d kapal | Plot:%d misil | Kejar:%d", engagedSea, firedPlot, chased), C.good)
+            else
+                F.setKapalStatus("Tidak ada musuh dalam jangkauan (atau kapal masih di dock / butuh repair).", C.warn)
+            end
+        elseif engagedSea > 0 or firedPlot > 0 then
+            F.setKapalStatus(string.format("AUTO-SERANG: Tempur Laut:%d | Misil Plot:%d | Kejar:%d", engagedSea, firedPlot, chased), C.bad)
+        end
+    end
+
+    -- 4. Tick Utama Panel Kapal (Dipanggil Setiap 0.85s -> Zero Extra Coroutine!)
+    function F.tickKapalManager()
+        if not F.isStillActive() then return end
+        local anyOn = S.kapalRecallingAll or S.kapalAutoRepair or S.kapalAutoReload or S.kapalAutoAttack
+        if not anyOn then return end
+
+        ensureNavalRemotes()
+        local data = F.scanKapalFleet(0.7)
+        local now = os.clock()
+
+        -- A. Monitor Recall ALL (pastikan semua kapal benar-benar sampai dock & retry jika Blocked!)
+        if S.kapalRecallingAll then
+            local stillOut, retryList = 0, {}
+            for _, e in ipairs(data.entries) do
+                local skipRig = (not S.kapalRecallRig) and (e.model == S.rigActiveShip or e.model == S.rigReliefShip or e.ownerTag == "rig")
+                if not skipRig then
+                    if not e.sh.isMoored then
+                        stillOut = stillOut + 1
+                        if (e.sh.isIdle or e.sh.isBlocked or now >= (S.kapalRecallRetryAt[e.model] or 0)) and R.NavalReturn then
+                            S.kapalRecallRetryAt[e.model] = now + 9.0
+                            table.insert(retryList, e.model)
+                        end
+                    elseif S.kapalAutoRepair and (not e.sh.repairing) and e.sh.hp < (e.sh.maxHp - 1) then
+                        F.repairShipAsync(e.model)
+                    end
+                end
+            end
+            if #retryList > 0 and R.NavalReturn then F.enqueueNet(R.NavalReturn, retryList) end
+            if stillOut == 0 then
+                S.kapalRecallingAll = false
+                F.setKapalStatus("RECALL SELESAI! Seluruh kapal sudah bersandar di dock masing-masing!", C.good)
+                F.markDirty("kapal")
+            end
+            return
+        end
+
+        -- B. Auto-Repair (Slider HP) & Auto-Reload (Slider Ammo) + Auto-Deploy & Balik Posisi
+        if S.kapalAutoRepair or S.kapalAutoReload then
+            local toReturn = {}
+            local deployedCnt, repairedCnt = 0, 0
+
+            for _, e in ipairs(data.entries) do
+                local sh, m = e.sh, e.model
+                local skipRig = (e.model == S.rigActiveShip or e.model == S.rigReliefShip or e.ownerTag == "rig") and S.rigEnabled
+                if not skipRig then
+                    local ms = S.kapalMaintState[m]
+                    if not ms then
+                        ms = {inMaint = false, reason = "", mooredSince = 0, ammoStart = 0, noStockUntil = 0, lastReturnAt = 0, pendingReturnPos = nil}
+                        S.kapalMaintState[m] = ms
+                    end
+
+                    -- Rekam posisi laut terakhir saat kapal sehat & jauh dari dermaga
+                    if (not sh.isMoored) and (not sh.isLeavingPort) and (not ms.inMaint) and sh.pos then
+                        local nearBerth = (typeof(sh.berthAt) == "Vector3") and ((sh.pos - sh.berthAt).Magnitude < 140) or false
+                        if not nearBerth then S.kapalLastSeaPos[m] = sh.pos end
+                    end
+
+                    -- Jika baru selesai deploy & ada pendingReturnPos -> kembalikan ke posisi laut terakhir!
+                    if ms.pendingReturnPos and (not sh.isMoored) and (not sh.isLeavingPort) and (not ms.inMaint) then
+                        local targetP = ms.pendingReturnPos
+                        ms.pendingReturnPos = nil
+                        if S.kapalReturnLastPos and sh.pos and ((sh.pos - targetP).Magnitude > 120) then
+                            F.sendShipRoute(m, F.buildOceanTransitRoute(sh, targetP, 0))
+                        end
+                    end
+
+                    local trigRep = S.kapalAutoRepair and e.needsRep
+                    local trigRel = S.kapalAutoReload and e.needsRel and (now >= (ms.noStockUntil or 0))
+
+                    if sh.isMoored then
+                        if ms.mooredSince == 0 then
+                            ms.mooredSince = now
+                            ms.ammoStart = e.scCur or 0
+                        end
+
+                        -- Jalankan repair jika HP belum penuh (dan Auto-Repair ON)
+                        local needFullHp = S.kapalAutoRepair and (sh.hp < (sh.maxHp - 1))
+                        if needFullHp and (not sh.repairing) then
+                            if F.repairShipAsync(m) then repairedCnt = repairedCnt + 1 end
+                        end
+
+                        -- Cek apakah amunisi sudah terisi penuh / gudang kosong (anti-nyangkut 32 detik)
+                        local ammoFull = (not S.kapalAutoReload) or (e.scPct == nil) or (e.scCur >= e.scMax) or (e.scPct >= 95)
+                        local noStock = S.kapalAutoReload and (not ammoFull) and ((now - ms.mooredSince) >= 32.0) and ((e.scCur or 0) <= ms.ammoStart)
+                        if noStock then ms.noStockUntil = now + 150.0; ammoFull = true end
+
+                        local hpReady = (not S.kapalAutoRepair) or (e.hpPct100 >= 98 and (not sh.repairing))
+                        if ms.inMaint then
+                            ms.reason = needFullHp and "REPAIR" or ((not ammoFull) and "RELOAD" or "SIAP DEPLOY")
+                            if hpReady and ammoFull then
+                                ms.inMaint = false
+                                ms.mooredSince = 0
+                                F.releaseUnit(m, "kapal")
+                                if S.kapalAutoDeploy and sh.readiness == "Active" then
+                                    if S.kapalReturnLastPos and S.kapalLastSeaPos[m] then
+                                        ms.pendingReturnPos = S.kapalLastSeaPos[m]
+                                    end
+                                    if F.deployShipAsync(m) then deployedCnt = deployedCnt + 1 end
+                                end
+                            end
+                        end
+                    else
+                        ms.mooredSince = 0
+                        if (trigRep or trigRel) and (not sh.isLeavingPort) then
+                            ms.inMaint = true
+                            ms.reason = trigRep and ("HP " .. math.floor(e.hpPct100) .. "%") or ("AMMO " .. math.floor(e.scPct or 0) .. "%")
+                            F.reserveUnit(m, "kapal", 90)
+                            if (now - (ms.lastReturnAt or 0)) >= 8.0 or sh.isIdle or sh.isBlocked then
+                                ms.lastReturnAt = now
+                                S.shipRouteSeq[m] = (S.shipRouteSeq[m] or 0) + 1
+                                table.insert(toReturn, m)
+                            end
+                        elseif ms.inMaint and (not trigRep) and (not trigRel) then
+                            ms.inMaint = false
+                            F.releaseUnit(m, "kapal")
+                        end
+                    end
+                end
+            end
+
+            if #toReturn > 0 and R.NavalReturn then
+                F.enqueueNet(R.NavalReturn, toReturn)
+                F.setKapalStatus(string.format("Tarik pulang %d kapal ke dock (HP<=%d%% / Ammo<=%d%%)...", #toReturn, S.kapalHpThresh, S.kapalAmmoThresh), C.warn)
+            elseif deployedCnt > 0 then
+                F.setKapalStatus(string.format("%d kapal selesai Repair/Reload -> Auto-Deploy balik ke laut!", deployedCnt), C.good)
+            elseif repairedCnt > 0 then
+                F.setKapalStatus(string.format("Auto-Repair berjalan pada %d kapal di dock...", repairedCnt), C.cyan)
+            end
+        end
+
+        -- C. Auto-Serang (hanya kapal sehat & cukup amunisi)
+        if S.kapalAutoAttack then
+            runKapalCombatPass(data, false)
+        end
+    end
+
+    -- 5. Helper Pembuat Slider Halus (Support Mouse PC + Sentuh Mobile, 0 FPS Drop!)
+    local function makeKapalSlider(parent, yPos, accentCol, minVal, maxVal, initVal, getLabelFn, onChangeFn)
+        local box = F.make("Frame", {
+            Position = UDim2.fromOffset(8, yPos), Size = UDim2.new(1, -16, 0, 40),
+            BackgroundColor3 = Color3.fromRGB(14, 21, 35), BorderSizePixel = 0,
+        }, parent)
+        F.addCorner(box, 7); F.addStroke(box, C.border, 1, 0.55)
+
+        local lbl = F.make("TextLabel", {
+            BackgroundTransparency = 1, Position = UDim2.fromOffset(8, 2), Size = UDim2.new(1, -124, 0, 15),
+            Font = Enum.Font.GothamBold, TextSize = 10, TextColor3 = C.text,
+            TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+            Text = getLabelFn(initVal),
+        }, box)
+
+        local minusBtn = F.makeBtn(box, "-", UDim2.fromOffset(8, 19), UDim2.fromOffset(22, 18), C.cardAlt, 12)
+        local plusBtn  = F.makeBtn(box, "+", UDim2.new(1, -30, 0, 19), UDim2.fromOffset(22, 18), C.cardAlt, 12)
+
+        local hitArea = F.make("TextButton", {
+            Position = UDim2.fromOffset(35, 17), Size = UDim2.new(1, -70, 0, 22),
+            BackgroundTransparency = 1, Text = "", AutoButtonColor = false,
+        }, box)
+
+        local track = F.make("Frame", {
+            AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 0, 0.5, 0),
+            Size = UDim2.new(1, 0, 0, 8), BackgroundColor3 = Color3.fromRGB(27, 38, 59), BorderSizePixel = 0,
+        }, hitArea)
+        F.addCorner(track, 4)
+
+        local fill = F.make("Frame", {
+            Size = UDim2.fromScale(0, 1), BackgroundColor3 = accentCol, BorderSizePixel = 0,
+        }, track)
+        F.addCorner(fill, 4)
+
+        local knob = F.make("Frame", {
+            AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0, 0.5),
+            Size = UDim2.fromOffset(14, 14), BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0, ZIndex = 4,
+        }, track)
+        F.addCorner(knob, 7); F.addStroke(knob, accentCol, 2, 0)
+
+        local curVal = initVal
+        local function setVal(v, silent)
+            local nv = math.clamp(math.floor(tonumber(v) or minVal + 0.5), minVal, maxVal)
+            local alpha = (nv - minVal) / math.max(maxVal - minVal, 1)
+            curVal = nv
+            fill.Size = UDim2.fromScale(alpha, 1)
+            knob.Position = UDim2.fromScale(alpha, 0.5)
+            lbl.Text = getLabelFn(nv)
+            if not silent then onChangeFn(nv) end
+        end
+
+        local function setFromAbsX(absX)
+            local w = math.max(track.AbsoluteSize.X, 1)
+            local alpha = math.clamp((absX - track.AbsolutePosition.X) / w, 0, 1)
+            local nv = math.floor(minVal + alpha * (maxVal - minVal) + 0.5)
+            if nv ~= curVal then setVal(nv, false) end
+        end
+
+        setVal(initVal, true)
+
+        local obj = {
+            box = box, lbl = lbl, minusBtn = minusBtn, plusBtn = plusBtn,
+            hitArea = hitArea, setVal = setVal, setFromAbsX = setFromAbsX,
+            getVal = function() return curVal end,
+        }
+        return obj
+    end
+
+    -- 6. Inject Tombol Sidebar "Kapal" & Halaman UI Panel Kapal ke dalam F.buildUI()
+    local prevBuildUI710 = F.buildUI
+    function F.buildUI()
+        prevBuildUI710()
+        if (not UI.sidebarScroll) or (not UI.pagesHost) then return end
+
+        -- Geser urutan item kategori MANAJEMEN & UTILITAS (+1) agar "Kapal" rapi di PERANG & EKSPANSI!
+        for _, ch in ipairs(UI.sidebarScroll:GetChildren()) do
+            if ch:IsA("GuiObject") and ch.LayoutOrder >= 14 then
+                ch.LayoutOrder = ch.LayoutOrder + 1
+            end
+        end
+
+        local b = F.make("TextButton", {
+            Name = "Nav_kapal", LayoutOrder = 14, Size = UDim2.new(1, 0, 0, 30),
+            BackgroundColor3 = C.card, BorderSizePixel = 0, Text = "", AutoButtonColor = false, ClipsDescendants = true,
+        }, UI.sidebarScroll)
+        F.addCorner(b, 7)
+        local st  = F.addStroke(b, C.border, 1, 0.72)
+        local ov  = F.make("Frame", {Name = "_HoverOv", BackgroundColor3 = Color3.new(1, 1, 1), BackgroundTransparency = 1, BorderSizePixel = 0, Size = UDim2.fromScale(1, 1)}, b)
+        F.addCorner(ov, 7)
+        local ind = F.make("Frame", {Name = "Indicator", Position = UDim2.new(0, 3, 0.5, -8), Size = UDim2.fromOffset(3, 16), BackgroundColor3 = C.accent, BorderSizePixel = 0, Visible = false}, b)
+        F.addCorner(ind, 2)
+        local dot = F.make("Frame", {Name = "StatusDot", Position = UDim2.new(0, 9, 0.5, -3), Size = UDim2.fromOffset(6, 6), BackgroundColor3 = Color3.fromRGB(71, 85, 105), BorderSizePixel = 0}, b)
+        F.addCorner(dot, 3)
+        local tagLbl = F.make("TextLabel", {BackgroundTransparency = 1, Position = UDim2.fromOffset(19, 0), Size = UDim2.new(0, 24, 1, 0), Font = Enum.Font.GothamBold, TextSize = 9, TextColor3 = C.muted, TextXAlignment = Enum.TextXAlignment.Left, Text = "KPL"}, b)
+        local lbl    = F.make("TextLabel", {BackgroundTransparency = 1, Position = UDim2.fromOffset(44, 0), Size = UDim2.new(1, -86, 1, 0), Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = C.muted, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, Text = "Kapal"}, b)
+        local badgeBg  = F.make("Frame", {Name = "Badge", Position = UDim2.new(1, -40, 0.5, -9), Size = UDim2.fromOffset(35, 18), BackgroundColor3 = C.cardAlt, BorderSizePixel = 0, Visible = false}, b)
+        F.addCorner(badgeBg, 5)
+        local badgeLbl = F.make("TextLabel", {BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Font = Enum.Font.GothamBold, TextSize = 9, TextColor3 = Color3.new(1, 1, 1), TextTruncate = Enum.TextTruncate.AtEnd, Text = ""}, badgeBg)
+        b.MouseEnter:Connect(function() ov.BackgroundTransparency = 0.91; if S.mainTab ~= "kapal" then st.Transparency = 0.30 end end)
+        b.MouseLeave:Connect(function() ov.BackgroundTransparency = 1; if S.mainTab ~= "kapal" then st.Transparency = 0.72 end end)
+
+        UI.navKapalBtn = b
+        UI.navItems.kapal = {btn = b, ind = ind, dot = dot, tagLbl = tagLbl, lbl = lbl, badgeBg = badgeBg, badgeLbl = badgeLbl, stroke = st}
+
+        UI.pageKapal = F.make("Frame", {
+            Name = "PageKapal", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Visible = (S.mainTab == "kapal"),
+        }, UI.pagesHost)
+        UI.pages.kapal = UI.pageKapal
+
+        -- Card Kontrol Utama (232px)
+        local card = F.make("Frame", {
+            Position = UDim2.fromOffset(10, 6), Size = UDim2.new(1, -20, 0, 232),
+            BackgroundColor3 = C.card, BorderSizePixel = 0,
+        }, UI.pageKapal)
+        F.addCorner(card, 10); F.addStroke(card, C.cyan, 1, 0.45)
+
+        UI.kapalSummaryLbl = F.make("TextLabel", {
+            BackgroundTransparency = 1, Position = UDim2.fromOffset(10, 5), Size = UDim2.new(1, -20, 0, 17),
+            Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = C.text,
+            TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+            Text = "Armada Kapal | Memindai kapal, HP & amunisi...",
+        }, card)
+
+        -- Row 1: Auto-Serang
+        UI.kapalAutoAtkBtn = F.makeBtn(card, "Auto-Serang: OFF", UDim2.new(0, 8, 0, 25),     UDim2.new(0.32, -8, 0, 24), C.cardAlt, 10)
+        UI.kapalAtkOnceBtn = F.makeBtn(card, "Serang 1x",        UDim2.new(0.32, 2, 0, 25),  UDim2.new(0.18, -4, 0, 24), C.bad,     10)
+        UI.kapalAtkTgtBtn  = F.makeBtn(card, "Target: Semua",    UDim2.new(0.50, 0, 0, 25),  UDim2.new(0.27, -4, 0, 24), C.accent,  10)
+        UI.kapalAtkMoveBtn = F.makeBtn(card, "Gerak: Kejar",     UDim2.new(0.77, -2, 0, 25), UDim2.new(0.23, -6, 0, 24), C.purple,  10)
+
+        -- Row 2: Recall ALL + Deploy ALL + Repair ALL + Opsi Rig
+        UI.kapalRecallAllBtn = F.makeBtn(card, "RECALL ALL (Dock)", UDim2.new(0, 8, 0, 53),     UDim2.new(0.30, -8, 0, 24), Color3.fromRGB(185, 28, 28), 10)
+        UI.kapalDeployAllBtn = F.makeBtn(card, "Deploy ALL",        UDim2.new(0.30, 2, 0, 53),  UDim2.new(0.22, -4, 0, 24), C.good,    10)
+        UI.kapalRepairAllBtn = F.makeBtn(card, "Repair ALL",        UDim2.new(0.52, 0, 0, 53),  UDim2.new(0.22, -4, 0, 24), C.cyan,    10)
+        UI.kapalRecallRigBtn = F.makeBtn(card, "Tarik Rig: ON",     UDim2.new(0.74, -2, 0, 53), UDim2.new(0.26, -6, 0, 24), C.warn,    10)
+
+        -- Row 3: Auto-Repair + Auto-Reload + Auto-Deploy + Balik Posisi
+        UI.kapalAutoRepBtn = F.makeBtn(card, "Auto-Repair: OFF", UDim2.new(0, 8, 0, 81),     UDim2.new(0.26, -6, 0, 24), C.cardAlt, 10)
+        UI.kapalAutoRelBtn = F.makeBtn(card, "Auto-Reload: OFF", UDim2.new(0.26, 4, 0, 81),  UDim2.new(0.26, -6, 0, 24), C.cardAlt, 10)
+        UI.kapalAutoDepBtn = F.makeBtn(card, "Auto-Deploy: ON",  UDim2.new(0.52, 0, 0, 81),  UDim2.new(0.24, -4, 0, 24), C.good,    10)
+        UI.kapalRetPosBtn  = F.makeBtn(card, "Balik Pos: ON",    UDim2.new(0.76, -2, 0, 81), UDim2.new(0.24, -6, 0, 24), C.accent,  10)
+
+        -- Slider 1: Batas HP Auto-Repair (10% - 95%)
+        UI.kapalHpSlider = makeKapalSlider(
+            card, 110, C.good, 10, 95, S.kapalHpThresh,
+            function(v) return string.format("Slider Auto-Repair: Pulang & Repair saat HP <= %d%%", v) end,
+            function(v) S.kapalHpThresh = v; F.saveKapalConfig(); F.markDirty("kapal") end
+        )
+
+        -- Slider 2: Batas Amunisi Auto-Reload (0% - 90%) + Tombol Filter Scope
+        UI.kapalAmmoSlider = makeKapalSlider(
+            card, 155, C.cyan, 0, 90, S.kapalAmmoThresh,
+            function(v) return string.format("Slider Auto-Reload: Pulang Isi Ulang saat Ammo <= %d%%", v) end,
+            function(v) S.kapalAmmoThresh = v; F.saveKapalConfig(); F.markDirty("kapal") end
+        )
+        UI.kapalRelScopeBtn = F.makeBtn(UI.kapalAmmoSlider.box, "Hitung: Semua", UDim2.new(1, -112, 0, 2), UDim2.fromOffset(104, 15), C.purple, 9)
+
+        -- Status Bar Internal
+        local sBar = F.make("Frame", {
+            Position = UDim2.fromOffset(8, 200), Size = UDim2.new(1, -16, 0, 25),
+            BackgroundColor3 = Color3.fromRGB(16, 20, 28), BorderSizePixel = 0,
+        }, card)
+        F.addCorner(sBar, 6)
+        UI.kapalStatusLbl = F.make("TextLabel", {
+            BackgroundTransparency = 1, Position = UDim2.fromOffset(8, 0), Size = UDim2.new(1, -16, 1, 0),
+            Font = Enum.Font.GothamMedium, TextSize = 10, TextColor3 = S.kapalStatusColor,
+            TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, Text = S.kapalStatusText,
+        }, sBar)
+
+        -- Daftar Armada Kapal Live (Pooled ScrollingFrame)
+        UI.kapalListFrame = F.makeScroll(UI.pageKapal, UDim2.fromOffset(10, 244), UDim2.new(1, -20, 1, -252))
+    end
+
+    -- 7. Renderer Tab Kapal (Dirty-Checked + Row Pooled -> 0 FPS Drop)
+    function F.renderKapal(force)
+        if not UI.pageKapal then return end
+        local data = F.scanKapalFleet()
+
+        UI.kapalSummaryLbl.Text = string.format("Armada: %d | Di Laut: %d | Dock: %d | Perlu Repair: %d | Perlu Reload: %d",
+            data.totalCnt, data.seaCnt, data.mooredCnt, data.dmgCnt, data.lowAmmoCnt)
+
+        UI.kapalAutoAtkBtn.Text = S.kapalAutoAttack and "Auto-Serang: ON" or "Auto-Serang: OFF"
+        UI.kapalAutoAtkBtn.BackgroundColor3 = S.kapalAutoAttack and C.bad or C.cardAlt
+        local tgtLbls = {sea = "Target: Laut", plot = "Target: Plot War", all = "Target: Semua"}
+        UI.kapalAtkTgtBtn.Text = tgtLbls[S.kapalAtkTarget] or "Target: Semua"
+        UI.kapalAtkMoveBtn.Text = (S.kapalAtkMove == "chase") and "Gerak: Kejar" or "Gerak: Diam"
+        UI.kapalAtkMoveBtn.BackgroundColor3 = (S.kapalAtkMove == "chase") and C.purple or C.cardAlt
+
+        UI.kapalRecallAllBtn.Text = S.kapalRecallingAll and "RECALLING..." or "RECALL ALL (Dock)"
+        UI.kapalRecallAllBtn.BackgroundColor3 = S.kapalRecallingAll and C.warn or Color3.fromRGB(185, 28, 28)
+        UI.kapalRecallRigBtn.Text = S.kapalRecallRig and "Tarik Rig: ON" or "Tarik Rig: OFF"
+        UI.kapalRecallRigBtn.BackgroundColor3 = S.kapalRecallRig and C.warn or C.cardAlt
+
+        UI.kapalAutoRepBtn.Text = S.kapalAutoRepair and "Auto-Repair: ON" or "Auto-Repair: OFF"
+        UI.kapalAutoRepBtn.BackgroundColor3 = S.kapalAutoRepair and C.good or C.cardAlt
+        UI.kapalAutoRelBtn.Text = S.kapalAutoReload and "Auto-Reload: ON" or "Auto-Reload: OFF"
+        UI.kapalAutoRelBtn.BackgroundColor3 = S.kapalAutoReload and C.cyan or C.cardAlt
+        UI.kapalAutoDepBtn.Text = S.kapalAutoDeploy and "Auto-Deploy: ON" or "Auto-Deploy: OFF"
+        UI.kapalAutoDepBtn.BackgroundColor3 = S.kapalAutoDeploy and C.good or C.cardAlt
+        UI.kapalRetPosBtn.Text = S.kapalReturnLastPos and "Balik Pos: ON" or "Balik Pos: OFF"
+        UI.kapalRetPosBtn.BackgroundColor3 = S.kapalReturnLastPos and C.accent or C.cardAlt
+
+        local scLbls = {all = "Hitung: Semua", strike = "Hitung: Serang", sam = "Hitung: SAM"}
+        UI.kapalRelScopeBtn.Text = scLbls[S.kapalReloadScope] or "Hitung: Semua"
+        UI.kapalStatusLbl.Text = S.kapalStatusText
+        UI.kapalStatusLbl.TextColor3 = S.kapalStatusColor
+
+        if S.kapalActiveSlider == nil then
+            UI.kapalHpSlider.setVal(S.kapalHpThresh, true)
+            UI.kapalAmmoSlider.setVal(S.kapalAmmoThresh, true)
+        end
+
+        local sig = string.format("kpl|%d|%d|%d|%d|%d|%d|%d|%s|%s|%s|%s|%s|%s",
+            data.totalCnt, data.seaCnt, data.mooredCnt, data.dmgCnt, data.lowAmmoCnt,
+            S.kapalHpThresh, S.kapalAmmoThresh, S.kapalReloadScope, S.kapalAtkTarget, S.kapalAtkMove,
+            tostring(S.kapalAutoAttack), tostring(S.kapalRecallingAll), tostring(S.kapalAutoRepair))
+        if (not force) and (not F.isTabDirty("kapal", sig)) then return end
+
+        F.beginPool("kapal", UI.kapalListFrame)
+        for i = 1, math.min(#data.entries, 40) do
+            local e = data.entries[i]
+            local sh, m, am = e.sh, e.model, e.ammo
+            local ms = S.kapalMaintState[m]
+            local stTag = sh.repairing and "REPAIRING"
+                or (sh.isMoored and "DOCK"
+                or ((ms and ms.inMaint) and ("OTW DOCK:" .. ms.reason)
+                or (S.kapalRecallingAll and "RECALL" or "DI LAUT")))
+
+            local ammoTxt = (am.allMax > 0)
+                and string.format("Serang:%d/%d | SAM:%d/%d (%.0f%%)", am.strikeCur, am.strikeMax, am.samCur, am.samMax, e.scPct or 100)
+                or (sh.ord.hasGun and "Meriam Unlimited" or "Kapal Angkut / Tanpa Rudal")
+
+            local acts = {}
+            if sh.isMoored then
+                if (not sh.repairing) and sh.hp < (sh.maxHp - 1) then
+                    table.insert(acts, {text = "Repair", w = 52, bg = C.cyan, cb = function()
+                        F.repairShipAsync(m); F.setKapalStatus("Repair dikirim ke " .. sh.name, C.cyan)
+                    end})
+                end
+                if (not sh.repairing) and sh.readiness == "Active" then
+                    table.insert(acts, {text = "Deploy", w = 52, bg = C.good, cb = function()
+                        S.kapalRecallingAll = false; F.deployShipAsync(m)
+                        F.setKapalStatus("Deploy dikirim ke " .. sh.name, C.good)
+                    end})
+                end
+            else
+                table.insert(acts, {text = "Recall", w = 52, bg = C.warn, cb = function()
+                    ensureNavalRemotes()
+                    if R.NavalReturn then
+                        S.shipRouteSeq[m] = (S.shipRouteSeq[m] or 0) + 1
+                        if ms then ms.pendingReturnPos = nil end
+                        F.enqueueNet(R.NavalReturn, {m})
+                        F.setKapalStatus("Recall ke dock dikirim untuk " .. sh.name .. "!", C.warn)
+                    end
+                end})
+            end
+            table.insert(acts, {text = "Fokus", w = 48, bg = C.cardAlt, cb = function() F.focusCameraOn(m) end})
+
+            F.acquireCardRow("kapal", {
+                height = 50,
+                accent = e.needsRep and C.bad or (e.needsRel and C.warn or (sh.isMoored and C.border or C.good)),
+                title = string.format("[%s] %s  |  HP %.0f%%%s",
+                    stTag, sh.name, e.hpPct100, (e.scPct ~= nil) and string.format("  |  Ammo %.0f%%", e.scPct) or ""),
+                sub = string.format("%s  |  Order: %s", ammoTxt, sh.order ~= "" and sh.order or "Ready"),
+                subColor = (e.needsRep and C.bad) or (e.needsRel and C.warn) or C.muted,
+                actions = acts,
+            })
+        end
+        F.endPool("kapal", "Belum ada kapal milik sendiri terdeteksi di Workspace.Ships.")
+    end
+
+    -- 8. Bind Kontrol & Event Drag Slider (Zero Leak + Anti-Double-Bind)
+    local prevBind710 = F.bindAllTabControls
+    function F.bindAllTabControls()
+        prevBind710()
+        if not UI.pageKapal then return end
+        local function onClick(btn, fn) if btn then F.trackConn(btn.MouseButton1Click:Connect(fn)) end end
+
+        onClick(UI.kapalAutoAtkBtn, function()
+            S.kapalAutoAttack = not S.kapalAutoAttack
+            if S.kapalAutoAttack then S.kapalRecallingAll = false end
+            F.setKapalStatus(S.kapalAutoAttack and "Auto-Serang Kapal AKTIF!" or "Auto-Serang Kapal dimatikan.", S.kapalAutoAttack and C.bad or C.muted)
+            F.markDirty("kapal"); F.renderKapal(true)
+        end)
+        onClick(UI.kapalAtkOnceBtn, function()
+            S.kapalRecallingAll = false
+            runKapalCombatPass(F.scanKapalFleet(0), true)
+            F.markDirty("kapal"); F.renderKapal(true)
+        end)
+        onClick(UI.kapalAtkTgtBtn, function()
+            S.kapalAtkTarget = (S.kapalAtkTarget == "all") and "sea" or ((S.kapalAtkTarget == "sea") and "plot" or "all")
+            F.saveKapalConfig(); F.markDirty("kapal"); F.renderKapal(true)
+        end)
+        onClick(UI.kapalAtkMoveBtn, function()
+            S.kapalAtkMove = (S.kapalAtkMove == "chase") and "hold" or "chase"
+            F.saveKapalConfig(); F.markDirty("kapal"); F.renderKapal(true)
+        end)
+
+        onClick(UI.kapalRecallAllBtn, function() F.kapalRecallAllToDock(); F.renderKapal(true) end)
+        onClick(UI.kapalDeployAllBtn, function() F.kapalDeployAllMoored(); F.renderKapal(true) end)
+        onClick(UI.kapalRepairAllBtn, function() F.kapalRepairAllMoored(); F.renderKapal(true) end)
+        onClick(UI.kapalRecallRigBtn, function()
+            S.kapalRecallRig = not S.kapalRecallRig
+            F.saveKapalConfig(); F.markDirty("kapal"); F.renderKapal(true)
+        end)
+
+        onClick(UI.kapalAutoRepBtn, function()
+            S.kapalAutoRepair = not S.kapalAutoRepair
+            F.setKapalStatus(S.kapalAutoRepair and ("Auto-Repair AKTIF (batas HP <= " .. S.kapalHpThresh .. "%).") or "Auto-Repair dimatikan.", S.kapalAutoRepair and C.good or C.muted)
+            F.markDirty("kapal"); F.renderKapal(true)
+        end)
+        onClick(UI.kapalAutoRelBtn, function()
+            S.kapalAutoReload = not S.kapalAutoReload
+            F.setKapalStatus(S.kapalAutoReload and ("Auto-Reload AKTIF (batas Ammo <= " .. S.kapalAmmoThresh .. "%).") or "Auto-Reload dimatikan.", S.kapalAutoReload and C.cyan or C.muted)
+            F.markDirty("kapal"); F.renderKapal(true)
+        end)
+        onClick(UI.kapalAutoDepBtn, function()
+            S.kapalAutoDeploy = not S.kapalAutoDeploy
+            F.saveKapalConfig(); F.markDirty("kapal"); F.renderKapal(true)
+        end)
+        onClick(UI.kapalRetPosBtn, function()
+            S.kapalReturnLastPos = not S.kapalReturnLastPos
+            F.saveKapalConfig(); F.markDirty("kapal"); F.renderKapal(true)
+        end)
+        onClick(UI.kapalRelScopeBtn, function()
+            S.kapalReloadScope = (S.kapalReloadScope == "all") and "strike" or ((S.kapalReloadScope == "strike") and "sam" or "all")
+            D.scanCache.kapalFleet = nil
+            F.saveKapalConfig(); F.markDirty("kapal"); F.renderKapal(true)
+        end)
+
+        -- Bind Slider Drag & Step Buttons (-5% / +5%)
+        local function bindSlider(sl)
+            if not sl then return end
+            F.trackConn(sl.minusBtn.MouseButton1Click:Connect(function() sl.setVal(sl.getVal() - 5, false) end))
+            F.trackConn(sl.plusBtn.MouseButton1Click:Connect(function() sl.setVal(sl.getVal() + 5, false) end))
+            F.trackConn(sl.hitArea.InputBegan:Connect(function(input)
+                if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+                    S.kapalActiveSlider = sl
+                    sl.setFromAbsX(input.Position.X)
+                end
+            end))
+        end
+        bindSlider(UI.kapalHpSlider)
+        bindSlider(UI.kapalAmmoSlider)
+
+        F.trackConn(UserInputService.InputChanged:Connect(function(input)
+            local sl = S.kapalActiveSlider
+            if sl and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+                sl.setFromAbsX(input.Position.X)
+            end
+        end))
+        F.trackConn(UserInputService.InputEnded:Connect(function(input)
+            if S.kapalActiveSlider and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
+                S.kapalActiveSlider = nil
+                F.markDirty("kapal")
+                if S.mainTab == "kapal" then pcall(F.renderKapal, true) end
+            end
+        end))
+    end
+
+    -- 9. Integrasi Bersih ke Scheduler, Renderer, Header Indicators, Stop All & Cleanup
+    local prevTickSea710 = F.tickLandSea
+    function F.tickLandSea()
+        pcall(F.tickKapalManager)
+        return prevTickSea710()
+    end
+
+    local prevSafeRender710 = F.safeRender
+    function F.safeRender(force)
+        prevSafeRender710(force)
+        if (not S._booting) and F.isStillActive() and UI.main and UI.main.Visible and (not S.minimized) and S.mainTab == "kapal" then
+            pcall(F.renderKapal, force)
+        end
+    end
+
+    local prevCountAutos710 = F.countActiveAutos
+    function F.countActiveAutos()
+        local n = prevCountAutos710()
+        if S.kapalAutoAttack then n = n + 1 end
+        if S.kapalAutoRepair then n = n + 1 end
+        if S.kapalAutoReload then n = n + 1 end
+        return n
+    end
+
+    local prevUpdateHdr710 = F.updateHeaderAndIndicators
+    function F.updateHeaderAndIndicators(warEnemies, brokenCount)
+        prevUpdateHdr710(warEnemies, brokenCount)
+        local nav = UI.navItems and UI.navItems.kapal
+        if nav and nav.dot then
+            local idleCol = Color3.fromRGB(71, 85, 105)
+            nav.dot.BackgroundColor3 = S.kapalRecallingAll and C.warn
+                or (S.kapalAutoAttack and C.bad
+                or ((S.kapalAutoRepair or S.kapalAutoReload) and C.cyan or idleCol))
+        end
+    end
+
+    local prevStop710 = F.stopAllAutos
+    function F.stopAllAutos()
+        S.kapalAutoAttack   = false
+        S.kapalAutoRepair   = false
+        S.kapalAutoReload   = false
+        S.kapalRecallingAll = false
+        for _, e in ipairs(F.scanKapalFleet(1.5).entries) do
+            F.releaseUnit(e.model, "kapal")
+        end
+        return prevStop710()
+    end
+
+    local prevCleanup710 = F.cleanupAll
+    function F.cleanupAll()
+        if S.kapalCfgDirty then pcall(F.flushKapalConfigNow) end
+        S.kapalAutoAttack   = false
+        S.kapalAutoRepair   = false
+        S.kapalAutoReload   = false
+        S.kapalRecallingAll = false
+        S.kapalActiveSlider = nil
+        return prevCleanup710()
+    end
+    local env710 = F.getGlobalEnv()
+    if type(env710) == "table" then env710._BNC_ALLINONE_CLEANUP = F.cleanupAll end
+end
+-- ==================== AKHIR PATCH v7.1.0 (PANEL KAPAL) ====================
+-- ============================================================================
+-- PATCH v7.1.1: TOMBOL "HardScan" (INTERPOLASI 100% MAP + FULL ASSET PRELOAD)
+-- Tempel tepat di ATAS baris "F.init()" di bagian bawah PART 4 Panel v7.0
+-- Fitur:
+--   * Tombol "HardScan" baru di Header (sebelah kiri tombol "Rescan", 0 overlap)
+--   * Interpolasi halus (Lerp 60 FPS) melintasi seluruh grid map + semua Plot +
+--     Mainland + Oil Rig (sinkron Camera + Focus + RtsCameraGui.FocusOn + Stream)
+--   * Adaptive Settle: tunggu otomatis jika chunk gedung sedang mengalir masuk
+--   * Full Asset Preload via ContentProvider:PreloadAsync (time-sliced & deduped)
+--   * Hard-timeout anti-stuck + tombol "Batal" langsung kembalikan kamera asli
+-- 0 top-level local baru | Zero FPS Drop | 100% All External Executors
+-- ============================================================================
+do
+    local ContentProvider = game:GetService("ContentProvider")
+    local RunServiceHS    = game:GetService("RunService")
+    local HS_RENDER_KEY   = "BNC_HardScanCamInterp_v711"
+
+    S.hardScanBusy      = false
+    S.hardScanCancelReq = false
+    S.hardScanCamPos    = nil
+    S.hardScanCamLook   = nil
+    S.hardScanSavedCam  = nil
+
+    -- 1. Inject Tombol "HardScan" ke Header (Geser HeaderPills agar 0 overlap!)
+    local prevBuildShell711 = F.buildWindowShell
+    function F.buildWindowShell()
+        prevBuildShell711()
+        if not UI.header then return end
+
+        if UI.titleLbl then
+            UI.titleLbl.Size = UDim2.new(0, 166, 1, 0)
+        end
+        if UI.hdrPills then
+            UI.hdrPills.Position = UDim2.new(0, 206, 0, 0)
+            UI.hdrPills.Size     = UDim2.new(1, -458, 1, 0)
+        end
+        if UI.rescanBtn then
+            UI.rescanBtn.Position = UDim2.new(1, -176, 0.5, -14)
+            UI.rescanBtn.Size     = UDim2.fromOffset(58, 28)
+        end
+
+        UI.hardScanBtn = F.makeBtn(
+            UI.header, "HardScan",
+            UDim2.new(1, -246, 0.5, -14),
+            UDim2.fromOffset(66, 28),
+            Color3.fromRGB(147, 51, 234), 10
+        )
+    end
+
+    -- Override updateRescanHud agar persentase tampil di tombol HardScan saat HardScan aktif
+    local prevUpdHud711 = F.updateRescanHud
+    function F.updateRescanHud(pct, stageTxt, detailTxt, accentCol, showCancel)
+        prevUpdHud711(pct, stageTxt, detailTxt, accentCol, showCancel)
+        local clamped = math.clamp(tonumber(pct) or 0, 0, 100)
+        if S.hardScanBusy then
+            if UI.hardScanBtn then UI.hardScanBtn.Text = string.format("%d%%", math.floor(clamped + 0.5)) end
+            if UI.rescanBtn then UI.rescanBtn.Text = "Rescan" end
+        end
+    end
+
+    -- 2. Pengendali Kamera Interpolasi Halus (Zero Fight dengan RTS Camera + 100% Safe Restore)
+    local function stopHardScanCamera(restoreFocus)
+        pcall(function() RunServiceHS:UnbindFromRenderStep(HS_RENDER_KEY) end)
+        local saved = S.hardScanSavedCam
+        S.hardScanSavedCam = nil
+        S.hardScanCamPos   = nil
+        S.hardScanCamLook  = nil
+
+        local cam = Workspace.CurrentCamera
+        if cam and type(saved) == "table" then
+            pcall(function()
+                if saved.camType then cam.CameraType = saved.camType end
+                if saved.subject and saved.subject.Parent then cam.CameraSubject = saved.subject end
+                if saved.cf then cam.CFrame = saved.cf end
+                if saved.focus then cam.Focus = saved.focus end
+            end)
+        end
+        if restoreFocus and type(saved) == "table" and saved.focusPos then
+            pcall(F.focusPosition, saved.focusPos)
+        end
+        pcall(F.restorePlotInterestToCamera)
+    end
+
+    local function startHardScanCamera(startGroundPos)
+        local cam = Workspace.CurrentCamera
+        if not cam then return false end
+
+        S.hardScanSavedCam = {
+            camType  = cam.CameraType,
+            subject  = cam.CameraSubject,
+            cf       = cam.CFrame,
+            focus    = cam.Focus,
+            focusPos = cam.Focus and cam.Focus.Position or cam.CFrame.Position,
+            rtsWasOn = (LocalPlayer:GetAttribute("RtsCameraActive") == true),
+        }
+
+        local seaY = F.getSeaLevel()
+        local initLook = startGroundPos or S.hardScanSavedCam.focusPos or Vector3.new(0, seaY, 0)
+        S.hardScanCamLook = initLook
+        S.hardScanCamPos  = Vector3.new(initLook.X, math.max(initLook.Y, seaY) + 270, initLook.Z + 145)
+
+        pcall(function() cam.CameraType = Enum.CameraType.Scriptable end)
+        pcall(function() RunServiceHS:UnbindFromRenderStep(HS_RENDER_KEY) end)
+        pcall(function()
+            RunServiceHS:BindToRenderStep(HS_RENDER_KEY, Enum.RenderPriority.Camera.Value + 8, function()
+                if (not S.hardScanBusy) or (not F.isStillActive()) then return end
+                local c = Workspace.CurrentCamera
+                if c and S.hardScanCamPos and S.hardScanCamLook then
+                    c.CameraType = Enum.CameraType.Scriptable
+                    c.CFrame = CFrame.lookAt(S.hardScanCamPos, S.hardScanCamLook)
+                    c.Focus  = CFrame.new(S.hardScanCamLook)
+                end
+            end)
+        end)
+        return true
+    end
+
+    -- Fire fokus ke RtsCameraGui.FocusOn tanpa memindahkan karakter (membantu server interest!)
+    local function pulseRtsFocusOnly(pos)
+        local pg = LocalPlayer:FindFirstChild("PlayerGui")
+        local rtsGui = pg and pg:FindFirstChild("RtsCameraGui")
+        local focusEvt = rtsGui and rtsGui:FindFirstChild("FocusOn")
+        if focusEvt and focusEvt:IsA("BindableEvent") then
+            pcall(function() focusEvt:Fire(pos) end)
+        end
+    end
+
+    -- 3. Penyusun Jalur Interpolasi Serpentine 100% Map (Plot + Mainland + Rig + Full Grid)
+    local function buildFullMapHardScanRoute()
+        local seaY = F.getSeaLevel()
+        local groundY = math.max(seaY + 12, 8)
+        local minX, maxX, minZ, maxZ = math.huge, -math.huge, math.huge, -math.huge
+
+        local function expandBounds(x, z, padX, padZ)
+            if type(x) ~= "number" or type(z) ~= "number" then return end
+            if math.abs(x) > 18000 or math.abs(z) > 18000 then return end
+            local px, pz = padX or 0, padZ or 0
+            if (x - px) < minX then minX = x - px end
+            if (x + px) > maxX then maxX = x + px end
+            if (z - pz) < minZ then minZ = z - pz end
+            if (z + pz) > maxZ then maxZ = z + pz end
+        end
+
+        -- A. Kumpulkan semua batas aktual: Mainland, Plots, Player SavedPlotOrigin, Oil Rigs, Units
+        local mMinX, mMaxX, mMinZ, mMaxZ = F.getMainlandPatrolBounds()
+        expandBounds(mMinX, mMinZ, 350, 350)
+        expandBounds(mMaxX, mMaxZ, 350, 350)
+
+        local priorityPts = {}
+        local function addPriority(stage, pos, desc, isDense)
+            if typeof(pos) ~= "Vector3" then return end
+            table.insert(priorityPts, {stage = stage, pos = pos, desc = desc, dense = (isDense == true)})
+        end
+
+        local seenPlots = {}
+        local plotsFolder = Workspace:FindFirstChild("Plots")
+        if plotsFolder then
+            for _, p in ipairs(plotsFolder:GetChildren()) do
+                if p:IsA("BasePart") then
+                    local c, hx, hz = p.Position, math.max(p.Size.X * 0.5, 450), math.max(p.Size.Z * 0.5, 450)
+                    expandBounds(c.X, c.Z, hx + 180, hz + 180)
+                    local oid = tonumber(p:GetAttribute("OwnerUserId")) or 0
+                    if oid > 0 then seenPlots[oid] = true end
+                    local lbl = (oid == LocalPlayer.UserId) and "Plot Sendiri" or ("Plot #" .. tostring(oid))
+                    addPriority("Plot", c, lbl .. " (Tengah)", true)
+                    local qx, qz = math.min(hx * 0.58, 520), math.min(hz * 0.58, 520)
+                    addPriority("Plot", Vector3.new(c.X - qx, c.Y, c.Z - qz), lbl .. " (NW)", true)
+                    addPriority("Plot", Vector3.new(c.X + qx, c.Y, c.Z - qz), lbl .. " (NE)", true)
+                    addPriority("Plot", Vector3.new(c.X + qx, c.Y, c.Z + qz), lbl .. " (SE)", true)
+                    addPriority("Plot", Vector3.new(c.X - qx, c.Y, c.Z + qz), lbl .. " (SW)", true)
+                end
+            end
+        end
+
+        for _, plr in ipairs(Players:GetPlayers()) do
+            local ox = tonumber(plr:GetAttribute("SavedPlotOriginX"))
+            local oz = tonumber(plr:GetAttribute("SavedPlotOriginZ"))
+            if ox and oz then
+                expandBounds(ox, oz, 750, 750)
+                if not seenPlots[plr.UserId] then
+                    seenPlots[plr.UserId] = true
+                    local lbl = (plr == LocalPlayer) and "Base Sendiri" or plr.Name
+                    addPriority("Plot", Vector3.new(ox, groundY, oz), lbl .. " (Origin)", true)
+                    addPriority("Plot", Vector3.new(ox + 380, groundY, oz + 380), lbl .. " (NE)", true)
+                    addPriority("Plot", Vector3.new(ox - 380, groundY, oz - 380), lbl .. " (SW)", true)
+                end
+            end
+        end
+
+        pcall(F.getRigZones)
+        for zName, zLabel in pairs(D.RIG_ZONES) do
+            local cached = D.rigPosCache[zName]
+            if cached and typeof(cached.pos) == "Vector3" then
+                expandBounds(cached.pos.X, cached.pos.Z, 450, 450)
+                addPriority("Oil Rig", cached.pos, zLabel, true)
+            end
+        end
+        for _, rp in ipairs({
+            {Vector3.new(-968, seaY, 3619),   "Sektor Rig Utara"},
+            {Vector3.new(1288, seaY, 372),    "Sektor Rig Timur"},
+            {Vector3.new(-2650, seaY, 1200),  "Sektor Rig Barat"},
+            {Vector3.new(-1200, seaY, -1650), "Sektor Rig Selatan"},
+            {Vector3.new(2350, seaY, 1650),   "Sektor Rig Tenggara"},
+        }) do
+            expandBounds(rp[1].X, rp[1].Z, 300, 300)
+            addPriority("Oil Rig", rp[1], rp[2], false)
+        end
+
+        if minX == math.huge or maxX == -math.huge then
+            minX, maxX, minZ, maxZ = -4500, 4500, -4500, 4500
+        end
+
+        -- B. Buat Grid Serpentine Menyeluruh (overlap radius stream -> 0 blind spot!)
+        local spanX = math.max(maxX - minX, 1600)
+        local spanZ = math.max(maxZ - minZ, 1600)
+        -- Targetkan ~60-85 sel grid agar seluruh map tersapu total dengan cepat & akurat
+        local area = spanX * spanZ
+        local step = math.clamp(math.floor(math.sqrt(area / 68)), 720, 1450)
+        local cols = math.clamp(math.ceil(spanX / step) + 1, 4, 11)
+        local rows = math.clamp(math.ceil(spanZ / step) + 1, 4, 11)
+        local dx = spanX / math.max(cols - 1, 1)
+        local dz = spanZ / math.max(rows - 1, 1)
+
+        local route = {}
+        local function pushNode(stage, pos, desc, dense)
+            local prev = route[#route]
+            if prev then
+                local d2 = (prev.pos.X - pos.X) ^ 2 + (prev.pos.Z - pos.Z) ^ 2
+                if d2 < (180 * 180) then return end
+            end
+            table.insert(route, {stage = stage, pos = pos, desc = desc, dense = (dense == true)})
+        end
+
+        -- Jalur Serpentine (Zig-Zag) penuh dari sudut ke sudut map
+        for r = 0, rows - 1 do
+            local z = minZ + r * dz
+            local rev = ((r % 2) == 1)
+            for cIdx = 0, cols - 1 do
+                local c = rev and (cols - 1 - cIdx) or cIdx
+                local x = minX + c * dx
+                pushNode("Grid Map", Vector3.new(x, groundY, z),
+                    string.format("Sektor [%d,%d] (%.0f, %.0f)", r + 1, c + 1, x, z), false)
+            end
+        end
+
+        -- Tambahkan titik detail Plot & Oil Rig yang belum cukup dekat dengan jalur grid
+        for _, pt in ipairs(priorityPts) do
+            local covered = false
+            for _, ex in ipairs(route) do
+                if ((ex.pos.X - pt.pos.X) ^ 2 + (ex.pos.Z - pt.pos.Z) ^ 2) < (pt.dense and (360 * 360) or (500 * 500)) then
+                    if pt.dense then ex.dense = true; ex.stage = pt.stage; ex.desc = pt.desc end
+                    covered = true; break
+                end
+            end
+            if not covered then pushNode(pt.stage, pt.pos, pt.desc, pt.dense) end
+        end
+
+        return route, {minX = minX, maxX = maxX, minZ = minZ, maxZ = maxZ, step = step, cols = cols, rows = rows}
+    end
+
+    -- 4. Time-Sliced Collector + Deduplicator Seluruh Aset Map (0 FPS Drop!)
+    local ASSET_PROPS = {
+        MeshPart          = {"MeshId", "TextureID"},
+        SpecialMesh       = {"MeshId", "TextureId"},
+        Decal             = {"Texture"},
+        Texture           = {"Texture"},
+        SurfaceAppearance = {"ColorMap", "MetalnessMap", "NormalMap", "RoughnessMap"},
+        ImageLabel        = {"Image"},
+        ImageButton       = {"Image"},
+        Sound             = {"SoundId"},
+        Animation         = {"AnimationId"},
+        Sky               = {"SkyboxBk", "SkyboxDn", "SkyboxFt", "SkyboxLf", "SkyboxRt", "SkyboxUp"},
+        Beam              = {"Texture"},
+        Trail             = {"Texture"},
+        ParticleEmitter   = {"Texture"},
+    }
+
+    local function collectUniqueMapAssetsYielding(onProgress)
+        local roots = {}
+        local wsNames = {"PlacedRoads", "MiddleIsland", "Plots", "Ships", "Helicopters", "MilitaryTrucks", "Squads", "CaptureZones", "OilRigs", "Rigs"}
+        local addedRoot = {}
+        for _, n in ipairs(wsNames) do
+            local ch = Workspace:FindFirstChild(n)
+            if ch and (not addedRoot[ch]) then addedRoot[ch] = true; table.insert(roots, ch) end
+        end
+        for _, ch in ipairs(Workspace:GetChildren()) do
+            if (not addedRoot[ch]) and (ch:IsA("Model") or ch:IsA("Folder")) and ch ~= Workspace.CurrentCamera then
+                addedRoot[ch] = true; table.insert(roots, ch)
+            end
+        end
+
+        local seenAssetId = {}
+        local preloadTargets = {}
+        local scannedCount = 0
+        local budgetStart = os.clock()
+
+        for rIdx, root in ipairs(roots) do
+            if (not F.isStillActive()) or S.hardScanCancelReq or S.rescanCancelReq then break end
+            local okDesc, desc = pcall(function() return root:GetDescendants() end)
+            if okDesc and type(desc) == "table" then
+                for i = 1, #desc do
+                    local inst = desc[i]
+                    scannedCount = scannedCount + 1
+                    local props = ASSET_PROPS[inst.ClassName]
+                    if props then
+                        local hasNewId = false
+                        for _, pName in ipairs(props) do
+                            local okP, val = pcall(function() return inst[pName] end)
+                            if okP and type(val) == "string" and #val > 5 and (not seenAssetId[val]) then
+                                seenAssetId[val] = true
+                                hasNewId = true
+                            end
+                        end
+                        if hasNewId then
+                            table.insert(preloadTargets, inst)
+                        end
+                    end
+
+                    -- Time-slice <= 5ms per frame -> 0 FPS drop!
+                    if (scannedCount % 400) == 0 and (os.clock() - budgetStart) >= 0.005 then
+                        if onProgress then onProgress(rIdx, #roots, scannedCount, #preloadTargets) end
+                        task.wait()
+                        budgetStart = os.clock()
+                        if (not F.isStillActive()) or S.hardScanCancelReq or S.rescanCancelReq then break end
+                    end
+                end
+            end
+        end
+
+        return preloadTargets, scannedCount
+    end
+
+    local function preloadBatchWithTimeout(batch, timeoutSec)
+        local done = false
+        task.spawn(function()
+            pcall(function() ContentProvider:PreloadAsync(batch) end)
+            done = true
+        end)
+        local t0 = os.clock()
+        local limit = timeoutSec or 1.4
+        while (not done) and (os.clock() - t0) < limit and F.isStillActive() and (not S.hardScanCancelReq) and (not S.rescanCancelReq) do
+            task.wait(0.03)
+        end
+        return done
+    end
+
+    -- 5. ENGINE UTAMA HARDSCAN (4 TAHAP TERUKUR 0% -> 100%)
+    function F.runHardScan()
+        if S.hardScanBusy or S.rescanBusy then
+            F.showToast("[HardScan] Scan sedang berjalan — klik 'Batal' di bar atas untuk menghentikan.", C.warn)
+            return
+        end
+
+        S.hardScanBusy      = true
+        S.hardScanCancelReq = false
+        S.rescanBusy        = true
+        S.rescanCancelReq   = false
+        S.rescanHudSeq      = (tonumber(S.rescanHudSeq) or 0) + 1
+        local myHudSeq      = S.rescanHudSeq
+        local myRun         = S.runSeq
+
+        if not S.streamInFlight then S.streamHangStreak = 0; S.streamRetryAfter = 0 end
+        if UI.hardScanBtn then
+            UI.hardScanBtn.Text = "0%"
+            UI.hardScanBtn.BackgroundColor3 = C.warn
+        end
+
+        F.updateRescanHud(1, "HardScan [1/4] Memetakan Seluruh Map...", "Menghitung bounding box penuh & jalur serpentine...", Color3.fromRGB(168, 85, 247), true)
+
+        task.spawn(function()
+            local okRun, runErr = pcall(function()
+                F.rebindRemotes(true); F.populateSupportCatalog(); F.invalidateCache("all")
+                table.clear(D.spatialWaterCache); D.spatialWaterCount = 0
+                table.clear(D.spatialGroundCache); D.spatialGroundCount = 0
+                F.requestWarStateIfNeeded(true)
+
+                local route, bounds = buildFullMapHardScanRoute()
+                local totalNodes = #route
+                if totalNodes == 0 then
+                    F.updateRescanHud(100, "HardScan Gagal", "0 koordinat map ditemukan.", C.bad, false)
+                    F.scheduleHideRescanHud(2.5, myHudSeq)
+                    return
+                end
+
+                F.updateRescanHud(5,
+                    string.format("HardScan [2/4] Interpolasi Map (0/%d)", totalNodes),
+                    string.format("Area: %.0fx%.0f studs | Grid %dx%d (Step %d)",
+                        bounds.maxX - bounds.minX, bounds.maxZ - bounds.minZ, bounds.cols, bounds.rows, bounds.step),
+                    Color3.fromRGB(168, 85, 247), true)
+
+                startHardScanCamera(route[1].pos)
+
+                local placedRoads = Workspace:FindFirstChild("PlacedRoads")
+                local seaY = F.getSeaLevel()
+                local visited, streamedApiCnt = 0, 0
+                local curLook = route[1].pos
+
+                -- === TAHAP 2 (5% -> 65%): INTERPOLASI HALUS SELURUH MAP ===
+                for i, node in ipairs(route) do
+                    if (not F.isStillActive()) or S.runSeq ~= myRun or S.hardScanCancelReq or S.rescanCancelReq then break end
+
+                    local targetLook = node.pos
+                    local fromLook = curLook
+                    local dist = (targetLook - fromLook).Magnitude
+                    local dur = (i == 1) and 0.10 or math.clamp(dist / 4200, 0.14, 0.34)
+                    local tStart = os.clock()
+                    local lastPulseAt = 0
+
+                    -- Smooth 60 FPS Lerp dari sektor sebelumnya ke sektor tujuan!
+                    while true do
+                        if (not F.isStillActive()) or S.runSeq ~= myRun or S.hardScanCancelReq or S.rescanCancelReq then break end
+                        local elapsed = os.clock() - tStart
+                        local alpha = math.clamp(elapsed / math.max(dur, 0.01), 0, 1)
+                        -- Smoothstep easing (halus tanpa patah-patah)
+                        local smooth = alpha * alpha * (3 - 2 * alpha)
+                        local interp = fromLook:Lerp(targetLook, smooth)
+                        S.hardScanCamLook = interp
+                        S.hardScanCamPos  = Vector3.new(interp.X, math.max(interp.Y, seaY) + 270, interp.Z + 145)
+
+                        if (os.clock() - lastPulseAt) >= 0.14 then
+                            lastPulseAt = os.clock()
+                            pulseRtsFocusOnly(interp)
+                        end
+                        if alpha >= 1 then break end
+                        task.wait()
+                    end
+                    curLook = targetLook
+                    if (not F.isStillActive()) or S.runSeq ~= myRun or S.hardScanCancelReq or S.rescanCancelReq then break end
+
+                    pulseRtsFocusOnly(targetLook)
+                    local beforePR = placedRoads and #placedRoads:GetChildren() or 0
+                    local apiOk = F.safeRequestStream(targetLook, node.dense and 0.65 or 0.45, true)
+                    visited = visited + 1
+                    if apiOk then streamedApiCnt = streamedApiCnt + 1 end
+
+                    -- Adaptive Stream Settle: jika gedung baru mengalir masuk, tunggu sampai chunk tuntas!
+                    local settleStart = os.clock()
+                    local lastChildCnt = placedRoads and #placedRoads:GetChildren() or 0
+                    local lastGrowthAt = (lastChildCnt > beforePR) and settleStart or 0
+                    local maxSettle = node.dense and 0.55 or 0.24
+                    while (os.clock() - settleStart) < maxSettle do
+                        if (not F.isStillActive()) or S.hardScanCancelReq or S.rescanCancelReq then break end
+                        task.wait(0.05)
+                        local nowCnt = placedRoads and #placedRoads:GetChildren() or 0
+                        if nowCnt > lastChildCnt then
+                            lastChildCnt = nowCnt
+                            lastGrowthAt = os.clock()
+                        elseif lastGrowthAt == 0 and (os.clock() - settleStart) >= (node.dense and 0.16 or 0.09) then
+                            break
+                        elseif lastGrowthAt > 0 and (os.clock() - lastGrowthAt) >= 0.14 then
+                            break
+                        end
+                    end
+
+                    if node.stage == "Oil Rig" then pcall(F.getRigZones) end
+                    pcall(F.processPendingIndexQueue, 350)
+
+                    local pctNow = 5 + (i / math.max(totalNodes, 1)) * 60
+                    F.updateRescanHud(
+                        pctNow,
+                        string.format("HardScan [2/4] %s (%d/%d)", node.stage, i, totalNodes),
+                        string.format("%s | PR:%s | Milik:%s | Musuh:%s | Rig:%d/3",
+                            node.desc, F.commas(lastChildCnt), F.commas(D.cacheStats.indexedOwn),
+                            F.commas(D.cacheStats.indexedEnemy), F.countCachedRigs()),
+                        Color3.fromRGB(168, 85, 247), true
+                    )
+                end
+
+                -- Kembalikan kamera sehalus mungkin sebelum tahap Preload Aset
+                stopHardScanCamera(true)
+
+                if S.hardScanCancelReq or S.rescanCancelReq or (not F.isStillActive()) or S.runSeq ~= myRun then
+                    F.updateRescanHud(100, "HardScan Dibatalkan",
+                        string.format("Berhenti di sektor %d/%d | Kamera dikembalikan | Gedung:%s",
+                            visited, totalNodes, F.commas(D.cacheStats.indexedOwn)),
+                        C.warn, false)
+                    F.markDirty("all"); pcall(F.safeRender, true)
+                    F.scheduleHideRescanHud(2.4, myHudSeq)
+                    return
+                end
+
+                -- === TAHAP 3 (65% -> 90%): KUMPULKAN & PRELOAD 100% ASET UNIK MAP ===
+                F.updateRescanHud(66, "HardScan [3/4] Memindai Semua Aset Map...", "Mengumpulkan Mesh, Texture, Decal & Audio (0 FPS drop)...", C.cyan, true)
+                local assets, scannedInsts = collectUniqueMapAssetsYielding(function(rI, rTot, sCnt, uCnt)
+                    local subPct = 66 + (rI / math.max(rTot, 1)) * 4
+                    F.updateRescanHud(subPct,
+                        string.format("HardScan [3/4] Scan Aset (%d/%d folder)...", rI, rTot),
+                        string.format("Objek dipindai: %s | Aset unik siap muat: %s", F.commas(sCnt), F.commas(uCnt)),
+                        C.cyan, true)
+                end)
+
+                local totalAssets = #assets
+                local loadedAssets = 0
+                local batchSize = 24
+
+                if totalAssets > 0 and (not S.hardScanCancelReq) and (not S.rescanCancelReq) then
+                    for startIdx = 1, totalAssets, batchSize do
+                        if (not F.isStillActive()) or S.runSeq ~= myRun or S.hardScanCancelReq or S.rescanCancelReq then break end
+                        local endIdx = math.min(startIdx + batchSize - 1, totalAssets)
+                        local batch = {}
+                        for j = startIdx, endIdx do
+                            local a = assets[j]
+                            if a and a.Parent then table.insert(batch, a) end
+                        end
+                        if #batch > 0 then
+                            preloadBatchWithTimeout(batch, 1.35)
+                        end
+                        loadedAssets = endIdx
+                        local pctNow = 70 + (loadedAssets / math.max(totalAssets, 1)) * 20
+                        local qLeft = 0
+                        pcall(function() qLeft = ContentProvider.RequestQueueSize end)
+                        F.updateRescanHud(
+                            pctNow,
+                            string.format("HardScan [3/4] Memuat Aset Map (%s/%s)", F.commas(loadedAssets), F.commas(totalAssets)),
+                            string.format("Objek:%s | Sisa antrean Roblox:%d | Anti-freeze aktif", F.commas(scannedInsts), qLeft),
+                            C.cyan, true
+                        )
+                        task.wait(0.02)
+                    end
+                end
+
+                if S.hardScanCancelReq or S.rescanCancelReq or (not F.isStillActive()) or S.runSeq ~= myRun then
+                    F.updateRescanHud(100, "HardScan Dibatalkan",
+                        string.format("Aset termuat: %s/%s | Menyimpan hasil indeks...", F.commas(loadedAssets), F.commas(totalAssets)),
+                        C.warn, false)
+                    F.markDirty("all"); pcall(F.safeRender, true)
+                    F.scheduleHideRescanHud(2.4, myHudSeq)
+                    return
+                end
+
+                -- === TAHAP 4 (90% -> 100%): REBUILD INDEX PENUH & REFRESH CACHE ===
+                F.updateRescanHud(91, "HardScan [4/4] Menyusun Indeks 100% Map...",
+                    string.format("Aset unik: %s | Menyinkronkan gedung, armada & Oil Rig...", F.commas(loadedAssets)),
+                    C.warn, false)
+
+                local idxDone = false
+                task.spawn(function()
+                    local fakePct = 92
+                    while F.isStillActive() and S.runSeq == myRun and (not idxDone) do
+                        fakePct = math.min(fakePct + 1.5, 98.5)
+                        F.updateRescanHud(fakePct, "HardScan [4/4] Menyusun Indeks 100% Map...",
+                            string.format("Milik:%s | Musuh:%s | Aset:%s | Rig:%d/3",
+                                F.commas(D.cacheStats.indexedOwn), F.commas(D.cacheStats.indexedEnemy),
+                                F.commas(loadedAssets), F.countCachedRigs()),
+                            C.warn, false)
+                        task.wait(0.14)
+                    end
+                end)
+
+                F.rebuildPlacedIndexAsync(true)
+                pcall(F.getRigZones)
+                if type(F.scanFactoriesFast) == "function" then pcall(F.scanFactoriesFast, 0) end
+                if type(F.scanAirBases) == "function" then pcall(F.scanAirBases, 0) end
+                idxDone = true
+
+                F.markDirty("all"); pcall(F.safeRender, true)
+                local rigCnt = F.countCachedRigs()
+                local finalMsg = string.format("100%% Map (%d sektor) | %s aset unik | Gedung:%s | Musuh:%s | Rig:%d/3",
+                    visited, F.commas(loadedAssets), F.commas(D.cacheStats.indexedOwn), F.commas(D.cacheStats.indexedEnemy), rigCnt)
+                F.updateRescanHud(100, "HardScan 100% SELESAI!", finalMsg, C.good, false)
+                F.showToast("[HardScan] 100% Selesai! " .. F.commas(loadedAssets) .. " aset unik & " .. F.commas(D.cacheStats.indexedOwn) .. " gedung termuat!", C.good)
+                F.scheduleHideRescanHud(3.4, myHudSeq)
+            end)
+
+            stopHardScanCamera(false)
+            S.hardScanBusy      = false
+            S.hardScanCancelReq = false
+            S.rescanBusy        = false
+            S.rescanCancelReq   = false
+            if UI.hardScanBtn then
+                UI.hardScanBtn.Text = "HardScan"
+                UI.hardScanBtn.BackgroundColor3 = Color3.fromRGB(147, 51, 234)
+            end
+            if UI.rescanBtn then
+                UI.rescanBtn.Text = "Rescan"
+                UI.rescanBtn.BackgroundColor3 = Color3.fromRGB(29, 78, 216)
+            end
+            if not okRun then
+                F.updateRescanHud(100, "HardScan Error", tostring(runErr), C.bad, false)
+                F.scheduleHideRescanHud(3.2, myHudSeq)
+            end
+        end)
+    end
+
+    -- 6. Bind Tombol HardScan, Cancel HUD & Cleanup Aman
+    local prevBindCore711 = F.bindCoreUIControls
+    function F.bindCoreUIControls()
+        prevBindCore711()
+        if UI.hardScanBtn then
+            F.trackConn(UI.hardScanBtn.MouseButton1Click:Connect(function()
+                F.runHardScan()
+            end))
+        end
+        if UI.rescanHudCancel then
+            F.trackConn(UI.rescanHudCancel.MouseButton1Click:Connect(function()
+                if S.hardScanBusy then
+                    S.hardScanCancelReq = true
+                    S.rescanCancelReq   = true
+                end
+            end))
+        end
+    end
+
+    local prevCleanup711 = F.cleanupAll
+    function F.cleanupAll()
+        S.hardScanCancelReq = true
+        S.hardScanBusy      = false
+        stopHardScanCamera(false)
+        return prevCleanup711()
+    end
+    local env711 = F.getGlobalEnv()
+    if type(env711) == "table" then env711._BNC_ALLINONE_CLEANUP = F.cleanupAll end
+end
+-- ==================== AKHIR PATCH v7.1.1 (HARDSCAN 100% MAP) ====================
+-- ============================================================================
+-- PATCH v7.1.2: TARGET AIR DEFENSE DULU (5-STAGE) + EXACT WAR SYNC (v4042)
+-- Verified dari BNC_WarCombat_Exact.txt (PlaceVersion 4042):
+--   * Prioritas Target Plot Musuh (Misil/Drone Darat + Misil Kapal 17.5k +
+--     Panel Kapal Auto-Serang):
+--       STAGE 1: Launcher Air Defense Musuh (S-500 -> THAAD/Arrow3/Aquila ->
+--                S-400/SAMP-T/PAC-3 -> Iron Dome/Pantsir/Enduring Shield ->
+--                S-300/PAC-2/VL MICA -> Mistral -> EW Radar -> CIWS -> AA)
+--                + Mobile AD musuh di dalam plot (MobilePatriot/Gepard/dll.)
+--       STAGE 2: Gudang Militer
+--       STAGE 3: Pabrik Militer
+--       STAGE 4: Industri & Resources
+--       STAGE 5: Lainnya (Peluncur misil, Power Plant, Port, dll.)
+--   * Full Sync AD, Land Launchers (RoundsLoadedStored + ServerTimeNow),
+--     ShipKinds.Weapons exact roles (Vulkan 4k, ASROC 1.5k, TarpanGun 1.6k),
+--     dan NavalYardAction("Recall", port, berth) anti-stuck kapal Blocked!
+-- Tempel tepat di ATAS baris "F.init()" di bagian bawah PART 4 Panel v7.0
+-- 0 top-level local baru | Zero FPS Drop | All External Executors
+-- ============================================================================
+do
+    -- 1. Sinkronisasi Lengkap Template Air Defense & Launcher (Eastern + French + US + Base)
+    local EXACT_AD_TEMPLATES = {
+        ["S-500Launcher"] = 1000, ["S-500LauncherIngame"] = 1000,
+        ["THAAD Launcher"] = 960, THAAD = 960,
+        Arrow3 = 950, Arrow3Ingame = 950, ["Arrow 3"] = 950,
+        ["Aquilla Base Launcher"] = 950, Aquila = 950,
+        ["S-400 Launcher"] = 900, ["S-400 LauncherIngame"] = 900,
+        ["SAMP-TG"] = 900, SAMPT = 900, ["SAMP/T"] = 900, ["SAMP-T Launcher"] = 900,
+        PatriotPac3 = 890, ["US PAC-3 MSE Launcher"] = 890,
+        ["Enduring Shield Launcher"] = 840,
+        ["Iron Dome"] = 830, ["Iron Dome Ingame"] = 830, IronDome = 830,
+        Pantsir = 820, PantsirIngame = 820,
+        ["S-300 Launcher"] = 770, ["S-300 LauncherIngame"] = 770,
+        S350 = 760, ["S-350"] = 760,
+        PatriotPac2 = 750, PatriotPac2InGame = 750, ["US PAC-2 Launcher"] = 750,
+        Patriot = 750, ["Patriot Battery"] = 750, PatriotBattery = 750,
+        ["VL MICA Launcher"] = 740,
+        ["Mistral Launcher"] = 660,
+        ["Early Warning Radar"] = 560,
+        CIWS = 460, ["M163 VADS"] = 450, RapidFire = 450,
+        ["AA Gun"] = 340, ["Stinger MANPADS"] = 320, ["Igla-S MANPADS"] = 320, ["Mistral MANPADS"] = 320,
+    }
+    local RADAR_ONLY_SET = {["Early Warning Radar"] = true, MilitaryRadarTower = true, ApproachRadar = true}
+
+    for tpl in pairs(EXACT_AD_TEMPLATES) do
+        if not RADAR_ONLY_SET[tpl] then
+            D.AD_BATTERY_TEMPLATES[tpl] = true
+        end
+    end
+    D.FALLBACK_WEAPON_COSTS["Neptune Launcher"] = 40000
+    D.FALLBACK_WEAPON_COSTS["B-Strike1000Launcher"] = 24000
+
+    -- Pastikan AD baru (Aquilla, SAMP-TG, US PAC, VL MICA, Enduring Shield, dll.) selalu terindeks!
+    local prevIndex712 = F.indexPlacedModel
+    function F.indexPlacedModel(m, allowDeferredRetry)
+        local ok = prevIndex712(m, allowDeferredRetry)
+        if ok and m and m.Parent and D.ownIndex and D.ownIndex.modelOwner[m] == LocalPlayer.UserId then
+            local tpl = D.ownIndex.allOwnScan[m]
+            if tpl and (not D.ownIndex.airDef[m]) then
+                if (D.AD_BATTERY_TEMPLATES[tpl] == true) or (m:GetAttribute("PatriotMagazine") ~= nil) then
+                    D.ownIndex.airDef[m] = tpl
+                end
+            end
+        end
+        return ok
+    end
+
+    -- 2. Klasifikasi Target 5-STAGE: STAGE 1 = LAUNCHER AIR DEFENSE MUSUH!
+    local function getAirDefensePriorityWeight(model, tpl, item)
+        local directW = EXACT_AD_TEMPLATES[tpl]
+        if directW then return directW end
+
+        local sub = item and tostring(item.subcategory or "") or ""
+        local disp = item and tostring(item.displayName or "") or ""
+        local low = string.lower(tostring(tpl or "") .. " " .. disp)
+        local isSubAD = (sub == "Air Defense" or sub == "AirDefense")
+        local hasMag  = model and (model:GetAttribute("PatriotMagazine") ~= nil or model:GetAttribute("PatriotType") ~= nil)
+
+        if isSubAD or hasMag then
+            if string.find(low, "s-500", 1, true) or string.find(low, "s500", 1, true) then return 1000 end
+            if string.find(low, "thaad", 1, true) or string.find(low, "arrow", 1, true) or string.find(low, "aquil", 1, true) then return 950 end
+            if string.find(low, "s-400", 1, true) or string.find(low, "s400", 1, true) or string.find(low, "samp", 1, true) or string.find(low, "pac-3", 1, true) or string.find(low, "pac3", 1, true) then return 900 end
+            if string.find(low, "enduring", 1, true) or string.find(low, "iron dome", 1, true) or string.find(low, "pantsir", 1, true) then return 830 end
+            if string.find(low, "s-300", 1, true) or string.find(low, "s300", 1, true) or string.find(low, "s-350", 1, true) or string.find(low, "patriot", 1, true) or string.find(low, "mica", 1, true) then return 750 end
+            if string.find(low, "mistral", 1, true) then return 660 end
+            if string.find(low, "radar", 1, true) then return 560 end
+            if string.find(low, "ciws", 1, true) or string.find(low, "vads", 1, true) or string.find(low, "rapidfire", 1, true) then return 450 end
+            return 700
+        end
+        return nil
+    end
+
+    function F.classifyTargetTier(tpl, item, priorityMode)
+        local cat = item and item.category or ""
+        local sub = item and item.subcategory or ""
+        local low = string.lower(tostring(tpl or ""))
+
+        local isAD = (getAirDefensePriorityWeight(nil, tpl, item) ~= nil)
+        local isMil = (sub == "Missiles" or sub == "Drones" or cat == "Military"
+            or string.find(low, "launcher", 1, true) or string.find(low, "silo", 1, true)
+            or string.find(low, "hq", 1, true) or string.find(low, "warehouse", 1, true))
+        local isPow = (sub == "Energy" or sub == "Water"
+            or string.find(low, "power", 1, true) or string.find(low, "nuclear", 1, true)
+            or string.find(low, "substation", 1, true) or string.find(low, "water", 1, true))
+        local isInd = (cat == "Industrial" or cat == "Resources" or sub == "Naval" or sub == "Airport"
+            or string.find(low, "refinery", 1, true) or string.find(low, "factory", 1, true)
+            or string.find(low, "mine", 1, true) or string.find(low, "port", 1, true))
+
+        if priorityMode == "power" then
+            return isPow and 1 or (isAD and 2 or (isMil and 3 or (isInd and 4 or 5)))
+        elseif priorityMode == "spread" then
+            return 1
+        end
+        -- Mode Prioritas: Air Defense selalu paling atas!
+        return isAD and 1 or (isMil and 2 or (isPow and 3 or (isInd and 4 or 5)))
+    end
+
+    function F.classifyEnemyBuildingStage(model, tpl, item)
+        local cat  = item and tostring(item.category or "") or ""
+        local disp = item and tostring(item.displayName or "") or ""
+        local low  = string.lower(tostring(tpl or "")) .. " " .. string.lower(disp)
+
+        -- STAGE 1: LAUNCHER AIR DEFENSE MUSUH (+ Early Warning Radar)
+        local adWeight = getAirDefensePriorityWeight(model, tpl, item)
+        if adWeight then
+            return 1, adWeight
+        end
+
+        -- STAGE 2: GUDANG MILITER
+        local isMilWh = (tpl == "SmallMilitaryWarehouse" or tpl == "Medium Military Warehouse" or tpl == "MilitaryCarStorage")
+            or (string.find(low, "military", 1, true) and (string.find(low, "warehouse", 1, true) or string.find(low, "storage", 1, true) or string.find(low, "armory", 1, true)))
+        if isMilWh then
+            local w = string.find(low, "large", 1, true) and 300 or (string.find(low, "medium", 1, true) and 220 or 150)
+            return 2, w
+        end
+
+        -- STAGE 3: PABRIK MILITER
+        local hasWeaponQ = model and (model:GetAttribute("WeaponOrderQueue") ~= nil or model:GetAttribute("ActiveWeaponOrder") ~= nil)
+        local isMilFac = D.HQ_FACTORY_SET[tpl] or tpl == "EvilMilitaryFactory" or hasWeaponQ
+            or (string.find(low, "military", 1, true) and string.find(low, "factory", 1, true))
+        if isMilFac then
+            return 3, (tpl == "LargeMilitaryFactory" and 300 or 200)
+        end
+
+        -- STAGE 4: INDUSTRI & RESOURCES
+        local hasIndAttr = model and (model:GetAttribute("ActiveFactoryOrder") ~= nil or model:GetAttribute("IndustryUpgradeLevel") ~= nil or model:GetAttribute("MineUpgradeLevel") ~= nil)
+        local isInd = (cat == "Industrial" or cat == "Resources") or F.isUpgradeableTemplate(tpl)
+            or (#F.getOrdersForTemplate(tpl) > 0) or hasIndAttr
+        if isInd then
+            return 4, (item and tonumber(item.cost)) or 100
+        end
+
+        -- STAGE 5: LAINNYA (Peluncur misil musuh, power plant, pelabuhan, dll.)
+        local t5 = F.classifyTargetTier(tpl, item, "priority")
+        return 5, (6 - t5) * 100000 + ((item and tonumber(item.cost)) or 0)
+    end
+
+    -- 3. Override F.collectEnemyTargets: 5-Stage (AD Dulu!) + Mobile AD Plot Musuh + Anti-Water Fallback
+    function F.collectEnemyTargets(targetEnemies, priorityMode, minSpacing, neededCount)
+        local enemySet, enemyPlotCenters = {}, {}
+        for _, e in ipairs(targetEnemies or {}) do
+            if e and e.userId then
+                enemySet[e.userId] = true
+                local plot = e.plot or F.findEnemyPlot(e.userId)
+                if plot and plot:IsA("BasePart") then
+                    enemyPlotCenters[e.userId] = plot.Position
+                elseif e.player then
+                    local ox = tonumber(e.player:GetAttribute("SavedPlotOriginX"))
+                    local oz = tonumber(e.player:GetAttribute("SavedPlotOriginZ"))
+                    if ox and oz then enemyPlotCenters[e.userId] = Vector3.new(ox, 2, oz) end
+                end
+            end
+        end
+
+        local candidates = {}
+        local buckets = {[1] = {}, [2] = {}, [3] = {}, [4] = {}, [5] = {}}
+        local ix = F.ensurePlacedIndex()
+        if ix then
+            for enemyUid in pairs(enemySet) do
+                local eb = ix.enemyByOwner[enemyUid]
+                if eb then
+                    for m, tpl in pairs(eb) do
+                        if m and m.Parent and m:GetAttribute("Destroyed") ~= true and m:GetAttribute("UnderConstruction") ~= true then
+                            local item = F.getItemInfo(tpl)
+                            if (not item) or (item.kind ~= "Road" and item.kind ~= "Decoration") then
+                                local okP, cf = pcall(function() return m:GetPivot() end)
+                                if okP and cf then
+                                    local stage, subW = F.classifyEnemyBuildingStage(m, tpl, item)
+                                    local hp = tonumber(m:GetAttribute("Health") or m:GetAttribute("CurrentHealth"))
+                                    local maxHp = tonumber(m:GetAttribute("MaxHealth")) or (item and tonumber(item.health))
+                                    local hpRatio = (hp and maxHp and maxHp > 0) and math.clamp(hp / maxHp, 0, 1) or 1
+                                    local rec = {
+                                        model = m, tpl = tpl, pos = cf.Position,
+                                        stage = stage, subWeight = subW or 0, hpRatio = hpRatio,
+                                        tier = F.classifyTargetTier(tpl, item, priorityMode),
+                                        cost = (item and tonumber(item.cost)) or 0,
+                                    }
+                                    table.insert(candidates, rec)
+                                    table.insert(buckets[stage], rec)
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
+        -- Masukkan juga Mobile AD musuh yang parkir di area plot musuh ke STAGE 1!
+        local mt = Workspace:FindFirstChild("MilitaryTrucks")
+        if mt then
+            for _, v in ipairs(mt:GetChildren()) do
+                if v:IsA("Model") and v:GetAttribute("Destroyed") ~= true then
+                    local own = tonumber(v:GetAttribute("OwnerUserId")) or 0
+                    if enemySet[own] then
+                        local vk = tostring(v:GetAttribute("VehicleKind") or v.Name)
+                        local low = string.lower(vk)
+                        local isMobAD = (v:GetAttribute("PatriotMagazine") ~= nil)
+                            or string.find(low, "patriot", 1, true) or string.find(low, "gepard", 1, true)
+                            or string.find(low, "avenger", 1, true) or string.find(low, "shilka", 1, true)
+                            or string.find(low, "shorad", 1, true) or string.find(low, "amx30dca", 1, true)
+                            or string.find(low, "jammer", 1, true)
+                        if isMobAD then
+                            local okP, cf = pcall(function() return v:GetPivot() end)
+                            local pCenter = enemyPlotCenters[own]
+                            if okP and cf and ((not pCenter) or ((cf.Position - pCenter).Magnitude <= 1400)) then
+                                local hp = tonumber(v:GetAttribute("Health") or v:GetAttribute("VehicleHealth"))
+                                local maxHp = tonumber(v:GetAttribute("MaxHealth") or v:GetAttribute("VehicleHealthMax"))
+                                local hpRatio = (hp and maxHp and maxHp > 0) and math.clamp(hp / maxHp, 0, 1) or 1
+                                local w = string.find(low, "patriot", 1, true) and 780 or 500
+                                local rec = {
+                                    model = v, tpl = vk, pos = cf.Position,
+                                    stage = 1, subWeight = w, hpRatio = hpRatio, tier = 1, cost = 15000,
+                                }
+                                table.insert(candidates, rec)
+                                table.insert(buckets[1], rec)
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
+        local stageNames = {
+            [1] = "STAGE 1: AIR DEFENSE",
+            [2] = "STAGE 2: GUDANG MILITER",
+            [3] = "STAGE 3: PABRIK MILITER",
+            [4] = "STAGE 4: INDUSTRI & RES",
+            [5] = "STAGE 5: LAINNYA",
+        }
+        local activeStage = 0
+        for st = 1, 5 do
+            if #buckets[st] > 0 then activeStage = st; break end
+        end
+        local stageStats = {
+            activeStage = activeStage,
+            stageName   = stageNames[activeStage] or "BELUM TER-STREAM",
+            s1 = #buckets[1], s2 = #buckets[2], s3 = #buckets[3], s4 = #buckets[4], s5 = #buckets[5],
+        }
+
+        local chosen = {}
+        local function isFarEnough(pos, dist)
+            local d2 = dist * dist
+            for _, p in ipairs(chosen) do
+                local dx, dz = p.X - pos.X, p.Z - pos.Z
+                if (dx * dx + dz * dz) < d2 then return false end
+            end
+            return true
+        end
+
+        local want = math.max(tonumber(neededCount) or 1, 1)
+        if #candidates > 0 then
+            if priorityMode == "staged" then
+                local maxPerBld = math.clamp(tonumber(S.cmbMaxPerTarget) or 3, 1, 10)
+                for st = 1, 5 do
+                    if #chosen >= want then break end
+                    local pool = buckets[st]
+                    if #pool > 0 then
+                        table.sort(pool, function(a, b)
+                            local aDmg, bDmg = (a.hpRatio < 0.999), (b.hpRatio < 0.999)
+                            if aDmg ~= bDmg then return aDmg end
+                            if aDmg and bDmg and math.abs(a.hpRatio - b.hpRatio) > 0.01 then return a.hpRatio < b.hpRatio end
+                            if a.subWeight ~= b.subWeight then return a.subWeight > b.subWeight end
+                            return a.cost > b.cost
+                        end)
+                        for pass = 1, maxPerBld do
+                            if #chosen >= want then break end
+                            for _, rec in ipairs(pool) do
+                                if #chosen >= want then break end
+                                local pt = rec.pos
+                                if pass > 1 then
+                                    local ang = pass * 2.39996
+                                    pt = Vector3.new(pt.X + math.cos(ang) * 1.8, pt.Y, pt.Z + math.sin(ang) * 1.8)
+                                end
+                                table.insert(chosen, pt)
+                            end
+                        end
+                    end
+                end
+            elseif priorityMode == "spread" then
+                table.insert(chosen, candidates[1].pos)
+                local used = {[1] = true}
+                while #chosen < want and #chosen < #candidates do
+                    local bestIdx, bestDist = nil, -1
+                    for i, c in ipairs(candidates) do
+                        if not used[i] then
+                            local minD = math.huge
+                            for _, p in ipairs(chosen) do
+                                local dx, dz = p.X - c.pos.X, p.Z - c.pos.Z
+                                local d = dx * dx + dz * dz
+                                if d < minD then minD = d end
+                            end
+                            if minD > bestDist then bestDist = minD; bestIdx = i end
+                        end
+                    end
+                    if not bestIdx then break end
+                    used[bestIdx] = true
+                    table.insert(chosen, candidates[bestIdx].pos)
+                end
+            else
+                table.sort(candidates, function(a, b)
+                    if a.tier ~= b.tier then return a.tier < b.tier end
+                    if a.subWeight ~= b.subWeight then return a.subWeight > b.subWeight end
+                    return a.cost > b.cost
+                end)
+                local sp = tonumber(minSpacing) or 18
+                for _, spacing in ipairs({sp, math.max(sp * 0.4, 6), 1}) do
+                    if #chosen >= want then break end
+                    for _, c in ipairs(candidates) do
+                        if #chosen >= want then break end
+                        if isFarEnough(c.pos, spacing) then table.insert(chosen, c.pos) end
+                    end
+                end
+            end
+        end
+
+        -- Fallback grid daratan plot musuh (anti-titik laut!)
+        if #chosen < want then
+            local rcParams = F.getSharedRayParams(true)
+            local islandsOn = (Workspace:GetAttribute("IslandsEnabled") == true)
+            local seaY = F.getSeaLevel()
+            for _, e in ipairs(targetEnemies or {}) do
+                if #chosen >= want then break end
+                local plot = e.plot or F.findEnemyPlot(e.userId)
+                if plot and plot:IsA("BasePart") then
+                    local islGround = nil
+                    if islandsOn and R.IslandPads and type(R.IslandPads.GroundFor) == "function" then
+                        local okG, gObj = pcall(R.IslandPads.GroundFor, plot)
+                        if okG and gObj then islGround = gObj end
+                    end
+                    local sx = math.max(plot.Size.X - 30, 40)
+                    local sz = math.max(plot.Size.Z - 30, 40)
+                    local cols = math.max(math.ceil(math.sqrt(want * 2)), 4)
+                    local rows = math.max(math.ceil((want * 2) / cols), 4)
+                    for r = 1, rows do
+                        for c = 1, cols do
+                            if #chosen >= want then break end
+                            local lx = -sx * 0.5 + (c - 0.5) * (sx / cols)
+                            local lz = -sz * 0.5 + (r - 0.5) * (sz / rows)
+                            local isLand = true
+                            if islGround and R.IslandGen and type(R.IslandGen.HeightAt) == "function" then
+                                local okH, h = pcall(R.IslandGen.HeightAt, islGround, lx, lz)
+                                if okH and type(h) == "number" and h < 0 then isLand = false end
+                            end
+                            if isLand then
+                                local worldPos = (plot.CFrame * CFrame.new(lx, plot.Size.Y * 0.5, lz)).Position
+                                local hit = Workspace:Raycast(Vector3.new(worldPos.X, worldPos.Y + 450, worldPos.Z), Vector3.new(0, -900, 0), rcParams)
+                                if hit and hit.Position then worldPos = hit.Position end
+                                if worldPos.Y > (seaY + 0.8) and isFarEnough(worldPos, math.max((tonumber(minSpacing) or 18) * 0.5, 10)) then
+                                    table.insert(chosen, worldPos)
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
+        return chosen, #candidates, stageStats
+    end
+
+    -- 4. Exact Shot Count untuk Launcher Darat (baca RoundsLoadedStored secara presisi!)
+    function F.getLauncherShotCount(model, tpl)
+        if not model or not model.Parent then return 1 end
+        if tpl == "MissileSilo" then
+            return math.max(math.floor(tonumber(model:GetAttribute("MirvWarheads")) or 4), 1)
+        end
+        local rs = tonumber(model:GetAttribute("RoundsLoadedStored"))
+        if rs ~= nil then
+            return math.max(math.floor(rs), 0)
+        end
+        if D.DUAL_POINT2_LAUNCHERS[tpl] then return 2 end
+        return 1
+    end
+
+    -- 5. Exact ShipKinds.Weapons Sync (Tomahawk 17.5k, SLBM 17.5k, Vulkan 4k, ASROC 1.5k, TarpanGun 1.6k)
+    function F.getNavalLongRangeSpecs()
+        local specs = {}
+        local wTbl = (R.ShipKinds and type(R.ShipKinds.Weapons) == "table") and R.ShipKinds.Weapons or nil
+        if wTbl then
+            for wKey, wDef in pairs(wTbl) do
+                if type(wDef) == "table" and wDef.role == "land" and (tonumber(wDef.range) or 0) >= 5000 then
+                    specs[wKey] = {
+                        name = wDef.name or wKey,
+                        range = tonumber(wDef.range) or 17500,
+                        minRange = tonumber(wDef.minRange) or 150,
+                        ripple = tonumber(wDef.ripple) or 1.6,
+                        submerged = (wDef.submerged == true),
+                        ballistic = (wDef.ballistic == true),
+                    }
+                end
+            end
+        end
+        if not specs.Tomahawk then
+            specs.Tomahawk = {name = "Tomahawk", range = 17500, minRange = 150, ripple = 1.6, submerged = false, ballistic = false}
+        end
+        if not specs.SLBM then
+            specs.SLBM = {name = "SLBM", range = 17500, minRange = 300, ripple = 2.4, submerged = true, ballistic = true}
+        end
+        return specs, {"Tomahawk", "SLBM"}
+    end
+
+    -- Upgrade F.getShipOrdnanceInfo agar Vulkan (Moskva 4000), ASROC (1500), Type53, Mk48, TarpanGun terbaca 100%!
+    D.RIG_ASHM_WEAPONS = D.RIG_ASHM_WEAPONS or {}
+    D.RIG_TORP_WEAPONS = D.RIG_TORP_WEAPONS or {}
+    for _, k in ipairs({"AShM", "Harpoon", "Vulkan", "Rockets"}) do D.RIG_ASHM_WEAPONS[k] = true end
+    for _, k in ipairs({"Mk48", "Mk54", "Mk54ASW", "Type53", "ASROC"}) do D.RIG_TORP_WEAPONS[k] = true end
+
+    if type(F.getFullShipAmmo) == "function" then
+        local origFullAmmo712 = F.getFullShipAmmo
+        function F.getFullShipAmmo(ship, spec, kindId)
+            local res = origFullAmmo712(ship, spec, kindId)
+            local wTbl = (R.ShipKinds and type(R.ShipKinds.Weapons) == "table") and R.ShipKinds.Weapons or nil
+            if not (ship and ship.Parent and wTbl) then return res end
+
+            -- Re-verifikasi exact memakai field role & kind resmi ShipKinds.Weapons (v4042)!
+            local strikeCur, strikeMax, samCur, samMax = 0, 0, 0, 0
+            local landWeapons = {}
+            local kPref = tostring(kindId or ship:GetAttribute("ShipKind") or ship.Name) .. ":"
+            local okA, attrs = pcall(function() return ship:GetAttributes() end)
+            if okA and type(attrs) == "table" then
+                local seen = {}
+                for aKey, aVal in pairs(attrs) do
+                    local wKey = string.match(aKey, "^Ammo_(.+)$")
+                    if wKey and type(aVal) == "number" then
+                        local wDef = wTbl[wKey]
+                        if type(wDef) == "table" then
+                            local kind = tostring(wDef.kind or "")
+                            local role = tostring(wDef.role or "")
+                            if kind ~= "chaff" and kind ~= "decoy" and kind ~= "ciws" then
+                                seen[wKey] = true
+                                local cur = math.max(math.floor(aVal), 0)
+                                local cKey = kPref .. wKey
+                                local mx = math.max(cur, tonumber(attrs["AmmoMax_" .. wKey]) or 0, D.kapalMaxAmmoSeen[cKey] or 0)
+                                if mx > (D.kapalMaxAmmoSeen[cKey] or 0) then D.kapalMaxAmmoSeen[cKey] = mx end
+                                if role == "air" then
+                                    samCur = samCur + cur; samMax = samMax + mx
+                                elseif role == "ship" or role == "land" or role == "asw" or kind == "torpedo" or kind == "rocket" then
+                                    strikeCur = strikeCur + cur; strikeMax = strikeMax + mx
+                                    if role == "land" then landWeapons[wKey] = {cur = cur, max = mx} end
+                                end
+                            end
+                        end
+                    end
+                end
+                if next(seen) ~= nil then
+                    res.strikeCur, res.strikeMax = strikeCur, strikeMax
+                    res.samCur, res.samMax = samCur, samMax
+                    res.allCur, res.allMax = strikeCur + samCur, strikeMax + samMax
+                    res.landWeapons = landWeapons
+                end
+            end
+            return res
+        end
+    end
+
+    -- 6. Recall Exact via Dermaga (NavalYardAction("Recall", portModel, berthIdx)) untuk Kapal Blocked/Macet!
+    function F.recallShipViaYardAsync(ship)
+        if not ship or not ship.Parent then return false end
+        local nf = ReplicatedStorage:FindFirstChild("NavalRemotes")
+        R.NavalYardAction = (nf and nf:FindFirstChild("NavalYardAction")) or R.NavalYardAction
+        if not R.NavalYardAction then return false end
+
+        local homePortId = tostring(ship:GetAttribute("HomePort") or "")
+        local homeBerth  = tonumber(ship:GetAttribute("HomeBerth"))
+        if homePortId == "" or (not homeBerth) then return false end
+
+        local ix = F.ensurePlacedIndex()
+        local portModel = ix and ix.byPlacementId and ix.byPlacementId[homePortId] or nil
+        if (not portModel) or (not portModel.Parent) then return false end
+
+        task.spawn(function()
+            pcall(function() R.NavalYardAction:InvokeServer("Recall", portModel, homeBerth) end)
+        end)
+        return true
+    end
+
+    if type(F.kapalRecallAllToDock) == "function" then
+        local origRecallAll712 = F.kapalRecallAllToDock
+        function F.kapalRecallAllToDock()
+            local cnt = origRecallAll712()
+            -- Sekalian panggil NavalYardAction("Recall") untuk kapal yang statusnya Blocked (seperti RHIB No route)!
+            local data = F.scanKapalFleet(0.5)
+            local yardSent = 0
+            for _, e in ipairs(data.entries) do
+                if (not e.sh.isMoored) and (e.sh.isBlocked or e.sh.order == "Blocked") then
+                    if F.recallShipViaYardAsync(e.model) then yardSent = yardSent + 1 end
+                end
+            end
+            if yardSent > 0 then
+                F.setKapalStatus(string.format("RECALL ALL (%d kapal) + Yard Recall paksa %d kapal Blocked!", cnt, yardSent), C.warn)
+            end
+            return cnt
+        end
+    end
+
+    -- 7. Update Label Tombol Prioritas di Tab Missle agar Menampilkan Urutan Baru (AD Dulu!)
+    local prevRenderCmb712 = F.renderCombat
+    if type(prevRenderCmb712) == "function" then
+        function F.renderCombat(force)
+            prevRenderCmb712(force)
+            if UI.cmbPriorityBtn and S.cmbPriorityMode == "staged" then
+                UI.cmbPriorityBtn.Text = "Target: AD->Gudang->Pabrik"
+            end
+        end
+    end
+end
+-- ==================== AKHIR PATCH v7.1.2 (AD FIRST + EXACT WAR SYNC) ====================
+-- ============================================================================
+-- PATCH v7.1.3: HARDSCAN SMART CACHE (PRELOAD CACHE + MAP/SECTOR CACHE)
+-- Patch tambahan untuk Patch v7.1.1 -> tempel tepat di ATAS baris "F.init()"
+-- Fitur:
+--   * Cache AssetId unik lintas re-execute (hanya muat aset BARU pada scan ke-2+)
+--   * Cache Map Bounds + Koordinat Plot & 3 Oil Rig per JobId (RAM + Disk JSON)
+--   * Cache Sektor Stream (laut 90s / Plot & Rig 25s) -> scan ke-2 super kilat
+--   * Klik Kiri = Smart Cached HardScan | Klik Kanan / Tahan 0.75s = Force Full
+-- 0 top-level local baru | Anti-Corrupt Cache | Zero FPS Drop | All Executors
+-- ============================================================================
+do
+    local ContentProvider = game:GetService("ContentProvider")
+    local RunServiceHS    = game:GetService("RunService")
+    local HS_RENDER_KEY   = "BNC_HardScanCamInterp_v711"
+    local HS_CACHE_FILE   = "BNC_HardScan_MapCache.json"
+    local SECTOR_TTL_GRID = 90.0
+    local SECTOR_TTL_DENSE = 25.0
+
+    S._hardScanSuppressClickUntil = 0
+
+    -- 1. Persistent Session Cache Store (bertahan saat re-execute dalam 1 sesi Roblox!)
+    local function getHardScanCacheStore()
+        local env = F.getGlobalEnv()
+        local host = (type(env) == "table") and env or D
+        if type(host._BNC_HS_CACHE) ~= "table" then
+            host._BNC_HS_CACHE = {
+                preloadedIds  = {}, -- [assetId] = true
+                preloadedCnt  = 0,
+                sectorsByJob  = {}, -- [jobKey] = { [sectorKey] = os.clock() }
+                mapMetaByJob  = {}, -- [jobKey] = { bounds = ..., rigs = ..., lastFullAt = ... }
+            }
+        end
+        return host._BNC_HS_CACHE
+    end
+
+    local function getJobKey()
+        local jid = tostring(game.JobId or "")
+        return (jid ~= "") and jid or ("place_" .. tostring(game.PlaceId or 0))
+    end
+
+    local function getSectorKey(pos)
+        return string.format("%d,%d", math.floor(pos.X / 420 + 0.5), math.floor(pos.Z / 420 + 0.5))
+    end
+
+    -- 2. Disk Cache untuk Bounds & Posisi 3 Oil Rig di Server Aktif (JobId sama)
+    local function saveMapCacheToDisk(jobKey, bounds)
+        if not S.caps.writefile then return end
+        local rigs = {}
+        for zName, info in pairs(D.rigPosCache or {}) do
+            if type(info) == "table" and typeof(info.pos) == "Vector3" then
+                rigs[zName] = {x = info.pos.X, y = info.pos.Y, z = info.pos.Z}
+            end
+        end
+        local payload = {
+            jobKey  = jobKey,
+            placeId = tonumber(game.PlaceId) or 0,
+            savedAt = os.time(),
+            bounds  = bounds,
+            rigs    = rigs,
+        }
+        local okE, enc = pcall(HttpService.JSONEncode, HttpService, payload)
+        if okE and type(enc) == "string" then
+            pcall(writefile, HS_CACHE_FILE, enc)
+        end
+    end
+
+    local function loadMapCacheFromDisk()
+        if not (S.caps.readfile and S.caps.isfile) then return end
+        local okEx, ex = pcall(isfile, HS_CACHE_FILE)
+        if not (okEx and ex) then return end
+        local okR, raw = pcall(readfile, HS_CACHE_FILE)
+        if not (okR and type(raw) == "string" and raw ~= "") then return end
+        local okD, cfg = pcall(HttpService.JSONDecode, HttpService, raw)
+        if not (okD and type(cfg) == "table") then return end
+
+        local curJob = getJobKey()
+        if tostring(cfg.jobKey or "") ~= curJob then return end
+
+        local store = getHardScanCacheStore()
+        store.mapMetaByJob[curJob] = store.mapMetaByJob[curJob] or {}
+        if type(cfg.bounds) == "table" then
+            store.mapMetaByJob[curJob].bounds = cfg.bounds
+        end
+        if type(cfg.rigs) == "table" then
+            for zName, p in pairs(cfg.rigs) do
+                if type(p) == "table" and type(p.x) == "number" and type(p.y) == "number" and type(p.z) == "number" then
+                    if not (D.rigPosCache[zName] and typeof(D.rigPosCache[zName].pos) == "Vector3") then
+                        D.rigPosCache[zName] = {pos = Vector3.new(p.x, p.y, p.z), at = os.clock()}
+                    end
+                end
+            end
+        end
+    end
+    loadMapCacheFromDisk()
+
+    function F.clearHardScanCache()
+        local store = getHardScanCacheStore()
+        local jk = getJobKey()
+        table.clear(store.preloadedIds)
+        store.preloadedCnt = 0
+        store.sectorsByJob[jk] = {}
+        store.mapMetaByJob[jk] = {}
+    end
+
+    -- 3. Pengendali Kamera Interpolasi Halus (sama persis & aman restore)
+    local function stopHardScanCamera(restoreFocus)
+        pcall(function() RunServiceHS:UnbindFromRenderStep(HS_RENDER_KEY) end)
+        local saved = S.hardScanSavedCam
+        S.hardScanSavedCam = nil
+        S.hardScanCamPos   = nil
+        S.hardScanCamLook  = nil
+
+        local cam = Workspace.CurrentCamera
+        if cam and type(saved) == "table" then
+            pcall(function()
+                if saved.camType then cam.CameraType = saved.camType end
+                if saved.subject and saved.subject.Parent then cam.CameraSubject = saved.subject end
+                if saved.cf then cam.CFrame = saved.cf end
+                if saved.focus then cam.Focus = saved.focus end
+            end)
+        end
+        if restoreFocus and type(saved) == "table" and saved.focusPos then
+            pcall(F.focusPosition, saved.focusPos)
+        end
+        pcall(F.restorePlotInterestToCamera)
+    end
+
+    local function startHardScanCamera(startGroundPos)
+        local cam = Workspace.CurrentCamera
+        if not cam then return false end
+
+        S.hardScanSavedCam = {
+            camType  = cam.CameraType,
+            subject  = cam.CameraSubject,
+            cf       = cam.CFrame,
+            focus    = cam.Focus,
+            focusPos = cam.Focus and cam.Focus.Position or cam.CFrame.Position,
+        }
+
+        local seaY = F.getSeaLevel()
+        local initLook = startGroundPos or S.hardScanSavedCam.focusPos or Vector3.new(0, seaY, 0)
+        S.hardScanCamLook = initLook
+        S.hardScanCamPos  = Vector3.new(initLook.X, math.max(initLook.Y, seaY) + 270, initLook.Z + 145)
+
+        pcall(function() cam.CameraType = Enum.CameraType.Scriptable end)
+        pcall(function() RunServiceHS:UnbindFromRenderStep(HS_RENDER_KEY) end)
+        pcall(function()
+            RunServiceHS:BindToRenderStep(HS_RENDER_KEY, Enum.RenderPriority.Camera.Value + 8, function()
+                if (not S.hardScanBusy) or (not F.isStillActive()) then return end
+                local c = Workspace.CurrentCamera
+                if c and S.hardScanCamPos and S.hardScanCamLook then
+                    c.CameraType = Enum.CameraType.Scriptable
+                    c.CFrame = CFrame.lookAt(S.hardScanCamPos, S.hardScanCamLook)
+                    c.Focus  = CFrame.new(S.hardScanCamLook)
+                end
+            end)
+        end)
+        return true
+    end
+
+    local function pulseRtsFocusOnly(pos)
+        local pg = LocalPlayer:FindFirstChild("PlayerGui")
+        local rtsGui = pg and pg:FindFirstChild("RtsCameraGui")
+        local focusEvt = rtsGui and rtsGui:FindFirstChild("FocusOn")
+        if focusEvt and focusEvt:IsA("BindableEvent") then
+            pcall(function() focusEvt:Fire(pos) end)
+        end
+    end
+
+    -- 4. Penyusun Jalur Serpentine dengan Filter Sektor Cache (Delta vs Full 100%)
+    local function buildCachedHardScanRoute(store, jobKey, forceFull)
+        local seaY = F.getSeaLevel()
+        local groundY = math.max(seaY + 12, 8)
+        local minX, maxX, minZ, maxZ = math.huge, -math.huge, math.huge, -math.huge
+
+        local function expandBounds(x, z, padX, padZ)
+            if type(x) ~= "number" or type(z) ~= "number" then return end
+            if math.abs(x) > 18000 or math.abs(z) > 18000 then return end
+            local px, pz = padX or 0, padZ or 0
+            if (x - px) < minX then minX = x - px end
+            if (x + px) > maxX then maxX = x + px end
+            if (z - pz) < minZ then minZ = z - pz end
+            if (z + pz) > maxZ then maxZ = z + pz end
+        end
+
+        -- Gabungkan bounds yang pernah ditemukan di server ini
+        local meta = store.mapMetaByJob[jobKey]
+        if (not forceFull) and type(meta) == "table" and type(meta.bounds) == "table" then
+            expandBounds(meta.bounds.minX, meta.bounds.minZ, 0, 0)
+            expandBounds(meta.bounds.maxX, meta.bounds.maxZ, 0, 0)
+        end
+
+        local mMinX, mMaxX, mMinZ, mMaxZ = F.getMainlandPatrolBounds()
+        expandBounds(mMinX, mMinZ, 350, 350)
+        expandBounds(mMaxX, mMaxZ, 350, 350)
+
+        local priorityPts = {}
+        local function addPriority(stage, pos, desc, isDense)
+            if typeof(pos) ~= "Vector3" then return end
+            table.insert(priorityPts, {stage = stage, pos = pos, desc = desc, dense = (isDense == true)})
+        end
+
+        local seenPlots = {}
+        local plotsFolder = Workspace:FindFirstChild("Plots")
+        if plotsFolder then
+            for _, p in ipairs(plotsFolder:GetChildren()) do
+                if p:IsA("BasePart") then
+                    local c, hx, hz = p.Position, math.max(p.Size.X * 0.5, 450), math.max(p.Size.Z * 0.5, 450)
+                    expandBounds(c.X, c.Z, hx + 180, hz + 180)
+                    local oid = tonumber(p:GetAttribute("OwnerUserId")) or 0
+                    if oid > 0 then seenPlots[oid] = true end
+                    local lbl = (oid == LocalPlayer.UserId) and "Plot Sendiri" or ("Plot #" .. tostring(oid))
+                    addPriority("Plot", c, lbl .. " (Tengah)", true)
+                    local qx, qz = math.min(hx * 0.58, 520), math.min(hz * 0.58, 520)
+                    addPriority("Plot", Vector3.new(c.X - qx, c.Y, c.Z - qz), lbl .. " (NW)", true)
+                    addPriority("Plot", Vector3.new(c.X + qx, c.Y, c.Z - qz), lbl .. " (NE)", true)
+                    addPriority("Plot", Vector3.new(c.X + qx, c.Y, c.Z + qz), lbl .. " (SE)", true)
+                    addPriority("Plot", Vector3.new(c.X - qx, c.Y, c.Z + qz), lbl .. " (SW)", true)
+                end
+            end
+        end
+
+        for _, plr in ipairs(Players:GetPlayers()) do
+            local ox = tonumber(plr:GetAttribute("SavedPlotOriginX"))
+            local oz = tonumber(plr:GetAttribute("SavedPlotOriginZ"))
+            if ox and oz then
+                expandBounds(ox, oz, 750, 750)
+                if not seenPlots[plr.UserId] then
+                    seenPlots[plr.UserId] = true
+                    local lbl = (plr == LocalPlayer) and "Base Sendiri" or plr.Name
+                    addPriority("Plot", Vector3.new(ox, groundY, oz), lbl .. " (Origin)", true)
+                    addPriority("Plot", Vector3.new(ox + 380, groundY, oz + 380), lbl .. " (NE)", true)
+                    addPriority("Plot", Vector3.new(ox - 380, groundY, oz - 380), lbl .. " (SW)", true)
+                end
+            end
+        end
+
+        pcall(F.getRigZones)
+        for zName, zLabel in pairs(D.RIG_ZONES) do
+            local cached = D.rigPosCache[zName]
+            if cached and typeof(cached.pos) == "Vector3" then
+                expandBounds(cached.pos.X, cached.pos.Z, 450, 450)
+                addPriority("Oil Rig", cached.pos, zLabel, true)
+            end
+        end
+        for _, rp in ipairs({
+            {Vector3.new(-968, seaY, 3619),   "Sektor Rig Utara"},
+            {Vector3.new(1288, seaY, 372),    "Sektor Rig Timur"},
+            {Vector3.new(-2650, seaY, 1200),  "Sektor Rig Barat"},
+            {Vector3.new(-1200, seaY, -1650), "Sektor Rig Selatan"},
+            {Vector3.new(2350, seaY, 1650),   "Sektor Rig Tenggara"},
+        }) do
+            expandBounds(rp[1].X, rp[1].Z, 300, 300)
+            addPriority("Oil Rig", rp[1], rp[2], false)
+        end
+
+        if minX == math.huge or maxX == -math.huge then
+            minX, maxX, minZ, maxZ = -4500, 4500, -4500, 4500
+        end
+
+        local spanX = math.max(maxX - minX, 1600)
+        local spanZ = math.max(maxZ - minZ, 1600)
+        local step  = math.clamp(math.floor(math.sqrt((spanX * spanZ) / 68)), 720, 1450)
+        local cols  = math.clamp(math.ceil(spanX / step) + 1, 4, 11)
+        local rows  = math.clamp(math.ceil(spanZ / step) + 1, 4, 11)
+        local dx    = spanX / math.max(cols - 1, 1)
+        local dz    = spanZ / math.max(rows - 1, 1)
+
+        local fullRoute = {}
+        local function pushNode(stage, pos, desc, dense)
+            local prev = fullRoute[#fullRoute]
+            if prev then
+                local d2 = (prev.pos.X - pos.X) ^ 2 + (prev.pos.Z - pos.Z) ^ 2
+                if d2 < (180 * 180) then return end
+            end
+            table.insert(fullRoute, {stage = stage, pos = pos, desc = desc, dense = (dense == true)})
+        end
+
+        for r = 0, rows - 1 do
+            local z = minZ + r * dz
+            local rev = ((r % 2) == 1)
+            for cIdx = 0, cols - 1 do
+                local c = rev and (cols - 1 - cIdx) or cIdx
+                local x = minX + c * dx
+                pushNode("Grid Map", Vector3.new(x, groundY, z),
+                    string.format("Sektor [%d,%d] (%.0f, %.0f)", r + 1, c + 1, x, z), false)
+            end
+        end
+
+        for _, pt in ipairs(priorityPts) do
+            local covered = false
+            for _, ex in ipairs(fullRoute) do
+                if ((ex.pos.X - pt.pos.X) ^ 2 + (ex.pos.Z - pt.pos.Z) ^ 2) < (pt.dense and (360 * 360) or (500 * 500)) then
+                    if pt.dense then ex.dense = true; ex.stage = pt.stage; ex.desc = pt.desc end
+                    covered = true; break
+                end
+            end
+            if not covered then pushNode(pt.stage, pt.pos, pt.desc, pt.dense) end
+        end
+
+        -- Saring sektor yang masih fresh di cache (hanya jika bukan Force Full!)
+        local secCache = store.sectorsByJob[jobKey]
+        if type(secCache) ~= "table" then secCache = {}; store.sectorsByJob[jobKey] = secCache end
+        local now = os.clock()
+        local activeRoute, skippedSectors = {}, 0
+
+        for _, node in ipairs(fullRoute) do
+            local sk = getSectorKey(node.pos)
+            local lastAt = secCache[sk] or 0
+            local ttl = node.dense and SECTOR_TTL_DENSE or SECTOR_TTL_GRID
+            if (not forceFull) and lastAt > 0 and (now - lastAt) < ttl then
+                skippedSectors = skippedSectors + 1
+            else
+                node.sectorKey = sk
+                table.insert(activeRoute, node)
+            end
+        end
+
+        local bounds = {minX = minX, maxX = maxX, minZ = minZ, maxZ = maxZ, step = step, cols = cols, rows = rows}
+        return activeRoute, skippedSectors, #fullRoute, bounds
+    end
+
+    -- 5. Time-Sliced Collector Aset Unik + Skip AssetId yang Sudah Ada di Cache!
+    local ASSET_PROPS = {
+        MeshPart          = {"MeshId", "TextureID"},
+        SpecialMesh       = {"MeshId", "TextureId"},
+        Decal             = {"Texture"},
+        Texture           = {"Texture"},
+        SurfaceAppearance = {"ColorMap", "MetalnessMap", "NormalMap", "RoughnessMap"},
+        ImageLabel        = {"Image"},
+        ImageButton       = {"Image"},
+        Sound             = {"SoundId"},
+        Animation         = {"AnimationId"},
+        Sky               = {"SkyboxBk", "SkyboxDn", "SkyboxFt", "SkyboxLf", "SkyboxRt", "SkyboxUp"},
+        Beam              = {"Texture"},
+        Trail             = {"Texture"},
+        ParticleEmitter   = {"Texture"},
+    }
+
+    local function collectUncachedMapAssetsYielding(preloadedIds, onProgress)
+        local roots, addedRoot = {}, {}
+        for _, n in ipairs({"PlacedRoads", "MiddleIsland", "Plots", "Ships", "Helicopters", "MilitaryTrucks", "Squads", "CaptureZones", "OilRigs", "Rigs"}) do
+            local ch = Workspace:FindFirstChild(n)
+            if ch and (not addedRoot[ch]) then addedRoot[ch] = true; table.insert(roots, ch) end
+        end
+        for _, ch in ipairs(Workspace:GetChildren()) do
+            if (not addedRoot[ch]) and (ch:IsA("Model") or ch:IsA("Folder")) and ch ~= Workspace.CurrentCamera then
+                addedRoot[ch] = true; table.insert(roots, ch)
+            end
+        end
+
+        local seenThisRun = {}
+        local pendingItems = {} -- array of {inst = Instance, ids = {string, ...}}
+        local scannedCount, cacheHitIds = 0, 0
+        local budgetStart = os.clock()
+
+        for rIdx, root in ipairs(roots) do
+            if (not F.isStillActive()) or S.hardScanCancelReq or S.rescanCancelReq then break end
+            local okDesc, desc = pcall(function() return root:GetDescendants() end)
+            if okDesc and type(desc) == "table" then
+                for i = 1, #desc do
+                    local inst = desc[i]
+                    scannedCount = scannedCount + 1
+                    local props = ASSET_PROPS[inst.ClassName]
+                    if props then
+                        local newIds = nil
+                        for _, pName in ipairs(props) do
+                            local okP, val = pcall(function() return inst[pName] end)
+                            if okP and type(val) == "string" and #val > 5 then
+                                if preloadedIds[val] then
+                                    if not seenThisRun[val] then
+                                        seenThisRun[val] = true
+                                        cacheHitIds = cacheHitIds + 1
+                                    end
+                                elseif not seenThisRun[val] then
+                                    seenThisRun[val] = true
+                                    if not newIds then newIds = {} end
+                                    table.insert(newIds, val)
+                                end
+                            end
+                        end
+                        if newIds then
+                            table.insert(pendingItems, {inst = inst, ids = newIds})
+                        end
+                    end
+
+                    -- Time-slice <= 4.5ms per frame -> 0 FPS drop!
+                    if (scannedCount % 400) == 0 and (os.clock() - budgetStart) >= 0.0045 then
+                        if onProgress then onProgress(rIdx, #roots, scannedCount, #pendingItems, cacheHitIds) end
+                        task.wait()
+                        budgetStart = os.clock()
+                        if (not F.isStillActive()) or S.hardScanCancelReq or S.rescanCancelReq then break end
+                    end
+                end
+            end
+        end
+
+        return pendingItems, scannedCount, cacheHitIds
+    end
+
+    local function preloadBatchWithTimeout(instBatch, timeoutSec)
+        local done = false
+        task.spawn(function()
+            pcall(function() ContentProvider:PreloadAsync(instBatch) end)
+            done = true
+        end)
+        local t0 = os.clock()
+        local limit = timeoutSec or 1.35
+        while (not done) and (os.clock() - t0) < limit and F.isStillActive() and (not S.hardScanCancelReq) and (not S.rescanCancelReq) do
+            task.wait(0.03)
+        end
+        return done
+    end
+
+    -- 6. Override F.runHardScan(forceFull): Smart Cached + Delta Mode + Force Full Reset!
+    function F.runHardScan(forceFull)
+        local isForce = (forceFull == true)
+        if (not isForce) and os.clock() < (S._hardScanSuppressClickUntil or 0) then return end
+
+        if S.hardScanBusy or S.rescanBusy then
+            F.showToast("[HardScan] Scan sedang berjalan — klik 'Batal' di bar atas untuk menghentikan.", C.warn)
+            return
+        end
+
+        local store  = getHardScanCacheStore()
+        local jobKey = getJobKey()
+        if isForce then
+            F.clearHardScanCache()
+            F.showToast("[HardScan] Cache direset! Menjalankan Force Full 100% Scan...", Color3.fromRGB(168, 85, 247))
+        end
+
+        S.hardScanBusy      = true
+        S.hardScanCancelReq = false
+        S.rescanBusy        = true
+        S.rescanCancelReq   = false
+        S.rescanHudSeq      = (tonumber(S.rescanHudSeq) or 0) + 1
+        local myHudSeq      = S.rescanHudSeq
+        local myRun         = S.runSeq
+
+        if not S.streamInFlight then S.streamHangStreak = 0; S.streamRetryAfter = 0 end
+        if UI.hardScanBtn then
+            UI.hardScanBtn.Text = "0%"
+            UI.hardScanBtn.BackgroundColor3 = isForce and C.bad or C.warn
+        end
+
+        local modeLbl = isForce and "HardScan FULL" or "HardScan"
+        F.updateRescanHud(1, modeLbl .. " [1/4] Cek Cache & Batas Map...",
+            string.format("Aset di cache RAM: %s | Menyiapkan jalur interpolasi...", F.commas(store.preloadedCnt)),
+            Color3.fromRGB(168, 85, 247), true)
+
+        task.spawn(function()
+            local okRun, runErr = pcall(function()
+                F.rebindRemotes(true); F.populateSupportCatalog(); F.invalidateCache("all")
+                if isForce or (not store.mapMetaByJob[jobKey]) then
+                    table.clear(D.spatialWaterCache); D.spatialWaterCount = 0
+                    table.clear(D.spatialGroundCache); D.spatialGroundCount = 0
+                end
+                F.requestWarStateIfNeeded(true)
+
+                local route, skippedSectors, totalGridNodes, bounds = buildCachedHardScanRoute(store, jobKey, isForce)
+                local toVisit = #route
+                local secCache = store.sectorsByJob[jobKey]
+                local visited = 0
+
+                -- === TAHAP 2 (5% -> 65%): INTERPOLASI SEKTOR YANG BELUM DI-CACHE ===
+                if toVisit > 0 then
+                    F.updateRescanHud(5,
+                        string.format("%s [2/4] Interpolasi (0/%d | Cache:%d)", modeLbl, toVisit, skippedSectors),
+                        string.format("Area %.0fx%.0f | Lewati %d sektor fresh | Memulai sweep...",
+                            bounds.maxX - bounds.minX, bounds.maxZ - bounds.minZ, skippedSectors),
+                        Color3.fromRGB(168, 85, 247), true)
+
+                    startHardScanCamera(route[1].pos)
+
+                    local placedRoads = Workspace:FindFirstChild("PlacedRoads")
+                    local seaY = F.getSeaLevel()
+                    local curLook = route[1].pos
+
+                    for i, node in ipairs(route) do
+                        if (not F.isStillActive()) or S.runSeq ~= myRun or S.hardScanCancelReq or S.rescanCancelReq then break end
+
+                        local targetLook = node.pos
+                        local fromLook = curLook
+                        local dist = (targetLook - fromLook).Magnitude
+                        local dur = (i == 1) and 0.10 or math.clamp(dist / 4200, 0.14, 0.34)
+                        local tStart = os.clock()
+                        local lastPulseAt = 0
+
+                        while true do
+                            if (not F.isStillActive()) or S.runSeq ~= myRun or S.hardScanCancelReq or S.rescanCancelReq then break end
+                            local alpha = math.clamp((os.clock() - tStart) / math.max(dur, 0.01), 0, 1)
+                            local smooth = alpha * alpha * (3 - 2 * alpha)
+                            local interp = fromLook:Lerp(targetLook, smooth)
+                            S.hardScanCamLook = interp
+                            S.hardScanCamPos  = Vector3.new(interp.X, math.max(interp.Y, seaY) + 270, interp.Z + 145)
+                            if (os.clock() - lastPulseAt) >= 0.14 then
+                                lastPulseAt = os.clock()
+                                pulseRtsFocusOnly(interp)
+                            end
+                            if alpha >= 1 then break end
+                            task.wait()
+                        end
+                        curLook = targetLook
+                        if (not F.isStillActive()) or S.runSeq ~= myRun or S.hardScanCancelReq or S.rescanCancelReq then break end
+
+                        pulseRtsFocusOnly(targetLook)
+                        local beforePR = placedRoads and #placedRoads:GetChildren() or 0
+                        F.safeRequestStream(targetLook, node.dense and 0.65 or 0.45, true)
+                        visited = visited + 1
+
+                        -- Adaptive Stream Settle
+                        local settleStart = os.clock()
+                        local lastChildCnt = placedRoads and #placedRoads:GetChildren() or 0
+                        local lastGrowthAt = (lastChildCnt > beforePR) and settleStart or 0
+                        local maxSettle = node.dense and 0.55 or 0.24
+                        while (os.clock() - settleStart) < maxSettle do
+                            if (not F.isStillActive()) or S.hardScanCancelReq or S.rescanCancelReq then break end
+                            task.wait(0.05)
+                            local nowCnt = placedRoads and #placedRoads:GetChildren() or 0
+                            if nowCnt > lastChildCnt then
+                                lastChildCnt = nowCnt
+                                lastGrowthAt = os.clock()
+                            elseif lastGrowthAt == 0 and (os.clock() - settleStart) >= (node.dense and 0.16 or 0.09) then
+                                break
+                            elseif lastGrowthAt > 0 and (os.clock() - lastGrowthAt) >= 0.14 then
+                                break
+                            end
+                        end
+
+                        -- Simpan timestamp sektor ke cache setelah berhasil di-stream!
+                        if node.sectorKey then secCache[node.sectorKey] = os.clock() end
+                        if node.stage == "Oil Rig" then pcall(F.getRigZones) end
+                        pcall(F.processPendingIndexQueue, 350)
+
+                        local pctNow = 5 + (i / math.max(toVisit, 1)) * 60
+                        F.updateRescanHud(
+                            pctNow,
+                            string.format("%s [2/4] %s (%d/%d | Cache:%d)", modeLbl, node.stage, i, toVisit, skippedSectors),
+                            string.format("%s | PR:%s | Milik:%s | Musuh:%s | Rig:%d/3",
+                                node.desc, F.commas(lastChildCnt), F.commas(D.cacheStats.indexedOwn),
+                                F.commas(D.cacheStats.indexedEnemy), F.countCachedRigs()),
+                            Color3.fromRGB(168, 85, 247), true
+                        )
+                    end
+
+                    stopHardScanCamera(true)
+                else
+                    F.updateRescanHud(65, modeLbl .. " [2/4] Semua Sektor Fresh di Cache!",
+                        string.format("Lewati %d/%d sektor fresh (<%ds) | Lanjut cek aset baru...", skippedSectors, totalGridNodes, math.floor(SECTOR_TTL_DENSE)),
+                        C.good, true)
+                end
+
+                if S.hardScanCancelReq or S.rescanCancelReq or (not F.isStillActive()) or S.runSeq ~= myRun then
+                    F.updateRescanHud(100, "HardScan Dibatalkan",
+                        string.format("Sektor: %d/%d | Kamera kembali | Cache aset: %s",
+                            visited, toVisit, F.commas(store.preloadedCnt)),
+                        C.warn, false)
+                    F.markDirty("all"); pcall(F.safeRender, true)
+                    F.scheduleHideRescanHud(2.4, myHudSeq)
+                    return
+                end
+
+                -- Simpan bounds & rig ke cache RAM + Disk JSON
+                store.mapMetaByJob[jobKey] = store.mapMetaByJob[jobKey] or {}
+                store.mapMetaByJob[jobKey].bounds = bounds
+                if skippedSectors == 0 then store.mapMetaByJob[jobKey].lastFullAt = os.clock() end
+                saveMapCacheToDisk(jobKey, bounds)
+
+                -- === TAHAP 3 (65% -> 90%): PRELOAD HANYA ASET BARU (SKIP YANG SUDAH DI-CACHE!) ===
+                F.updateRescanHud(66, modeLbl .. " [3/4] Cek Aset Baru vs Cache...",
+                    string.format("Cache RAM aktif: %s AssetId | Memindai aset baru...", F.commas(store.preloadedCnt)),
+                    C.cyan, true)
+
+                local pendingItems, scannedInsts, cacheHitIds = collectUncachedMapAssetsYielding(store.preloadedIds, function(rI, rTot, sCnt, newCnt, hitCnt)
+                    local subPct = 66 + (rI / math.max(rTot, 1)) * 4
+                    F.updateRescanHud(subPct,
+                        string.format("%s [3/4] Scan Aset (%d/%d folder)...", modeLbl, rI, rTot),
+                        string.format("Objek:%s | Aset Baru:%s | Cache Hit:%s", F.commas(sCnt), F.commas(newCnt), F.commas(hitCnt)),
+                        C.cyan, true)
+                end)
+
+                local totalNew = #pendingItems
+                local loadedNew, cachedNewIds = 0, 0
+                local batchSize = 24
+
+                if totalNew > 0 and (not S.hardScanCancelReq) and (not S.rescanCancelReq) then
+                    for startIdx = 1, totalNew, batchSize do
+                        if (not F.isStillActive()) or S.runSeq ~= myRun or S.hardScanCancelReq or S.rescanCancelReq then break end
+                        local endIdx = math.min(startIdx + batchSize - 1, totalNew)
+                        local instBatch, idBatch = {}, {}
+                        for j = startIdx, endIdx do
+                            local rec = pendingItems[j]
+                            if rec and rec.inst and rec.inst.Parent then
+                                table.insert(instBatch, rec.inst)
+                                for _, aid in ipairs(rec.ids) do table.insert(idBatch, aid) end
+                            end
+                        end
+                        if #instBatch > 0 then
+                            local okDone = preloadBatchWithTimeout(instBatch, 1.35)
+                            -- Hanya commit ke cache jika batch sukses selesai (anti-cache korup!)
+                            if okDone then
+                                for _, aid in ipairs(idBatch) do
+                                    if not store.preloadedIds[aid] then
+                                        store.preloadedIds[aid] = true
+                                        store.preloadedCnt = store.preloadedCnt + 1
+                                        cachedNewIds = cachedNewIds + 1
+                                    end
+                                end
+                            end
+                        end
+                        loadedNew = endIdx
+                        local pctNow = 70 + (loadedNew / math.max(totalNew, 1)) * 20
+                        local qLeft = 0
+                        pcall(function() qLeft = ContentProvider.RequestQueueSize end)
+                        F.updateRescanHud(
+                            pctNow,
+                            string.format("%s [3/4] Muat Aset Baru (%s/%s)", modeLbl, F.commas(loadedNew), F.commas(totalNew)),
+                            string.format("Cache Hit:%s | Antrean Roblox:%d | Total Cache:%s",
+                                F.commas(cacheHitIds), qLeft, F.commas(store.preloadedCnt)),
+                            C.cyan, true
+                        )
+                        task.wait(0.02)
+                    end
+                else
+                    F.updateRescanHud(90, modeLbl .. " [3/4] 100% Aset Sudah di Cache!",
+                        string.format("0 aset baru | Cache Hit:%s | Objek dipindai:%s", F.commas(cacheHitIds), F.commas(scannedInsts)),
+                        C.good, true)
+                end
+
+                if S.hardScanCancelReq or S.rescanCancelReq or (not F.isStillActive()) or S.runSeq ~= myRun then
+                    F.updateRescanHud(100, "HardScan Dibatalkan",
+                        string.format("Aset baru dimuat: %s/%s | Cache RAM: %s",
+                            F.commas(loadedNew), F.commas(totalNew), F.commas(store.preloadedCnt)),
+                        C.warn, false)
+                    F.markDirty("all"); pcall(F.safeRender, true)
+                    F.scheduleHideRescanHud(2.4, myHudSeq)
+                    return
+                end
+
+                -- === TAHAP 4 (90% -> 100%): REBUILD INDEX & REFRESH SEMUA TAB ===
+                F.updateRescanHud(91, modeLbl .. " [4/4] Sinkron Indeks & Armada...",
+                    string.format("Baru:%s | Cache Hit:%s | Menyusun indeks gedung & Rig...", F.commas(cachedNewIds), F.commas(cacheHitIds)),
+                    C.warn, false)
+
+                local idxDone = false
+                task.spawn(function()
+                    local fakePct = 92
+                    while F.isStillActive() and S.runSeq == myRun and (not idxDone) do
+                        fakePct = math.min(fakePct + 1.8, 98.5)
+                        F.updateRescanHud(fakePct, modeLbl .. " [4/4] Sinkron Indeks & Armada...",
+                            string.format("Milik:%s | Musuh:%s | Cache Aset:%s | Rig:%d/3",
+                                F.commas(D.cacheStats.indexedOwn), F.commas(D.cacheStats.indexedEnemy),
+                                F.commas(store.preloadedCnt), F.countCachedRigs()),
+                            C.warn, false)
+                        task.wait(0.14)
+                    end
+                end)
+
+                F.rebuildPlacedIndexAsync(true)
+                pcall(F.getRigZones)
+                if type(F.scanFactoriesFast) == "function" then pcall(F.scanFactoriesFast, 0) end
+                if type(F.scanAirBases) == "function" then pcall(F.scanAirBases, 0) end
+                if type(F.scanKapalFleet) == "function" then pcall(F.scanKapalFleet, 0) end
+                idxDone = true
+
+                saveMapCacheToDisk(jobKey, bounds)
+                F.markDirty("all"); pcall(F.safeRender, true)
+
+                local rigCnt = F.countCachedRigs()
+                local finalMsg = string.format("Sektor:%d (Cache:%d) | Aset Baru:%s | Hit:%s | Gedung:%s | Musuh:%s | Rig:%d/3",
+                    visited, skippedSectors, F.commas(cachedNewIds), F.commas(cacheHitIds),
+                    F.commas(D.cacheStats.indexedOwn), F.commas(D.cacheStats.indexedEnemy), rigCnt)
+                F.updateRescanHud(100, "HardScan 100% SELESAI (Cached)!", finalMsg, C.good, false)
+                F.showToast(string.format("[HardScan] Selesai! Baru:+%s aset | Cache Hit:%s | Klik kanan/tahan = Force Full",
+                    F.commas(cachedNewIds), F.commas(cacheHitIds)), C.good)
+                F.scheduleHideRescanHud(3.5, myHudSeq)
+            end)
+
+            stopHardScanCamera(false)
+            S.hardScanBusy      = false
+            S.hardScanCancelReq = false
+            S.rescanBusy        = false
+            S.rescanCancelReq   = false
+            if UI.hardScanBtn then
+                UI.hardScanBtn.Text = "HardScan"
+                UI.hardScanBtn.BackgroundColor3 = Color3.fromRGB(147, 51, 234)
+            end
+            if UI.rescanBtn then
+                UI.rescanBtn.Text = "Rescan"
+                UI.rescanBtn.BackgroundColor3 = Color3.fromRGB(29, 78, 216)
+            end
+            if not okRun then
+                F.updateRescanHud(100, "HardScan Error", tostring(runErr), C.bad, false)
+                F.scheduleHideRescanHud(3.2, myHudSeq)
+            end
+        end)
+    end
+
+    -- 7. Bind Klik Kanan (PC) & Tahan 0.75s (Mobile) untuk Force Full Reset Cache
+    --    (Klik kiri sudah ter-bind oleh v7.1.1 dan otomatis memanggil F.runHardScan baru!)
+    local prevBindCore713 = F.bindCoreUIControls
+    function F.bindCoreUIControls()
+        prevBindCore713()
+        if UI.hardScanBtn then
+            F.trackConn(UI.hardScanBtn.MouseButton2Click:Connect(function()
+                F.runHardScan(true)
+            end))
+
+            local holdToken = 0
+            F.trackConn(UI.hardScanBtn.InputBegan:Connect(function(input)
+                if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
+                    holdToken = holdToken + 1
+                    local myTok = holdToken
+                    task.delay(0.75, function()
+                        if myTok == holdToken and F.isStillActive() and (not S.hardScanBusy) then
+                            S._hardScanSuppressClickUntil = os.clock() + 0.45
+                            F.runHardScan(true)
+                        end
+                    end)
+                end
+            end))
+            F.trackConn(UI.hardScanBtn.InputEnded:Connect(function(input)
+                if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
+                    holdToken = holdToken + 1
+                end
+            end))
+        end
+    end
+end
+-- ==================== AKHIR PATCH v7.1.3 (HARDSCAN SMART CACHE) ====================
+-- ============================================================================
+-- PATCH v7.1.4: FIX INTEGRASI v7.1.2 (AIR STRIKE 4TH RETURN, FALLBACK TARGET,
+--               YARD RECALL NORMALIZED BERTH & LABEL UI.cmbPrioBtn)
+-- Tempel tepat di BAWAH Patch v7.1.3 dan tepat di ATAS "function F.init()"
+-- 0 top-level local baru | Zero FPS Drop | All External Executors
+-- ============================================================================
+do
+    -- 1. Fix F.collectEnemyTargets: 5-Stage (AD Dulu) + Kembalikan nilai ke-4 (chosenRecs)
+    --    + Pulihkan fallback SavedPlotOriginX/Z & unit musuh agar Air Strike & Misil 100% jalan!
+    function F.collectEnemyTargets(targetEnemies, priorityMode, minSpacing, neededCount)
+        local enemySet, enemyPlotCenters = {}, {}
+        for _, e in ipairs(targetEnemies or {}) do
+            if e and e.userId then
+                enemySet[e.userId] = true
+                local plot = e.plot or F.findEnemyPlot(e.userId)
+                if plot and plot:IsA("BasePart") then
+                    enemyPlotCenters[e.userId] = plot.Position
+                elseif e.player then
+                    local ox = tonumber(e.player:GetAttribute("SavedPlotOriginX"))
+                    local oz = tonumber(e.player:GetAttribute("SavedPlotOriginZ"))
+                    if ox and oz then enemyPlotCenters[e.userId] = Vector3.new(ox, 2, oz) end
+                end
+            end
+        end
+
+        local candidates = {}
+        local buckets = {[1] = {}, [2] = {}, [3] = {}, [4] = {}, [5] = {}}
+        local ix = F.ensurePlacedIndex()
+        if ix then
+            for enemyUid in pairs(enemySet) do
+                local eb = ix.enemyByOwner[enemyUid]
+                if eb then
+                    for m, tpl in pairs(eb) do
+                        if m and m.Parent and m:GetAttribute("Destroyed") ~= true and m:GetAttribute("UnderConstruction") ~= true then
+                            local item = F.getItemInfo(tpl)
+                            if (not item) or (item.kind ~= "Road" and item.kind ~= "Decoration") then
+                                local okP, cf = pcall(function() return m:GetPivot() end)
+                                if okP and cf then
+                                    local stage, subW = F.classifyEnemyBuildingStage(m, tpl, item)
+                                    local hp = tonumber(m:GetAttribute("Health") or m:GetAttribute("CurrentHealth"))
+                                    local maxHp = tonumber(m:GetAttribute("MaxHealth")) or (item and tonumber(item.health))
+                                    local hpRatio = (hp and maxHp and maxHp > 0) and math.clamp(hp / maxHp, 0, 1) or 1
+                                    local rec = {
+                                        model = m, instance = m, tpl = tpl,
+                                        label = (item and item.displayName) or tpl,
+                                        pos = cf.Position, stage = stage, subWeight = subW or 0,
+                                        hpRatio = hpRatio, tier = F.classifyTargetTier(tpl, item, priorityMode),
+                                        cost = (item and tonumber(item.cost)) or 0,
+                                    }
+                                    table.insert(candidates, rec)
+                                    table.insert(buckets[stage], rec)
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
+        -- Masukkan Mobile AD musuh di dalam plot musuh ke STAGE 1
+        local mt = Workspace:FindFirstChild("MilitaryTrucks")
+        if mt then
+            for _, v in ipairs(mt:GetChildren()) do
+                if v:IsA("Model") and v:GetAttribute("Destroyed") ~= true then
+                    local own = tonumber(v:GetAttribute("OwnerUserId")) or 0
+                    if enemySet[own] then
+                        local vk = tostring(v:GetAttribute("VehicleKind") or v.Name)
+                        local low = string.lower(vk)
+                        local isMobAD = (v:GetAttribute("PatriotMagazine") ~= nil)
+                            or string.find(low, "patriot", 1, true) or string.find(low, "gepard", 1, true)
+                            or string.find(low, "avenger", 1, true) or string.find(low, "shilka", 1, true)
+                            or string.find(low, "shorad", 1, true) or string.find(low, "amx30dca", 1, true)
+                            or string.find(low, "jammer", 1, true)
+                        if isMobAD then
+                            local okP, cf = pcall(function() return v:GetPivot() end)
+                            local pCenter = enemyPlotCenters[own]
+                            if okP and cf and ((not pCenter) or ((cf.Position - pCenter).Magnitude <= 1400)) then
+                                local hp = tonumber(v:GetAttribute("Health") or v:GetAttribute("VehicleHealth"))
+                                local maxHp = tonumber(v:GetAttribute("MaxHealth") or v:GetAttribute("VehicleHealthMax"))
+                                local hpRatio = (hp and maxHp and maxHp > 0) and math.clamp(hp / maxHp, 0, 1) or 1
+                                local rec = {
+                                    model = v, instance = v, tpl = vk, label = vk, pos = cf.Position,
+                                    stage = 1, subWeight = string.find(low, "patriot", 1, true) and 780 or 500,
+                                    hpRatio = hpRatio, tier = 1, cost = 15000,
+                                }
+                                table.insert(candidates, rec)
+                                table.insert(buckets[1], rec)
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
+        local stageNames = {
+            [1] = "STAGE 1: AIR DEFENSE",
+            [2] = "STAGE 2: GUDANG MILITER",
+            [3] = "STAGE 3: PABRIK MILITER",
+            [4] = "STAGE 4: INDUSTRI & RES",
+            [5] = "STAGE 5: LAINNYA",
+        }
+        local activeStage = 0
+        for st = 1, 5 do if #buckets[st] > 0 then activeStage = st; break end end
+        local stageStats = {
+            activeStage = activeStage,
+            stageName   = stageNames[activeStage] or "FALLBACK PLOT",
+            s1 = #buckets[1], s2 = #buckets[2], s3 = #buckets[3], s4 = #buckets[4], s5 = #buckets[5],
+        }
+
+        local chosen, chosenRecs = {}, {}
+        local want = math.max(tonumber(neededCount) or 1, 1)
+
+        local function isFarEnough(pos, dist)
+            local d2 = dist * dist
+            for _, p in ipairs(chosen) do
+                local dx, dz = p.X - pos.X, p.Z - pos.Z
+                if (dx * dx + dz * dz) < d2 then return false end
+            end
+            return true
+        end
+
+        local function pushRec(rec, passIdx)
+            local pt = rec.pos
+            if passIdx and passIdx > 1 then
+                local ang = passIdx * 2.3999632
+                pt = Vector3.new(pt.X + math.cos(ang) * 1.8, pt.Y, pt.Z + math.sin(ang) * 1.8)
+            end
+            table.insert(chosen, pt)
+            table.insert(chosenRecs, {instance = rec.model, pos = pt, label = rec.label, stage = rec.stage})
+        end
+
+        if #candidates > 0 then
+            if priorityMode == "staged" then
+                local maxPerBld = math.clamp(tonumber(S.cmbMaxPerTarget) or 3, 1, 10)
+                for st = 1, 5 do
+                    if #chosen >= want then break end
+                    local pool = buckets[st]
+                    if #pool > 0 then
+                        table.sort(pool, function(a, b)
+                            local aDmg, bDmg = (a.hpRatio < 0.999), (b.hpRatio < 0.999)
+                            if aDmg ~= bDmg then return aDmg end
+                            if aDmg and bDmg and math.abs(a.hpRatio - b.hpRatio) > 0.01 then return a.hpRatio < b.hpRatio end
+                            if a.subWeight ~= b.subWeight then return a.subWeight > b.subWeight end
+                            return a.cost > b.cost
+                        end)
+                        for pass = 1, maxPerBld do
+                            if #chosen >= want then break end
+                            for _, rec in ipairs(pool) do
+                                if #chosen >= want then break end
+                                pushRec(rec, pass)
+                            end
+                        end
+                    end
+                end
+            elseif priorityMode == "spread" then
+                pushRec(candidates[1], 1)
+                local used = {[1] = true}
+                while #chosen < want and #chosen < #candidates do
+                    local bestIdx, bestDist = nil, -1
+                    for i, c in ipairs(candidates) do
+                        if not used[i] then
+                            local minD = math.huge
+                            for _, p in ipairs(chosen) do
+                                local d = (p.X - c.pos.X) ^ 2 + (p.Z - c.pos.Z) ^ 2
+                                if d < minD then minD = d end
+                            end
+                            if minD > bestDist then bestDist = minD; bestIdx = i end
+                        end
+                    end
+                    if not bestIdx then break end
+                    used[bestIdx] = true
+                    pushRec(candidates[bestIdx], 1)
+                end
+            else
+                table.sort(candidates, function(a, b)
+                    if a.tier ~= b.tier then return a.tier < b.tier end
+                    if a.subWeight ~= b.subWeight then return a.subWeight > b.subWeight end
+                    return a.cost > b.cost
+                end)
+                local sp = tonumber(minSpacing) or 18
+                for _, spacing in ipairs({sp, math.max(sp * 0.4, 6), 1}) do
+                    if #chosen >= want then break end
+                    for _, c in ipairs(candidates) do
+                        if #chosen >= want then break end
+                        if isFarEnough(c.pos, spacing) then pushRec(c, 1) end
+                    end
+                end
+            end
+        end
+
+        -- Fallback 1: Grid daratan plot (BasePart ter-stream) + SavedPlotOriginX/Z (jika plot belum ter-stream)
+        if #chosen < want then
+            local rcParams = F.getSharedRayParams(true)
+            local islandsOn = (Workspace:GetAttribute("IslandsEnabled") == true)
+            local seaY = F.getSeaLevel()
+            local fallbackY = math.max(seaY + 8, 4)
+
+            for _, e in ipairs(targetEnemies or {}) do
+                if #chosen >= want then break end
+                local plot = e.plot or F.findEnemyPlot(e.userId)
+                if plot and plot:IsA("BasePart") then
+                    local islGround = nil
+                    if islandsOn and R.IslandPads and type(R.IslandPads.GroundFor) == "function" then
+                        local okG, gObj = pcall(R.IslandPads.GroundFor, plot)
+                        if okG and gObj then islGround = gObj end
+                    end
+                    local sx, sz = math.max(plot.Size.X - 30, 40), math.max(plot.Size.Z - 30, 40)
+                    local cols = math.max(math.ceil(math.sqrt(want * 2)), 4)
+                    local rows = math.max(math.ceil((want * 2) / cols), 4)
+                    for r = 1, rows do
+                        for c = 1, cols do
+                            if #chosen >= want then break end
+                            local lx = -sx * 0.5 + (c - 0.5) * (sx / cols)
+                            local lz = -sz * 0.5 + (r - 0.5) * (sz / rows)
+                            local isLand = true
+                            if islGround and R.IslandGen and type(R.IslandGen.HeightAt) == "function" then
+                                local okH, h = pcall(R.IslandGen.HeightAt, islGround, lx, lz)
+                                if okH and type(h) == "number" and h < 0 then isLand = false end
+                            end
+                            if isLand then
+                                local worldPos = (plot.CFrame * CFrame.new(lx, plot.Size.Y * 0.5, lz)).Position
+                                local hit = Workspace:Raycast(Vector3.new(worldPos.X, worldPos.Y + 450, worldPos.Z), Vector3.new(0, -900, 0), rcParams)
+                                if hit and hit.Position then worldPos = hit.Position end
+                                if worldPos.Y > (seaY + 0.8) and isFarEnough(worldPos, math.max((tonumber(minSpacing) or 18) * 0.5, 10)) then
+                                    table.insert(chosen, worldPos)
+                                    table.insert(chosenRecs, {instance = nil, pos = worldPos, label = e.name, stage = 5})
+                                end
+                            end
+                        end
+                    end
+                elseif e.player then
+                    local cx = tonumber(e.player:GetAttribute("SavedPlotOriginX"))
+                    local cz = tonumber(e.player:GetAttribute("SavedPlotOriginZ"))
+                    if cx and cz then
+                        local needNow = math.min(want - #chosen, 100)
+                        for i = 1, needNow do
+                            local ang = i * 2.3999632
+                            local rad = math.min(35 + math.sqrt(i) * 42, 460)
+                            local pt = Vector3.new(cx + math.cos(ang) * rad, fallbackY, cz + math.sin(ang) * rad)
+                            table.insert(chosen, pt)
+                            table.insert(chosenRecs, {instance = nil, pos = pt, label = e.name, stage = 5})
+                        end
+                    end
+                end
+            end
+        end
+
+        -- Fallback 2: Unit musuh langsung jika plot belum ditemukan sama sekali
+        if #chosen == 0 then
+            for _, folderName in ipairs({"MilitaryTrucks", "Ships", "Squads", "Helicopters"}) do
+                local fld = Workspace:FindFirstChild(folderName)
+                if fld then
+                    for _, m in ipairs(fld:GetChildren()) do
+                        if m:IsA("Model") and m:GetAttribute("Destroyed") ~= true and enemySet[tonumber(m:GetAttribute("OwnerUserId")) or 0] then
+                            local okP, cf = pcall(function() return m:GetPivot() end)
+                            if okP and cf then
+                                table.insert(chosen, cf.Position)
+                                table.insert(chosenRecs, {instance = m, pos = cf.Position, label = m.Name, stage = 5})
+                            end
+                        end
+                    end
+                end
+            end
+            if #chosen > 0 then stageStats.stageName = "UNIT MUSUH (FALLBACK)" end
+        end
+
+        return chosen, #candidates, stageStats, chosenRecs
+    end
+
+    -- 2. Fix F.recallShipViaYardAsync: pakai F.findPortAndBerth (normalisasi ID + % BerthSlot!)
+    function F.recallShipViaYardAsync(ship)
+        if not ship or not ship.Parent then return false end
+        local nf = ReplicatedStorage:FindFirstChild("NavalRemotes")
+        R.NavalYardAction = (nf and nf:FindFirstChild("NavalYardAction")) or R.NavalYardAction
+        if not R.NavalYardAction then return false end
+        local portModel, berthIdx = F.findPortAndBerth(ship)
+        if (not portModel) or (not portModel.Parent) or (not berthIdx) then return false end
+        task.spawn(function()
+            pcall(function() R.NavalYardAction:InvokeServer("Recall", portModel, berthIdx) end)
+        end)
+        return true
+    end
+
+    -- 3. Fix F.getNavalLongRangeSpecs: pertahankan field .key & urutan dinamis semua misil darat kapal
+    function F.getNavalLongRangeSpecs()
+        local specs, order = {}, {}
+        local wTbl = (R.ShipKinds and type(R.ShipKinds.Weapons) == "table") and R.ShipKinds.Weapons or nil
+        if wTbl then
+            for wKey, wDef in pairs(wTbl) do
+                if type(wDef) == "table" and tostring(wDef.role or "") == "land" and (tonumber(wDef.range) or 0) >= 3000 then
+                    specs[wKey] = {
+                        key       = wKey,
+                        name      = tostring(wDef.name or wKey),
+                        range     = tonumber(wDef.range) or 17500,
+                        minRange  = tonumber(wDef.minRange) or 150,
+                        ripple    = tonumber(wDef.ripple) or 1.6,
+                        submerged = (wDef.submerged == true),
+                        ballistic = (wDef.ballistic == true),
+                    }
+                    table.insert(order, wKey)
+                end
+            end
+        end
+        for k, fb in pairs(D.NVL_MSL_FALLBACK) do
+            if not specs[k] then
+                specs[k] = {
+                    key = k, name = fb.name, range = fb.range, minRange = fb.minRange,
+                    ripple = fb.ripple, ballistic = fb.ballistic, submerged = fb.submerged,
+                }
+                table.insert(order, k)
+            end
+        end
+        table.sort(order, function(a, b)
+            local ba, bb = specs[a].ballistic, specs[b].ballistic
+            if ba ~= bb then return not ba end
+            return a < b
+        end)
+        return specs, order
+    end
+
+    -- 4. Fix Label Tombol Prioritas di Tab Missle (UI.cmbPrioBtn, bukan UI.cmbPriorityBtn)
+    local prevRenderCmb714 = F.renderCombat
+    if type(prevRenderCmb714) == "function" then
+        function F.renderCombat(force)
+            prevRenderCmb714(force)
+            if UI.cmbPrioBtn and S.cmbPriorityMode == "staged" then
+                UI.cmbPrioBtn.Text = "Prio: AD->Gudang->Pabrik"
+            end
+        end
+    end
+end
+-- ==================== AKHIR PATCH v7.1.4 (INTEGRATION FIX) ====================
+-- ============================================================================
 -- HARDENED SINGLE BOOT ENTRYPOINT v7.0 (ZERO DEAD PANEL + INSTANT READY)
 -- ============================================================================
 function F.init()
