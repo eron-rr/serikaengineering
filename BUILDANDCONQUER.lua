@@ -45378,6 +45378,800 @@ do
 end
 -- ==================== AKHIR PATCH v7.4.6 (CITY HALL HUNT RARE TERUS) ====================
 -- ============================================================================
+-- PATCH v7.4.7: MIL HQ MASS-FACTORY DISPATCHER (200+ PABRIK KERJA SERENTAK)
+-- Perbaikan di atas PATCH v7.2.0 (L19091-19242), F.getRemoteMinGap & F.renderHq:
+--   * F.tickHqAuto() multi-pabrik round-robin (maxCalls=18/tick, guard #D.netQueue > 36)
+--   * Prioritas pabrik IDLE (not hasActive and qLen == 0) duluan, lalu totalOrders terkecil
+--   * Pembagian merata fairShare = max(1, ceil(remNeed / nCompat)), cap 25/batch
+--   * Hitung in-flight S.hqExactReqs per pabrik agar 200+ pabrik idle langsung nyala berurutan
+--   * Gap khusus R.MilitaryAction 0.10s (tetap aman di bawah D.netGlobalLimit=12 & jalur War)
+--   * Indikator header UI.hqSummaryLbl: Pabrik:N (Kerja:X Idle:Y) (pcall-safe)
+-- 0 top-level local baru | 0 require | Pure ASCII | Zero FPS Drop | 0 while true baru
+-- ============================================================================
+do
+    local LP747 = LocalPlayer or game:GetService("Players").LocalPlayer
+
+    -- 1. Percepat gap khusus R.MilitaryAction -> 0.10s (tetap di bawah D.netGlobalLimit=12 & jalur D.netQueueHigh)
+    local prevGetGap747 = F.getRemoteMinGap
+    function F.getRemoteMinGap(remote)
+        if remote ~= nil and remote == R.MilitaryAction then
+            return 0.10
+        end
+        if type(prevGetGap747) == "function" then
+            return prevGetGap747(remote)
+        end
+        return 0.18
+    end
+
+    -- 2. Override F.tickHqAuto(): Round-Robin Multi-Pabrik + Idle-First + FairShare
+    function F.tickHqAuto()
+        local now = os.clock()
+        local pendByFac = {}
+        for id, info in pairs(S.hqExactReqs) do
+            if type(info) ~= "table" or (now - (info.at or 0)) > 25.0 then
+                S.hqExactReqs[id] = nil
+            elseif info.action == "QueueOrder" and typeof(info.factory) == "Instance" then
+                pendByFac[info.factory] = (pendByFac[info.factory] or 0) + math.max(tonumber(info.count) or 1, 1)
+            end
+        end
+        if S.hqClearBusy or (not S.hqRestockMaster) or #D.netQueue > 36 then return end
+
+        local facs, _, _, inPipeById = F.scanHqFactories(0.8)
+        if not facs or #facs == 0 then return end
+        inPipeById = inPipeById or {}
+
+        -- Salin ke tabel kerja lokal + gabungkan in-flight per pabrik agar tidak menimpa cache & anti double-hit
+        local workFacs = {}
+        for _, f in ipairs(facs) do
+            if f and f.model and f.model.Parent and f.tpl ~= "EvilMilitaryFactory" then
+                local pend   = pendByFac[f.model] or 0
+                local qLen   = (tonumber(f.qLen) or 0) + pend
+                local totOrd = (tonumber(f.totalOrders) or 0) + pend
+                local freeS  = math.max((tonumber(f.freeSlots) or 0) - pend, 0)
+                local act    = (f.hasActive == true) or (pend > 0)
+                table.insert(workFacs, {
+                    model       = f.model,
+                    tpl         = f.tpl,
+                    qLen        = qLen,
+                    totalOrders = totOrd,
+                    hasActive   = act,
+                    freeSlots   = freeS,
+                })
+            end
+        end
+        if #workFacs == 0 then return end
+
+        local catMap = {}
+        for _, e in ipairs(F.getHqCatalog()) do catMap[e.id] = e end
+
+        local needList = {}
+        for id, rec in pairs(S.hqTargets) do
+            if type(rec) == "table" and rec.enabled and (rec.qty or 0) > 0 then
+                local entry = catMap[id]
+                if entry and F.isHqItemUnlocked(entry) then
+                    local deficit = rec.qty - (F.getHqItemStock(id) + (inPipeById[id] or 0))
+                    if deficit > 0 then
+                        table.insert(needList, {entry = entry, deficit = deficit, id = id, done = false})
+                    end
+                end
+            end
+        end
+        if #needList == 0 then return end
+        table.sort(needList, function(a, b) return a.id < b.id end)
+
+        local ls = LP747 and LP747:FindFirstChild("leaderstats")
+        local money = ls and ls:FindFirstChild("Money") and tonumber(ls.Money.Value) or 0
+        local maxCalls, callsUsed = 18, 0
+        local sentByName, sentFacSet = {}, {}
+        local nItems = #needList
+        local activeRemaining = nItems
+        local cursor = ((tonumber(S.hqRrCursor) or 1) - 1) % nItems + 1
+        local guardIter = 0
+        local guardMax = maxCalls * nItems + nItems + 4
+
+        while callsUsed < maxCalls and activeRemaining > 0 and guardIter < guardMax do
+            guardIter = guardIter + 1
+
+            local chosenIdx = nil
+            for off = 0, nItems - 1 do
+                local tryIdx = ((cursor - 1 + off) % nItems) + 1
+                if not needList[tryIdx].done then
+                    chosenIdx = tryIdx
+                    break
+                end
+            end
+            if not chosenIdx then break end
+
+            local item = needList[chosenIdx]
+            local entry = item.entry
+            local unitCost = tonumber(entry.moneyCost) or 0
+            local afford = (unitCost > 0) and math.floor(money / unitCost) or item.deficit
+            local remNeed = math.min(item.deficit, afford)
+
+            if remNeed <= 0 then
+                item.done = true
+                activeRemaining = activeRemaining - 1
+                cursor = (chosenIdx % nItems) + 1
+            else
+                local compatible = {}
+                local facTpls = entry.factoryTemplates
+                for _, f in ipairs(workFacs) do
+                    local tplMatch = (type(facTpls) == "table" and facTpls[f.tpl] == true)
+                    if tplMatch and f.tpl ~= "EvilMilitaryFactory" and f.freeSlots > 0
+                        and now >= ((S.hqFacFailAt[f.model] or 0) + 6.0) then
+                        table.insert(compatible, f)
+                    end
+                end
+
+                local nCompat = #compatible
+                if nCompat == 0 then
+                    item.done = true
+                    activeRemaining = activeRemaining - 1
+                    cursor = (chosenIdx % nItems) + 1
+                else
+                    -- Prioritas #1: pabrik IDLE (not hasActive and qLen == 0) duluan!
+                    -- Prioritas #2: totalOrders terkecil, lalu qLen terkecil.
+                    table.sort(compatible, function(a, b)
+                        local aIdle = (not a.hasActive) and (a.qLen == 0)
+                        local bIdle = (not b.hasActive) and (b.qLen == 0)
+                        if aIdle ~= bIdle then return aIdle end
+                        if a.totalOrders ~= b.totalOrders then return a.totalOrders < b.totalOrders end
+                        return a.qLen < b.qLen
+                    end)
+
+                    local best = compatible[1]
+                    local fairShare = math.max(1, math.ceil(remNeed / math.max(nCompat, 1)))
+                    local batchCnt = math.min(remNeed, best.freeSlots, fairShare, 25)
+                    if batchCnt > 0 then
+                        local reqId = F.fireExactMilitaryAction("QueueOrder", best.model, entry.id, batchCnt)
+                        if reqId then
+                            best.qLen        = best.qLen + batchCnt
+                            best.totalOrders = best.totalOrders + batchCnt
+                            best.freeSlots   = math.max(best.freeSlots - batchCnt, 0)
+                            best.hasActive   = true
+                            item.deficit     = item.deficit - batchCnt
+                            if item.deficit <= 0 then
+                                item.done = true
+                                activeRemaining = activeRemaining - 1
+                            end
+                            money = math.max(money - unitCost * batchCnt, 0)
+                            callsUsed = callsUsed + 1
+                            sentByName[entry.displayName] = (sentByName[entry.displayName] or 0) + batchCnt
+                            sentFacSet[best.model] = true
+                            cursor = (chosenIdx % nItems) + 1
+                            S.hqRrCursor = cursor
+                        else
+                            item.done = true
+                            activeRemaining = activeRemaining - 1
+                            cursor = (chosenIdx % nItems) + 1
+                        end
+                    else
+                        item.done = true
+                        activeRemaining = activeRemaining - 1
+                        cursor = (chosenIdx % nItems) + 1
+                    end
+                end
+            end
+        end
+
+        if callsUsed > 0 then
+            F.invalidateCache("hqFac")
+            local parts, facCnt = {}, 0
+            for _ in pairs(sentFacSet) do facCnt = facCnt + 1 end
+            for nm, c in pairs(sentByName) do table.insert(parts, string.format("%s +%d", nm, c)) end
+            table.sort(parts)
+            F.setHqStatus(string.format("Auto-Restock (%d pabrik): %s", facCnt, table.concat(parts, ", ")), C.accent)
+            F.markDirty("hq")
+        end
+    end
+
+    -- 3. Wrap F.renderHq(): Tampilkan indikator Pabrik Kerja vs Idle di header Mil HQ (pcall-safe)
+    local prevRenderHq747 = F.renderHq
+    function F.renderHq(force)
+        if type(prevRenderHq747) == "function" then
+            pcall(prevRenderHq747, force)
+        end
+        local facs, totalQ = F.scanHqFactories()
+        local enabledCnt, _, totalDeficit = F.countActiveHqTargets()
+        local totalFacs, workingCnt = #(facs or {}), 0
+        for _, f in ipairs(facs or {}) do
+            if f.hasActive or (tonumber(f.qLen) or 0) > 0 then
+                workingCnt = workingCnt + 1
+            end
+        end
+        local idleCnt = math.max(totalFacs - workingCnt, 0)
+        pcall(function()
+            if UI.hqSummaryLbl then
+                UI.hqSummaryLbl.Text = string.format(
+                    "Mil HQ | Pabrik:%d (Kerja:%d Idle:%d) | Antri:%d | Target:%d (Kurang:%s)",
+                    totalFacs, workingCnt, idleCnt, totalQ or 0, enabledCnt or 0, F.commas(totalDeficit or 0)
+                )
+            end
+        end)
+    end
+end
+-- ==================== AKHIR PATCH v7.4.7 (MIL HQ MASS-FACTORY DISPATCHER) ====================
+-- ============================================================================
+-- PATCH v7.4.8: MIL HQ UNLIMITED-SCALE DISPATCHER (AUTO-SCALE 200/500/1000+ PABRIK)
+-- Upgrade penuh di atas PATCH v7.2.0 / v7.4.7, F.clearAllHqQueues & F.renderHq:
+--   * Dynamic 2-Fase Planner tanpa hardcode jumlah pabrik (maks 180 job/gelombang):
+--       - Fase A: Nyalakan SEMUA pabrik Idle dulu (fairShare merata, round-robin)
+--       - Fase B: Isi ulang antrean pabrik terpendek hingga D.HQ_MAX_QUEUE (50)
+--   * Eksekutor Chunk 6 pabrik / 0.16s (~35-38 pabrik/dtk) di task.spawn non-blocking
+--   * Zero Gangguan Jalur Perang: cek #D.netQueueHigh > 0 -> tunda 0.18s tiap chunk
+--   * Anti-Overproduksi: S.hqExactReqs[reqId] dicatat TEPAT saat FireServer dipanggil
+--   * Fast Chunked F.clearAllHqQueues() (6 pabrik / 0.16s) + batal worker otomatis
+--   * Header F.renderHq() live Pabrik Kerja/Idle + progres "Menyebar order X/Y..."
+-- 0 top-level local baru | 0 require | Pure ASCII | 0 while true | pcall-safe UI
+-- ============================================================================
+do
+    local LP748 = LocalPlayer or game:GetService("Players").LocalPlayer
+
+    S.hqDispatchBusy   = false
+    S.hqDispatchAt     = 0
+    S.hqDispatchCancel = false
+    S.hqDispatchDone   = 0
+    S.hqDispatchTotal  = 0
+    S.hqDispatchSeq    = 0
+
+    local function ensureMilRemote748()
+        local mr = ReplicatedStorage:FindFirstChild("MilitaryRemotes")
+        if mr then
+            R.MilitaryAction = mr:FindFirstChild("MilitaryAction") or R.MilitaryAction
+        end
+        return R.MilitaryAction
+    end
+
+    local function yieldIfWarHigh748(mySeq, isAbortedFn)
+        local warWait = 0
+        while #D.netQueueHigh > 0 and warWait < 12 do
+            if (not F.isStillActive()) or S.runSeq ~= mySeq or (isAbortedFn and isAbortedFn()) then
+                return false
+            end
+            S.hqDispatchAt = os.clock()
+            task.wait(0.18)
+            warWait = warWait + 1
+        end
+        return F.isStillActive() and S.runSeq == mySeq and (not (isAbortedFn and isAbortedFn()))
+    end
+
+    -- 1. Override F.tickHqAuto(): Dynamic 2-Fase Planner + Chunked Worker (6 pabrik / 0.16s)
+    function F.tickHqAuto()
+        local now = os.clock()
+        local pendByFac = {}
+        for id, info in pairs(S.hqExactReqs) do
+            if type(info) ~= "table" or (now - (info.at or 0)) > 25.0 then
+                S.hqExactReqs[id] = nil
+            elseif info.action == "QueueOrder" and typeof(info.factory) == "Instance" then
+                pendByFac[info.factory] = (pendByFac[info.factory] or 0) + math.max(tonumber(info.count) or 1, 1)
+            end
+        end
+
+        if S.hqDispatchBusy and (now - (S.hqDispatchAt or 0)) > 25.0 then
+            S.hqDispatchBusy = false
+            S.hqDispatchCancel = true
+        end
+        if S.hqDispatchBusy or S.hqClearBusy or (not S.hqRestockMaster) then return end
+        if not ensureMilRemote748() then return end
+
+        local facs, _, _, inPipeById = F.scanHqFactories(0.8)
+        if not facs or #facs == 0 then return end
+        inPipeById = inPipeById or {}
+
+        local workFacs = {}
+        for _, f in ipairs(facs) do
+            if f and f.model and f.model.Parent and f.tpl ~= "EvilMilitaryFactory"
+                and now >= ((S.hqFacFailAt[f.model] or 0) + 6.0) then
+                local pend   = pendByFac[f.model] or 0
+                local qLen   = (tonumber(f.qLen) or 0) + pend
+                local totOrd = (tonumber(f.totalOrders) or 0) + pend
+                local freeS  = math.max((tonumber(f.freeSlots) or 0) - pend, 0)
+                local act    = (f.hasActive == true) or (pend > 0)
+                if freeS > 0 then
+                    table.insert(workFacs, {
+                        model       = f.model,
+                        tpl         = f.tpl,
+                        qLen        = qLen,
+                        totalOrders = totOrd,
+                        hasActive   = act,
+                        freeSlots   = freeS,
+                    })
+                end
+            end
+        end
+        if #workFacs == 0 then return end
+
+        local catMap = {}
+        for _, e in ipairs(F.getHqCatalog()) do catMap[e.id] = e end
+
+        local needList = {}
+        for id, rec in pairs(S.hqTargets) do
+            if type(rec) == "table" and rec.enabled and (rec.qty or 0) > 0 then
+                local entry = catMap[id]
+                if entry and F.isHqItemUnlocked(entry) then
+                    local deficit = rec.qty - (F.getHqItemStock(id) + (inPipeById[id] or 0))
+                    if deficit > 0 then
+                        local compatAll, compatIdle = {}, {}
+                        local facTpls = entry.factoryTemplates
+                        if type(facTpls) == "table" then
+                            for _, wf in ipairs(workFacs) do
+                                if facTpls[wf.tpl] == true then
+                                    table.insert(compatAll, wf)
+                                    if (not wf.hasActive) and wf.qLen == 0 then
+                                        table.insert(compatIdle, wf)
+                                    end
+                                end
+                            end
+                        end
+                        if #compatAll > 0 then
+                            table.insert(needList, {
+                                entry       = entry,
+                                deficit     = deficit,
+                                id          = id,
+                                compatAll   = compatAll,
+                                compatIdle  = compatIdle,
+                                idlePtr     = 1,
+                                compatCount = #compatAll,
+                                doneA       = (#compatIdle == 0),
+                                doneB       = false,
+                            })
+                        end
+                    end
+                end
+            end
+        end
+        if #needList == 0 then return end
+        table.sort(needList, function(a, b) return a.id < b.id end)
+
+        local ls = LP748 and LP748:FindFirstChild("leaderstats")
+        local money = ls and ls:FindFirstChild("Money") and tonumber(ls.Money.Value) or 0
+        local MAX_WAVE_JOBS = 180
+        local maxQ = tonumber(D.HQ_MAX_QUEUE) or 50
+        local nItems = #needList
+        local cursor = ((tonumber(S.hqRrCursor) or 1) - 1) % nItems + 1
+        local planJobs = {}
+
+        -- FASE A: Nyalakan SEMUA pabrik Idle dulu secara merata (round-robin antar item)
+        local activeA = 0
+        for _, it in ipairs(needList) do
+            if not it.doneA then activeA = activeA + 1 end
+        end
+        local guardA, guardAMax = 0, MAX_WAVE_JOBS * nItems + nItems + 8
+        while #planJobs < MAX_WAVE_JOBS and activeA > 0 and guardA < guardAMax do
+            guardA = guardA + 1
+            local chosenIdx = nil
+            for off = 0, nItems - 1 do
+                local tryIdx = ((cursor - 1 + off) % nItems) + 1
+                if not needList[tryIdx].doneA then
+                    chosenIdx = tryIdx
+                    break
+                end
+            end
+            if not chosenIdx then break end
+
+            local item = needList[chosenIdx]
+            local entry = item.entry
+            local unitCost = tonumber(entry.moneyCost) or 0
+            local afford = (unitCost > 0) and math.floor(money / unitCost) or item.deficit
+            local remNeed = math.min(item.deficit, afford)
+
+            if remNeed <= 0 then
+                item.doneA = true
+                item.doneB = true
+                activeA = activeA - 1
+                cursor = (chosenIdx % nItems) + 1
+            else
+                local best = nil
+                local idleList = item.compatIdle
+                while item.idlePtr <= #idleList do
+                    local cand = idleList[item.idlePtr]
+                    item.idlePtr = item.idlePtr + 1
+                    if cand and (not cand.hasActive) and cand.qLen == 0 and cand.freeSlots > 0 then
+                        best = cand
+                        break
+                    end
+                end
+
+                if not best then
+                    item.doneA = true
+                    activeA = activeA - 1
+                    cursor = (chosenIdx % nItems) + 1
+                else
+                    local fairShare = math.max(1, math.ceil(remNeed / math.max(item.compatCount, 1)))
+                    local batchCnt = math.min(remNeed, best.freeSlots, fairShare, maxQ)
+                    if batchCnt > 0 then
+                        table.insert(planJobs, {
+                            fac    = best.model,
+                            itemId = entry.id,
+                            disp   = entry.displayName,
+                            cnt    = batchCnt,
+                        })
+                        best.qLen        = best.qLen + batchCnt
+                        best.totalOrders = best.totalOrders + batchCnt
+                        best.freeSlots   = math.max(best.freeSlots - batchCnt, 0)
+                        best.hasActive   = true
+                        if best.freeSlots <= 0 then
+                            item.compatCount = math.max(item.compatCount - 1, 1)
+                        end
+                        item.deficit     = item.deficit - batchCnt
+                        money            = math.max(money - unitCost * batchCnt, 0)
+                        if item.deficit <= 0 then
+                            item.doneA = true
+                            item.doneB = true
+                            activeA = activeA - 1
+                        end
+                        cursor = (chosenIdx % nItems) + 1
+                        S.hqRrCursor = cursor
+                    else
+                        item.doneA = true
+                        item.doneB = true
+                        activeA = activeA - 1
+                        cursor = (chosenIdx % nItems) + 1
+                    end
+                end
+            end
+        end
+
+        -- FASE B: Jika masih ada sisa deficit & kuota gelombang, isi pabrik dengan totalOrders terpendek
+        local activeB = 0
+        for _, it in ipairs(needList) do
+            if (not it.doneB) and it.deficit > 0 then
+                activeB = activeB + 1
+            else
+                it.doneB = true
+            end
+        end
+        local guardB, guardBMax = 0, MAX_WAVE_JOBS * nItems + nItems + 8
+        while #planJobs < MAX_WAVE_JOBS and activeB > 0 and guardB < guardBMax do
+            guardB = guardB + 1
+            local chosenIdx = nil
+            for off = 0, nItems - 1 do
+                local tryIdx = ((cursor - 1 + off) % nItems) + 1
+                if not needList[tryIdx].doneB then
+                    chosenIdx = tryIdx
+                    break
+                end
+            end
+            if not chosenIdx then break end
+
+            local item = needList[chosenIdx]
+            local entry = item.entry
+            local unitCost = tonumber(entry.moneyCost) or 0
+            local afford = (unitCost > 0) and math.floor(money / unitCost) or item.deficit
+            local remNeed = math.min(item.deficit, afford)
+
+            if remNeed <= 0 then
+                item.doneB = true
+                activeB = activeB - 1
+                cursor = (chosenIdx % nItems) + 1
+            else
+                local best, nCompat = nil, 0
+                for _, cand in ipairs(item.compatAll) do
+                    if cand.freeSlots > 0 then
+                        nCompat = nCompat + 1
+                        if (not best)
+                            or cand.totalOrders < best.totalOrders
+                            or (cand.totalOrders == best.totalOrders and cand.qLen < best.qLen) then
+                            best = cand
+                        end
+                    end
+                end
+
+                if (not best) or nCompat == 0 then
+                    item.doneB = true
+                    activeB = activeB - 1
+                    cursor = (chosenIdx % nItems) + 1
+                else
+                    local fairShare = math.max(1, math.ceil(remNeed / math.max(nCompat, 1)))
+                    local batchCnt = math.min(remNeed, best.freeSlots, fairShare, maxQ)
+                    if batchCnt > 0 then
+                        table.insert(planJobs, {
+                            fac    = best.model,
+                            itemId = entry.id,
+                            disp   = entry.displayName,
+                            cnt    = batchCnt,
+                        })
+                        best.qLen        = best.qLen + batchCnt
+                        best.totalOrders = best.totalOrders + batchCnt
+                        best.freeSlots   = math.max(best.freeSlots - batchCnt, 0)
+                        best.hasActive   = true
+                        item.deficit     = item.deficit - batchCnt
+                        money            = math.max(money - unitCost * batchCnt, 0)
+                        if item.deficit <= 0 then
+                            item.doneB = true
+                            activeB = activeB - 1
+                        end
+                        cursor = (chosenIdx % nItems) + 1
+                        S.hqRrCursor = cursor
+                    else
+                        item.doneB = true
+                        activeB = activeB - 1
+                        cursor = (chosenIdx % nItems) + 1
+                    end
+                end
+            end
+        end
+
+        local totalJobs = #planJobs
+        if totalJobs == 0 then return end
+
+        -- Eksekutor Chunk Terkendali (6 pabrik / 0.16s, cek jalur perang #D.netQueueHigh > 0)
+        S.hqDispatchSeq    = (tonumber(S.hqDispatchSeq) or 0) + 1
+        S.hqDispatchBusy   = true
+        S.hqDispatchCancel = false
+        S.hqDispatchAt     = os.clock()
+        S.hqDispatchDone   = 0
+        S.hqDispatchTotal  = totalJobs
+
+        local mySeq     = S.runSeq
+        local myDispSeq = S.hqDispatchSeq
+
+        task.spawn(function()
+            local sentJobs = 0
+            local sentByName, sentFacSet = {}, {}
+            local function isAborted()
+                return S.hqDispatchSeq ~= myDispSeq
+                    or S.hqDispatchCancel
+                    or S.hqClearBusy
+                    or (not S.hqRestockMaster)
+            end
+
+            for i = 1, totalJobs, 6 do
+                if (not F.isStillActive()) or S.runSeq ~= mySeq or isAborted() then break end
+                if not yieldIfWarHigh748(mySeq, isAborted) then break end
+
+                local rem = ensureMilRemote748()
+                if (not rem) or (not rem.Parent) then break end
+
+                local lastIdx = math.min(i + 5, totalJobs)
+                for j = i, lastIdx do
+                    if (not F.isStillActive()) or S.runSeq ~= mySeq or isAborted() then break end
+                    local job = planJobs[j]
+                    if job and job.fac and job.fac.Parent and job.cnt > 0 then
+                        S.hqExactReqId = (tonumber(S.hqExactReqId) or 500000) + 1
+                        local reqId = S.hqExactReqId
+                        S.hqExactReqs[reqId] = {
+                            action  = "QueueOrder",
+                            factory = job.fac,
+                            orderId = job.itemId,
+                            count   = job.cnt,
+                            at      = os.clock(),
+                        }
+                        local okF = pcall(function()
+                            rem:FireServer("QueueOrder", job.fac, job.itemId, reqId, job.cnt)
+                        end)
+                        if okF then
+                            sentJobs = sentJobs + 1
+                            D.cacheStats.netSentTotal = (D.cacheStats.netSentTotal or 0) + 1
+                            sentFacSet[job.fac] = true
+                            sentByName[job.disp] = (sentByName[job.disp] or 0) + job.cnt
+                        else
+                            S.hqExactReqs[reqId] = nil
+                        end
+                    end
+                end
+
+                S.hqDispatchDone = sentJobs
+                S.hqDispatchAt   = os.clock()
+                F.setHqStatus(string.format("Menyebar order ke pabrik: %d/%d...", sentJobs, totalJobs), C.accent)
+                F.markDirty("hq")
+
+                if lastIdx < totalJobs and F.isStillActive() and S.runSeq == mySeq and (not isAborted()) then
+                    task.wait(0.16)
+                end
+            end
+
+            local wasCancelled = isAborted()
+            if S.hqDispatchSeq == myDispSeq then
+                S.hqDispatchBusy  = false
+                S.hqDispatchDone  = 0
+                S.hqDispatchTotal = 0
+            end
+            F.invalidateCache("hqFac")
+            F.markDirty("hq")
+
+            if sentJobs > 0 and (not wasCancelled) and F.isStillActive() and S.runSeq == mySeq then
+                local parts, facCnt = {}, 0
+                for _ in pairs(sentFacSet) do facCnt = facCnt + 1 end
+                for nm, c in pairs(sentByName) do table.insert(parts, string.format("%s +%d", nm, c)) end
+                table.sort(parts)
+                F.setHqStatus(string.format("Auto-Restock (%d pabrik): %s", facCnt, table.concat(parts, ", ")), C.accent)
+            end
+        end)
+    end
+
+    -- 2. Override F.clearAllHqQueues(): Fast Chunked Clear (6 pabrik / 0.16s, anti-lag 1000+ pabrik)
+    function F.clearAllHqQueues()
+        if S.hqClearBusy then return end
+        S.hqClearBusy      = true
+        S.hqRestockMaster  = false
+        S.hqDispatchCancel = true
+        S.hqDispatchBusy   = false
+        S.hqDispatchDone   = 0
+        S.hqDispatchTotal  = 0
+        if R.MilitaryAction then F.clearNetQueueFor(R.MilitaryAction) end
+        pcall(function()
+            if UI.hqClearAllBtn then UI.hqClearAllBtn.Text = "Clearing..." end
+        end)
+
+        local mySeq = S.runSeq
+        task.spawn(function()
+            local okRun, runErr = pcall(function()
+                local rem = ensureMilRemote748()
+                if (not rem) or (not rem.Parent) then
+                    F.setHqStatus("MilitaryRemotes.MilitaryAction tidak ditemukan!", C.bad)
+                    return
+                end
+
+                local facs = F.scanHqFactories(0)
+                local targets = {}
+                for _, f in ipairs(facs or {}) do
+                    if f and f.model and f.model.Parent and ((f.totalOrders or 0) > 0 or (f.autoCount or 0) > 0) then
+                        table.insert(targets, f)
+                    end
+                end
+
+                local clearedFacs, autoOffSent = 0, 0
+                local nTargets = #targets
+                for i = 1, nTargets, 6 do
+                    if (not F.isStillActive()) or S.runSeq ~= mySeq then break end
+                    if not yieldIfWarHigh748(mySeq, nil) then break end
+                    local lastIdx = math.min(i + 5, nTargets)
+                    for j = i, lastIdx do
+                        local f = targets[j]
+                        if f and f.model and f.model.Parent then
+                            S.hqExactReqId = (tonumber(S.hqExactReqId) or 500000) + 1
+                            local reqId = S.hqExactReqId
+                            S.hqExactReqs[reqId] = {
+                                action  = "ClearQueue",
+                                factory = f.model,
+                                orderId = "",
+                                count   = 0,
+                                at      = os.clock(),
+                            }
+                            local okF = pcall(function() rem:FireServer("ClearQueue", f.model, "", reqId) end)
+                            if okF then
+                                S.hqExactCache[f.model] = {encoded = "", auto = ""}
+                                clearedFacs = clearedFacs + 1
+                                D.cacheStats.netSentTotal = (D.cacheStats.netSentTotal or 0) + 1
+                            else
+                                S.hqExactReqs[reqId] = nil
+                            end
+                        end
+                    end
+                    F.setHqStatus(string.format("Clearing %d/%d pabrik...", clearedFacs, nTargets), C.warn)
+                    if lastIdx < nTargets then task.wait(0.16) end
+                end
+
+                if clearedFacs > 0 then
+                    task.wait(0.65)
+                    for _, f in ipairs(targets) do S.hqExactCache[f.model] = nil end
+                    F.invalidateCache("hqFac")
+                end
+
+                local freshFacs = F.scanHqFactories(0)
+                local autoJobs = {}
+                for _, f in ipairs(freshFacs or {}) do
+                    if f and f.model and f.model.Parent and (f.autoCount or 0) > 0 and type(f.autoList) == "table" then
+                        for _, orderId in ipairs(f.autoList) do
+                            table.insert(autoJobs, {model = f.model, orderId = orderId})
+                        end
+                    end
+                end
+
+                local nAuto = #autoJobs
+                for i = 1, nAuto, 6 do
+                    if (not F.isStillActive()) or S.runSeq ~= mySeq then break end
+                    if not yieldIfWarHigh748(mySeq, nil) then break end
+                    local lastIdx = math.min(i + 5, nAuto)
+                    for j = i, lastIdx do
+                        local aj = autoJobs[j]
+                        if aj and aj.model and aj.model.Parent then
+                            S.hqExactReqId = (tonumber(S.hqExactReqId) or 500000) + 1
+                            local reqId = S.hqExactReqId
+                            S.hqExactReqs[reqId] = {
+                                action  = "ToggleAuto",
+                                factory = aj.model,
+                                orderId = tostring(aj.orderId or ""),
+                                count   = 0,
+                                at      = os.clock(),
+                            }
+                            local okF = pcall(function()
+                                rem:FireServer("ToggleAuto", aj.model, tostring(aj.orderId or ""), reqId)
+                            end)
+                            if okF then
+                                autoOffSent = autoOffSent + 1
+                                D.cacheStats.netSentTotal = (D.cacheStats.netSentTotal or 0) + 1
+                            else
+                                S.hqExactReqs[reqId] = nil
+                            end
+                        end
+                    end
+                    F.setHqStatus(string.format("Matikan Auto pabrik %d/%d...", autoOffSent, nAuto), C.warn)
+                    if lastIdx < nAuto then task.wait(0.16) end
+                end
+
+                if autoOffSent > 0 then
+                    task.wait(0.50)
+                    F.invalidateCache("hqFac")
+                end
+                local _, remQ, remAuto = F.scanHqFactories(0)
+                F.markDirty("hq")
+                if clearedFacs == 0 and autoOffSent == 0 then
+                    F.setHqStatus("Semua antrian & Auto pabrik sudah kosong (0).", C.good)
+                else
+                    F.setHqStatus(string.format(
+                        "CLEAR SELESAI! %d pabrik dibersihkan (Sisa Queue:%d | Auto:%d | Auto-Restock PAUSED)",
+                        clearedFacs, remQ or 0, remAuto or 0
+                    ), ((remQ or 0) == 0 and (remAuto or 0) == 0) and C.good or C.warn)
+                end
+            end)
+
+            S.hqClearBusy = false
+            pcall(function()
+                if UI.hqClearAllBtn then UI.hqClearAllBtn.Text = "Clear Antrian" end
+            end)
+            if not okRun then F.setHqStatus("ClearErr: " .. tostring(runErr), C.bad) end
+            if F.isStillActive() and F.safeRender then pcall(F.safeRender, true) end
+        end)
+    end
+
+    -- 3. Wrap F.renderHq(), F.stopAllAutos(), F.cleanupAll()
+    local prevRenderHq748 = F.renderHq
+    function F.renderHq(force)
+        if type(prevRenderHq748) == "function" then
+            pcall(prevRenderHq748, force)
+        end
+        local facs, totalQ = F.scanHqFactories()
+        local enabledCnt, _, totalDeficit = F.countActiveHqTargets()
+        local totalFacs, workingCnt = #(facs or {}), 0
+        for _, f in ipairs(facs or {}) do
+            if f.hasActive or (tonumber(f.qLen) or 0) > 0 then
+                workingCnt = workingCnt + 1
+            end
+        end
+        local idleCnt = math.max(totalFacs - workingCnt, 0)
+        pcall(function()
+            if UI.hqSummaryLbl then
+                UI.hqSummaryLbl.Text = string.format(
+                    "Mil HQ | Pabrik:%d (Kerja:%d Idle:%d) | Antri:%d | Target:%d (Kurang:%s)",
+                    totalFacs, workingCnt, idleCnt, totalQ or 0, enabledCnt or 0, F.commas(totalDeficit or 0)
+                )
+            end
+            if S.hqDispatchBusy and (S.hqDispatchTotal or 0) > 0 and UI.hqStatusLbl then
+                UI.hqStatusLbl.Text = string.format(
+                    "Menyebar order ke pabrik: %d/%d...",
+                    S.hqDispatchDone or 0, S.hqDispatchTotal or 0
+                )
+                UI.hqStatusLbl.TextColor3 = C.accent
+            end
+        end)
+    end
+
+    local prevStop748 = F.stopAllAutos
+    function F.stopAllAutos()
+        S.hqRestockMaster  = false
+        S.hqDispatchCancel = true
+        S.hqDispatchBusy   = false
+        return prevStop748()
+    end
+
+    local prevCleanup748 = F.cleanupAll
+    function F.cleanupAll()
+        S.hqRestockMaster  = false
+        S.hqDispatchCancel = true
+        S.hqDispatchBusy   = false
+        S.hqClearBusy      = false
+        S.hqDispatchDone   = 0
+        S.hqDispatchTotal  = 0
+        S.hqDispatchSeq    = (tonumber(S.hqDispatchSeq) or 0) + 1
+        return prevCleanup748()
+    end
+    local env748 = F.getGlobalEnv()
+    if type(env748) == "table" then env748._BNC_ALLINONE_CLEANUP = F.cleanupAll end
+end
+-- ==================== AKHIR PATCH v7.4.8 (MIL HQ UNLIMITED-SCALE DISPATCHER) ====================
+-- ============================================================================
 -- HARDENED SINGLE BOOT ENTRYPOINT v7.0 (ZERO DEAD PANEL + INSTANT READY)
 -- ============================================================================
 function F.init()
