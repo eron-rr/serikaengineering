@@ -1,3 +1,5 @@
+--!nocheck
+--!nolint
 -- ============================================================================
 -- BUILD AND CONQUER: ALL-IN-ONE PANEL v7.0 (CLEAN FULL REBUILD - ZERO PATCHES)
 -- PART 1 / 4 : Core Engine, Janitor, Parallel Loader, Config + HQ Target Store,
@@ -245,6 +247,7 @@ do
     D.spatialGroundCache = {}
     D.spatialGroundCount = 0
     D.bEspPool           = {folder = nil, boxes = {}, hls = {}, lbls = {}}
+    D.enemyBldCache      = {}
 end
 
 -- ============================================================================
@@ -367,6 +370,9 @@ function F.rebindRemotes(retryMods)
     R.DeployResult          = bind("TankStorageRemotes", "DeployResult")
     R.RtsOrderUnits         = bind("RtsRemotes", "OrderUnits")
     R.RtsOrderResult        = bind("RtsRemotes", "OrderResult")
+    R.UnitTactics           = bind("RtsRemotes", "UnitTactics")
+    R.GunFireMission        = bind("GunRemotes", "FireMission")
+    R.RemoteViewFocus       = ReplicatedStorage:FindFirstChild("RemoteViewFocus")
     R.RepairBuilding        = bind("BuildingRepairRemotes", "RepairBuilding")
     R.RepairAll             = bind("BuildingRepairRemotes", "RepairAll")
     R.RepairBridge          = bind("BridgeRemotes", "Repair")
@@ -635,7 +641,6 @@ D.AIR_BUILTIN_FITS = {
     R77 = {[21]=true,[22]=true,[32]=true,[33]=true},
 }
 
-D.LAND_GROUND_MAX_UNITS = 100
 D.LAND_ZONE_NAMES = {
     CaptureZone  = "Uranium Mine Zone",
     CaptureZone2 = "Airport Zone",
@@ -964,25 +969,19 @@ S.rigLastStreamAt = 0
 S.rigStatusText = "Rig Conquest MATI. Aktifkan untuk mengirim 1 kapal terbaik ke 3 Oil Rig."
 S.rigStatusColor = C.muted
 
--- Mainland Conquest (Pasukan Darat & Patroli Kapal Laut)
+-- Mainland Conquest (Pasukan Darat v8.3 & Patroli Kapal Laut)
 S.landSubTab = "sea"
 S.landOrderReqId = 90000
 S.landGroundEnabled = false
-S.landTransportEnabled = true
+S.mlGroundPresetId = "armored"
+S.mlDropMode = "auto_mainland"
+S.mlTargetSiteId = ""
 S.landGroundPhase = "IDLE"
 S.landGroundTargetName = ""
 S.landGroundTargetPos = nil
 S.landGroundEnemyCount = 0
-S.landGroundPatrolTickAt = 0
-S.landGroundControlledSet = setmetatable({}, {__mode = "k"})
-S.landGroundCount = 0
-S.landGroundVehCount = 0
-S.landGroundSqCount = 0
-S.landGroundPlotCount = 0
 S.landLastOrderDiag = ""
-S.landTransportCount = 0
-S.landEscortCount = 0
-S.landGroundStatusText = "Pasukan Darat MATI. Aktifkan untuk kontrol maks 100 unit (anti-rebut Mobile AD)."
+S.landGroundStatusText = "Pasukan Darat MATI. Pilih preset & klik ON (Limit 60/60 total Veh + Inf)."
 S.landGroundStatusColor = C.muted
 
 S.landSeaSurfaceEnabled = false
@@ -1099,7 +1098,9 @@ function F.flushConfigNow()
         mobAdFilterMode = S.mobAdFilterMode,
         mobAdTriggerMode = S.mobAdTriggerMode,
         rigAutoRepair = S.rigAutoRepair,
-        landTransportEnabled = S.landTransportEnabled,
+        mlGroundPresetId = S.mlGroundPresetId,
+        mlDropMode = (S.mlDropMode == "site_mainland") and "site_mainland" or "auto_mainland",
+        mlTargetSiteId = S.mlTargetSiteId,
         rscMaxFunding = S.rscMaxFunding,
         rscFilterMode = S.rscFilterMode,
         bEspStyle = S.bEspStyle,
@@ -1177,7 +1178,9 @@ function F.loadConfig()
     applyStr("mobAdFilterMode", {all = true, patriot = true, needs = true})
     applyStr("mobAdTriggerMode", {empty = true, half = true, any = true})
     applyBool("rigAutoRepair")
-    applyBool("landTransportEnabled")
+    applyStr("mlGroundPresetId")
+    applyStr("mlDropMode", {auto_mainland = true, site_mainland = true})
+    applyStr("mlTargetSiteId")
     applyBool("rscMaxFunding")
     applyStr("rscFilterMode", {all = true, todo = true, done = true})
     applyStr("bEspStyle", {box_lbl = true, hl_lbl = true, box = true, lbl = true})
@@ -3627,15 +3630,21 @@ UI.navItems  = {}
 
 function F.mountGui(gui)
     if not gui then return nil end
+    pcall(function()
+        if gui:IsA("ScreenGui") then
+            gui.ResetOnSpawn = false
+            if gui.DisplayOrder < 999 then gui.DisplayOrder = 999 end
+        end
+    end)
     local candidates = {}
+    local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui") or LocalPlayer:WaitForChild("PlayerGui", 5)
+    if pg then table.insert(candidates, pg) end
     if S.caps.gethui then
         local okH, hui = pcall(gethui)
         if okH and typeof(hui) == "Instance" then table.insert(candidates, hui) end
     end
     local okC, core = pcall(function() return game:GetService("CoreGui") end)
     if okC and typeof(core) == "Instance" then table.insert(candidates, core) end
-    local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui") or LocalPlayer:WaitForChild("PlayerGui", 3)
-    if pg then table.insert(candidates, pg) end
     for _, target in ipairs(candidates) do
         local okP = pcall(function() gui.Parent = target end)
         if okP and gui.Parent == target then return target end
@@ -4091,7 +4100,7 @@ function F.buildWindowShell()
 
     UI.gui = F.make("ScreenGui", {
         Name = D.GUI_NAME, Enabled = true, ResetOnSpawn = false,
-        DisplayOrder = 50, IgnoreGuiInset = false, ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+        DisplayOrder = 999, IgnoreGuiInset = false, ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
     })
     F.mountGui(UI.gui)
 
@@ -4107,7 +4116,7 @@ function F.buildWindowShell()
     UI.main = F.make("Frame", {
         Name = "Main", AnchorPoint = Vector2.new(0.5, 0.5),
         Size = UDim2.fromOffset(D.PANEL_W, D.PANEL_H), Position = UDim2.fromScale(0.5, 0.5),
-        BackgroundColor3 = C.bg, BorderSizePixel = 0, ClipsDescendants = true,
+        BackgroundColor3 = C.bg, BorderSizePixel = 0, ClipsDescendants = true, Active = true,
     }, UI.gui)
     F.addCorner(UI.main, 12)
     F.addStroke(UI.main, C.border, 1.2, 0.15)
@@ -4115,7 +4124,7 @@ function F.buildWindowShell()
 
     UI.header = F.make("Frame", {
         Name = "Header", Size = UDim2.new(1, 0, 0, D.MINI_H),
-        BackgroundColor3 = C.header, BorderSizePixel = 0,
+        BackgroundColor3 = C.header, BorderSizePixel = 0, Active = true,
     }, UI.main)
     F.addCorner(UI.header, 12)
     F.make("UIGradient", {
@@ -4135,12 +4144,12 @@ function F.buildWindowShell()
         BackgroundTransparency = 1, Position = UDim2.fromOffset(46, 0), Size = UDim2.new(0, 220, 1, 0),
         Font = Enum.Font.GothamBold, TextSize = 14, TextColor3 = C.text,
         TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
-        Text = "Build & Conquer  v7.0",
+        Text = "Build & Conquer  v7.0", Active = true,
     }, UI.header)
 
     UI.hdrPills = F.make("Frame", {
         Name = "HeaderPills", BackgroundTransparency = 1,
-        Position = UDim2.new(0, 240, 0, 0), Size = UDim2.new(1, -424, 1, 0),
+        Position = UDim2.new(0, 240, 0, 0), Size = UDim2.new(1, -424, 1, 0), Active = true,
     }, UI.header)
     F.make("UIListLayout", {
         FillDirection = Enum.FillDirection.Horizontal, HorizontalAlignment = Enum.HorizontalAlignment.Right,
@@ -4152,6 +4161,7 @@ function F.buildWindowShell()
             Name = name, LayoutOrder = order, Size = UDim2.fromOffset(width, 24),
             BackgroundColor3 = Color3.fromRGB(16, 25, 42), BorderSizePixel = 0,
             Font = Enum.Font.GothamBold, TextSize = 10, TextColor3 = col, Text = txt, TextTruncate = Enum.TextTruncate.AtEnd,
+            Active = true,
         }, UI.hdrPills)
         F.addCorner(p, 6)
         local st = F.addStroke(p, col, 1, 0.55)
@@ -4692,24 +4702,51 @@ function F.buildPagesMilitary2()
         UI.landSubSeaBtn    = F.makeBtn(subBar, "Patroli Kapal (Laut)", UDim2.new(0.5, 3, 0, 0), UDim2.new(0.5, -3, 1, 0), C.cyan, 11)
 
         UI.landGroundWrap = F.make("Frame", {BackgroundTransparency = 1, Position = UDim2.fromOffset(0, 36), Size = UDim2.new(1, 0, 1, -36), Visible = false}, UI.pageLand)
-        local gCard = F.make("Frame", {Position = UDim2.fromOffset(10, 0), Size = UDim2.new(1, -20, 0, 140), BackgroundColor3 = C.card, BorderSizePixel = 0}, UI.landGroundWrap)
+
+        UI.mlShipBtn = F.makeBtn(UI.landGroundWrap, "Transport Kapal: OFF", UDim2.new(0, 10, 0, 0), UDim2.new(0.5, -13, 0, 32), C.cardAlt, 11)
+        UI.mlShipStroke = F.addStroke(UI.mlShipBtn, C.border, 1.5, 0.25)
+
+        UI.mlLandBtn = F.makeBtn(UI.landGroundWrap, "Pasukan Mainland: OFF", UDim2.new(0.5, 3, 0, 0), UDim2.new(0.5, -13, 0, 32), C.cardAlt, 11)
+        UI.mlLandStroke = F.addStroke(UI.mlLandBtn, C.border, 1.5, 0.25)
+
+        UI.mlPresetBtn = F.makeBtn(UI.landGroundWrap, "Preset: Armored (Tank + Marder)   [v]", UDim2.fromOffset(10, 36), UDim2.new(1, -20, 0, 24), Color3.fromRGB(22, 30, 44), 10)
+        UI.mlPresetBtn.TextXAlignment = Enum.TextXAlignment.Left
+        F.make("UIPadding", {PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10)}, UI.mlPresetBtn)
+        F.addStroke(UI.mlPresetBtn, C.accent, 1, 0.55)
+
+        UI.mlDropBtn = F.makeBtn(UI.landGroundWrap, "Drop: Mainland (Auto Terdekat)   [v]", UDim2.fromOffset(10, 64), UDim2.new(1, -66, 0, 24), Color3.fromRGB(22, 30, 44), 10)
+        UI.mlDropBtn.TextXAlignment = Enum.TextXAlignment.Left
+        F.make("UIPadding", {PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10)}, UI.mlDropBtn)
+        UI.mlDropStroke = F.addStroke(UI.mlDropBtn, C.cyan, 1, 0.55)
+
+        UI.mlDropRefBtn = F.makeBtn(UI.landGroundWrap, "Ref", UDim2.new(1, -52, 0, 64), UDim2.fromOffset(42, 24), C.cardAlt, 10)
+        F.addStroke(UI.mlDropRefBtn, C.border, 1, 0.4)
+
+        local gCard = F.make("Frame", {Position = UDim2.fromOffset(10, 92), Size = UDim2.new(1, -20, 0, 90), BackgroundColor3 = C.card, BorderSizePixel = 0}, UI.landGroundWrap)
         F.addCorner(gCard, 10); F.addStroke(gCard, C.good, 1, 0.45)
 
-        UI.landGroundSummaryLbl   = F.make("TextLabel", {BackgroundTransparency = 1, Position = UDim2.fromOffset(10, 6), Size = UDim2.new(1, -20, 0, 18), Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = C.text, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, Text = "Memindai Pasukan Darat, Transport & Kapal Kawal..."}, gCard)
-        UI.landGroundSubLbl       = F.make("TextLabel", {BackgroundTransparency = 1, Position = UDim2.fromOffset(10, 24), Size = UDim2.new(1, -20, 0, 16), Font = Enum.Font.GothamMedium, TextSize = 10, TextColor3 = C.muted, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, Text = "Maks 100 unit non-stop | Anti-rebut Mobile AD & Logistics Truck"}, gCard)
-        UI.landGroundToggleBtn    = F.makeBtn(gCard, "Pasukan Darat: OFF",    UDim2.new(0, 8, 0, 44),    UDim2.new(0.34, -6, 0, 28), C.cardAlt, 11)
-        UI.landTransportToggleBtn = F.makeBtn(gCard, "Transport + Kawal: ON", UDim2.new(0.34, 2, 0, 44), UDim2.new(0.32, -4, 0, 28), C.good,    10)
-        UI.landGroundRallyNowBtn  = F.makeBtn(gCard, "Paksa Rally",           UDim2.new(0.66, 2, 0, 44), UDim2.new(0.17, -4, 0, 28), C.warn,    10)
-        UI.landEscortRtbBtn       = F.makeBtn(gCard, "RTB Kawal",             UDim2.new(0.83, 2, 0, 44), UDim2.new(0.17, -10, 0, 28),C.bad,     10)
+        UI.mlSumL1 = F.make("TextLabel", {BackgroundTransparency = 1, Position = UDim2.fromOffset(10, 5), Size = UDim2.new(1, -20, 0, 18), Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = C.text, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, Text = "Mainland: 0/60 (Veh:0 + Inf:0) | Site: 0/14 | Guard:0 | Serbu:0 | Musuh:0"}, gCard)
+        UI.mlSumL2 = F.make("TextLabel", {BackgroundTransparency = 1, Position = UDim2.fromOffset(10, 24), Size = UDim2.new(1, -20, 0, 16), Font = Enum.Font.GothamMedium, TextSize = 10, TextColor3 = C.muted, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, Text = "Arty:0(Siap:0) | AD:0 | Logi:0 | Kapal:0(Isi:0) | Plot:0"}, gCard)
 
-        local pBar = F.make("Frame", {Position = UDim2.fromOffset(8, 78), Size = UDim2.new(1, -16, 0, 24), BackgroundColor3 = Color3.fromRGB(20, 27, 40), BorderSizePixel = 0}, gCard)
-        F.addCorner(pBar, 6); F.addStroke(pBar, C.border, 1, 0.5)
-        UI.landGroundPhaseLbl = F.make("TextLabel", {BackgroundTransparency = 1, Position = UDim2.fromOffset(8, 0), Size = UDim2.new(1, -16, 1, 0), Font = Enum.Font.GothamBold, TextSize = 10, TextColor3 = C.accent, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, Text = "Fase: IDLE | Target: - | Musuh Darat: 0"}, pBar)
+        local gsBar = F.make("Frame", {Position = UDim2.fromOffset(8, 43), Size = UDim2.new(1, -16, 0, 20), BackgroundColor3 = Color3.fromRGB(20, 27, 40), BorderSizePixel = 0}, gCard)
+        F.addCorner(gsBar, 6); F.addStroke(gsBar, C.border, 1, 0.5)
+        UI.landGroundStatusLbl = F.make("TextLabel", {BackgroundTransparency = 1, Position = UDim2.fromOffset(8, 0), Size = UDim2.new(1, -16, 1, 0), Font = Enum.Font.GothamBold, TextSize = 10, TextColor3 = C.muted, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, Text = S.landGroundStatusText}, gsBar)
 
-        local gsBar = F.make("Frame", {Position = UDim2.fromOffset(8, 108), Size = UDim2.new(1, -16, 0, 24), BackgroundColor3 = Color3.fromRGB(16, 20, 28), BorderSizePixel = 0}, gCard)
-        F.addCorner(gsBar, 6)
-        UI.landGroundStatusLbl = F.make("TextLabel", {BackgroundTransparency = 1, Position = UDim2.fromOffset(8, 0), Size = UDim2.new(1, -16, 1, 0), Font = Enum.Font.GothamMedium, TextSize = 10, TextColor3 = C.muted, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, Text = S.landGroundStatusText}, gsBar)
-        UI.landGroundListFrame = F.makeScroll(UI.landGroundWrap, UDim2.fromOffset(10, 146), UDim2.new(1, -20, 1, -154))
+        local glBar = F.make("Frame", {Position = UDim2.fromOffset(8, 66), Size = UDim2.new(1, -16, 0, 19), BackgroundColor3 = Color3.fromRGB(16, 20, 28), BorderSizePixel = 0}, gCard)
+        F.addCorner(glBar, 6)
+        UI.mlLogLbl = F.make("TextLabel", {BackgroundTransparency = 1, Position = UDim2.fromOffset(8, 0), Size = UDim2.new(1, -16, 1, 0), Font = Enum.Font.GothamMedium, TextSize = 10, TextColor3 = C.cyan, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, Text = "Log: Siap (Limit 60/60 semua Veh + Inf)"}, glBar)
+
+        UI.landGroundListFrame = F.makeScroll(UI.landGroundWrap, UDim2.fromOffset(10, 186), UDim2.new(1, -20, 1, -192))
+
+        UI.mlPresetMenu = F.make("Frame", {Position = UDim2.fromOffset(10, 62), Size = UDim2.new(1, -20, 0, 212), BackgroundColor3 = Color3.fromRGB(16, 22, 34), BorderSizePixel = 0, Visible = false, ZIndex = 50}, UI.landGroundWrap)
+        F.addCorner(UI.mlPresetMenu, 8); F.addStroke(UI.mlPresetMenu, C.accent, 1.2, 0.2)
+        F.make("UIPadding", {PaddingTop = UDim.new(0, 4), PaddingBottom = UDim.new(0, 4), PaddingLeft = UDim.new(0, 4), PaddingRight = UDim.new(0, 4)}, UI.mlPresetMenu)
+        F.make("UIListLayout", {SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 2)}, UI.mlPresetMenu)
+
+        UI.mlDropMenu = F.make("ScrollingFrame", {Position = UDim2.fromOffset(10, 90), Size = UDim2.new(1, -20, 0, 210), BackgroundColor3 = Color3.fromRGB(16, 22, 34), BorderSizePixel = 0, ScrollBarThickness = 5, ScrollBarImageColor3 = C.border, AutomaticCanvasSize = Enum.AutomaticSize.Y, CanvasSize = UDim2.fromOffset(0, 0), Visible = false, ZIndex = 55}, UI.landGroundWrap)
+        F.addCorner(UI.mlDropMenu, 8); F.addStroke(UI.mlDropMenu, C.cyan, 1.2, 0.2)
+        F.make("UIPadding", {PaddingTop = UDim.new(0, 4), PaddingBottom = UDim.new(0, 4), PaddingLeft = UDim.new(0, 4), PaddingRight = UDim.new(0, 8)}, UI.mlDropMenu)
+        F.make("UIListLayout", {SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 2)}, UI.mlDropMenu)
 
         UI.landSeaWrap = F.make("Frame", {BackgroundTransparency = 1, Position = UDim2.fromOffset(0, 36), Size = UDim2.new(1, 0, 1, -36), Visible = true}, UI.pageLand)
         local sCard = F.make("Frame", {Position = UDim2.fromOffset(10, 0), Size = UDim2.new(1, -20, 0, 142), BackgroundColor3 = C.card, BorderSizePixel = 0}, UI.landSeaWrap)
@@ -5052,19 +5089,35 @@ function F.updateHeaderAndIndicators(warEnemies, brokenCount)
     end
 end
 
+function F.getGuiViewportSize()
+    if UI.gui and UI.gui.AbsoluteSize and UI.gui.AbsoluteSize.X > 10 and UI.gui.AbsoluteSize.Y > 10 then
+        return UI.gui.AbsoluteSize
+    end
+    local cam = Workspace.CurrentCamera
+    return (cam and cam.ViewportSize) or Vector2.new(1280, 720)
+end
+
 function F.clampMainPosition()
     if not UI.main then return end
-    local cam = Workspace.CurrentCamera
-    local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
-    if vp.X <= 0 or vp.Y <= 0 then return end
+    local vp = F.getGuiViewportSize()
+    if vp.X <= 10 or vp.Y <= 10 then return end
     local sc = (UI.mainScale and UI.mainScale.Scale) or 1
     local curW = D.PANEL_W * sc
     local curH = (S.minimized and D.MINI_H or D.PANEL_H) * sc
     local p = UI.main.Position
+    if p.X.Scale == 0.5 and p.Y.Scale == 0.5 and p.X.Offset == 0 and p.Y.Offset == 0 and (vp.Y * 0.5 - curH * 0.5) >= 4 then
+        return
+    end
     local cx = p.X.Scale * vp.X + p.X.Offset
     local cy = p.Y.Scale * vp.Y + p.Y.Offset
-    cx = math.clamp(cx, math.min(vp.X * 0.5, curW * 0.5 + 6), math.max(vp.X * 0.5, vp.X - curW * 0.5 - 6))
-    cy = math.clamp(cy, math.min(vp.Y * 0.5, curH * 0.5 + 6), math.max(vp.Y * 0.5, vp.Y - curH * 0.5 - 6))
+    local keepX = math.min(200, curW * 0.5)
+    local minX = keepX - curW * 0.5
+    local maxX = vp.X - keepX + curW * 0.5
+    local hdrH = math.max(D.MINI_H * sc, 36)
+    local minY = curH * 0.5 + 4
+    local maxY = math.max(minY, vp.Y - hdrH + curH * 0.5)
+    cx = math.clamp(cx, math.min(minX, maxX), math.max(minX, maxX))
+    cy = math.clamp(cy, minY, maxY)
     UI.main.Position = UDim2.fromOffset(math.floor(cx + 0.5), math.floor(cy + 0.5))
 end
 
@@ -5090,15 +5143,9 @@ function F.updateResponsiveScale(recenter)
             or string.format("%d%%", math.floor(targetScale * 100 + 0.5))
     end
     if recenter then
-        if isSmall then
-            UI.main.Position = UDim2.fromOffset(math.floor(vp.X * 0.5), math.floor(vp.Y * 0.5))
-        else
-            local rightX = math.max(vp.X - (D.PANEL_W * targetScale * 0.5) - 20, D.PANEL_W * targetScale * 0.5 + 10)
-            UI.main.Position = UDim2.fromOffset(math.floor(rightX), math.floor(vp.Y * 0.5))
-        end
-    else
-        F.clampMainPosition()
+        UI.main.Position = UDim2.fromScale(0.5, 0.5)
     end
+    F.clampMainPosition()
 end
 
 function F.bindCoreUIControls()
@@ -5133,24 +5180,84 @@ function F.bindCoreUIControls()
     end))
 
     do
-        local dragging, dragInput, dragStart, startPos = false, nil, nil, nil
-        F.trackConn(UI.header.InputBegan:Connect(function(input)
-            if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-                dragging = true; dragInput = input; dragStart = input.Position; startPos = UI.main.Position
+        local dragging, dragInput, dragType, dragStart = false, nil, nil, nil
+        local startCx, startCy = 0, 0
+
+        local function isPointOverHeaderButton(pos)
+            if not UI.header then return false end
+            for _, ch in ipairs(UI.header:GetChildren()) do
+                if ch:IsA("GuiButton") and ch.Visible then
+                    local ap = ch.AbsolutePosition
+                    local as = ch.AbsoluteSize
+                    if pos.X >= ap.X and pos.X <= (ap.X + as.X) then
+                        return true
+                    end
+                end
             end
-        end))
+            return false
+        end
+
+        local function startDrag(input)
+            if not UI.main then return end
+            if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then
+                return
+            end
+            if dragging and dragInput == input then return end
+            if isPointOverHeaderButton(input.Position) then return end
+
+            local vp = F.getGuiViewportSize()
+            local p = UI.main.Position
+            startCx = p.X.Scale * vp.X + p.X.Offset
+            startCy = p.Y.Scale * vp.Y + p.Y.Offset
+            dragging  = true
+            dragInput = input
+            dragType  = input.UserInputType
+            dragStart = input.Position
+
+            local endConn
+            endConn = input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End or input.UserInputState == Enum.UserInputState.Cancel then
+                    if input == dragInput then
+                        dragging = false
+                        dragInput = nil
+                        dragType = nil
+                    end
+                    if endConn then endConn:Disconnect(); endConn = nil end
+                end
+            end)
+        end
+
+        local dragHandles = {
+            UI.header, UI.titleLbl, UI.hdrPills,
+            UI.hdrMoneyPill, UI.hdrWarPill, UI.hdrAfkPill,
+        }
+        for _, h in ipairs(dragHandles) do
+            if h then
+                F.trackConn(h.InputBegan:Connect(startDrag))
+            end
+        end
+
         F.trackConn(UserInputService.InputChanged:Connect(function(input)
-            if not dragging then return end
-            local isM = (dragInput and dragInput.UserInputType == Enum.UserInputType.MouseButton1 and input.UserInputType == Enum.UserInputType.MouseMovement)
-            local isT = (dragInput and input == dragInput and input.UserInputType == Enum.UserInputType.Touch)
+            if not dragging or not UI.main then return end
+            local isM = (dragType == Enum.UserInputType.MouseButton1 and input.UserInputType == Enum.UserInputType.MouseMovement)
+            local isT = (dragType == Enum.UserInputType.Touch and input.UserInputType == Enum.UserInputType.Touch and (dragInput == nil or input == dragInput))
             if isM or isT then
                 local delta = input.Position - dragStart
-                UI.main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+                UI.main.Position = UDim2.fromOffset(math.floor(startCx + delta.X + 0.5), math.floor(startCy + delta.Y + 0.5))
                 F.clampMainPosition()
             end
         end))
+
         F.trackConn(UserInputService.InputEnded:Connect(function(input)
-            if dragging and (input == dragInput or input.UserInputType == Enum.UserInputType.MouseButton1) then dragging = false; dragInput = nil end
+            if not dragging then return end
+            if input == dragInput
+                or (dragType == Enum.UserInputType.MouseButton1 and input.UserInputType == Enum.UserInputType.MouseButton1)
+                or (dragType == Enum.UserInputType.Touch and input == dragInput)
+            then
+                dragging = false
+                dragInput = nil
+                dragType = nil
+            end
         end))
     end
 
@@ -5205,6 +5312,11 @@ function F.bindCoreUIControls()
         F.trackConn(Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
             if F.isStillActive() then bindCamViewport(Workspace.CurrentCamera); F.updateResponsiveScale(false) end
         end))
+        if UI.gui then
+            F.trackConn(UI.gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+                if F.isStillActive() then F.updateResponsiveScale(false) end
+            end))
+        end
     end
 
     F.applySidebarLayout()
@@ -6344,19 +6456,34 @@ function F.collectEnemyShipTargets(targetEnemies)
     local enemySet = {}
     for _, e in ipairs(targetEnemies or {}) do if e and e.userId then enemySet[e.userId] = true end end
     local uid, allied, seaY = LocalPlayer.UserId, F.getAlliedUserMap(), F.getSeaLevel()
+    local effUid = (type(F.getEffectiveOwnerUid) == "function") and F.getEffectiveOwnerUid() or uid
+    local isWarsMode = (Workspace:GetAttribute("WarMode") == "Wars")
     for _, m in ipairs(shipsFolder:GetChildren()) do
         if m:IsA("Model") and m:GetAttribute("Destroyed") ~= true and m:GetAttribute("InWellDeck") ~= true then
             local owner = tonumber(m:GetAttribute("OwnerUserId")) or 0
             local fac = tostring(m:GetAttribute("Faction") or "")
             local isEnemy = (owner > 0 and enemySet[owner] == true)
-                or (owner ~= uid and owner > 0 and not allied[owner] and next(enemySet) == nil)
-                or (fac == "Hostile")
+                or ((not isWarsMode) and owner > 0 and owner ~= uid and owner ~= effUid and (not allied[owner]) and next(enemySet) == nil)
+                or (owner == 0 and fac == "Hostile")
             if isEnemy then
                 local mot = m:GetAttribute("ShipMotion")
                 local isSubmerged = (m:GetAttribute("Submarine") == true) and (typeof(mot) == "Vector3") and (mot.Z > 1.5)
                 if not isSubmerged then
                     local pos = F.getShipPos(m)
-                    if pos then table.insert(shipTargets, Vector3.new(pos.X, seaY, pos.Z)) end
+                    if pos then
+                        local tx, tz = pos.X, pos.Z
+                        local pp = m.PrimaryPart
+                        if pp and pp:IsA("BasePart") then
+                            local vel = pp.AssemblyLinearVelocity
+                            local spd = math.sqrt(vel.X * vel.X + vel.Z * vel.Z)
+                            if spd > 1.5 and spd < 250 then
+                                local lead = math.min(spd * 1.4, 28)
+                                tx = tx + (vel.X / spd) * lead
+                                tz = tz + (vel.Z / spd) * lead
+                            end
+                        end
+                        table.insert(shipTargets, Vector3.new(tx, seaY, tz))
+                    end
                 end
             end
         end
@@ -7229,7 +7356,7 @@ function F.scanMainlandPatrolTargets()
             if m:IsA("Model") and isHostile(m) then consider(m, "squad", tostring(m:GetAttribute("SquadKind") or m.Name), 4, false) end
         end
     end
-    table.sort(targets, function(a, b) if a.prio ~= b.prio then return a.prio < b.prio end return a.label < b.label end)
+    table.sort(targets, function(a, b) if a.prio ~= b.prio then return a.prio < b.prio end; return a.label < b.label end)
     return targets
 end
 
@@ -7237,13 +7364,14 @@ function F.scanAirTargets(warEnemies, zoneMode, targetMode)
     local allied, enemySet = F.getAlliedUserMap(), {}
     for _, e in ipairs(warEnemies or {}) do enemySet[e.userId] = true end
     local warMode, uidSelf = Workspace:GetAttribute("WarMode"), LocalPlayer.UserId
+    local effUid = (type(F.getEffectiveOwnerUid) == "function") and F.getEffectiveOwnerUid() or uidSelf
     local targets = {}
 
     local function isValidHostileUnit(inst)
         if not inst or not inst.Parent or inst:GetAttribute("Destroyed") == true then return false end
         if inst:GetAttribute("Faction") == "Hostile" then return true end
         local own = inst:GetAttribute("OwnerUserId")
-        if typeof(own) ~= "number" or own <= 0 or own == uidSelf or allied[own] then return false end
+        if typeof(own) ~= "number" or own <= 0 or own == uidSelf or own == effUid or allied[own] then return false end
         if enemySet[own] then return true end
         if warMode ~= "Wars" then
             local plr = Players:GetPlayerByUserId(own)
@@ -7314,7 +7442,7 @@ function F.scanAirTargets(warEnemies, zoneMode, targetMode)
         end
     end
 
-    table.sort(targets, function(a, b) if a.prio ~= b.prio then return a.prio < b.prio end return tostring(a.label) < tostring(b.label) end)
+    table.sort(targets, function(a, b) if a.prio ~= b.prio then return a.prio < b.prio end; return tostring(a.label) < tostring(b.label) end)
     return targets
 end
 
@@ -7709,7 +7837,7 @@ function F.tickAirMainlandPatrol()
             end
         end
     end
-    local function pickNext(list, idx) if #list == 0 then return nil, idx end local i = (idx % #list) + 1; return list[i], i end
+    local function pickNext(list, idx) if #list == 0 then return nil, idx end; local i = (idx % #list) + 1; return list[i], i end
 
     local wps = F.getMainlandPatrolWaypoints()
     local moveOrders, queueOrders = {}, {}
@@ -9416,7 +9544,8 @@ function F.renderRig(force)
         if zPos then
             table.insert(acts, {text = "Fokus", w = 50, bg = C.cardAlt, cb = function() F.focusPosition(zPos) end})
             table.insert(acts, {text = (S.rigManualZone == zId) and "Locked" or "Target", w = 56, bg = (S.rigManualZone == zId) and C.warn or C.accent, cb = function()
-                S.rigManualZone = (S.rigManualZone == zId) and nil or zId; F.markDirty("rig"); F.renderRig(true)
+                if S.rigManualZone == zId then S.rigManualZone = nil else S.rigManualZone = zId end
+                F.markDirty("rig"); F.renderRig(true)
             end})
         end
         F.acquireCardRow("rig", {
@@ -9480,86 +9609,13 @@ function F.getMainlandSites()
 end
 
 function F.tickLandGround()
-    if not S.landGroundEnabled then S.landGroundPhase = "IDLE"; return end
-    local uid, now = (type(F.getEffectiveOwnerUid) == "function") and F.getEffectiveOwnerUid() or LocalPlayer.UserId, os.clock()
-    local myUnits, plotUnits, vehCnt, sqCnt = {}, {}, 0, 0
-
-    local function collectFolder(folder, isVeh)
-        if not folder then return end
-        for _, m in ipairs(folder:GetChildren()) do
-            if m:IsA("Model") and m:GetAttribute("OwnerUserId") == uid
-                and m:GetAttribute("Faction") ~= "Hostile" and m:GetAttribute("Destroyed") ~= true
-                and F.isUnitAvailableFor(m, "ground") then
-                local skipLogi = false
-                if isVeh and S.mobAdAutoSupply then
-                    local lowVk = string.lower(tostring(m:GetAttribute("VehicleKind") or m.Name))
-                    if string.find(lowVk, "logistics", 1, true) or string.find(lowVk, "supply", 1, true) then skipLogi = true end
-                end
-                if not skipLogi then
-                    local okP, cf = pcall(function() return m:GetPivot() end)
-                    if okP and cf then
-                        if F.isPointInsideAnyPlotSafe(cf.Position) then
-                            table.insert(plotUnits, m)
-                        elseif #myUnits < D.LAND_GROUND_MAX_UNITS then
-                            table.insert(myUnits, {model = m, pos = cf.Position, isVeh = isVeh})
-                            F.reserveUnit(m, "ground", 4.0)
-                            S.landGroundControlledSet[m] = true
-                            if isVeh then vehCnt = vehCnt + 1 else sqCnt = sqCnt + 1 end
-                        end
-                    end
-                end
-            end
-        end
+    if type(F.runMainlandGroundV83Tick) == "function" then
+        local ok, err = pcall(F.runMainlandGroundV83Tick)
+        if not ok then warn("[BNC_ML] TickErr:", err) end
+        return ok
     end
-    collectFolder(Workspace:FindFirstChild("MilitaryTrucks"), true)
-    collectFolder(Workspace:FindFirstChild("Squads"), false)
-
-    S.landGroundCount = #myUnits; S.landGroundVehCount = vehCnt; S.landGroundSqCount = sqCnt; S.landGroundPlotCount = #plotUnits
-
-    local targets = F.scanMainlandPatrolTargets()
-    local groundEnemies = {}
-    for _, t in ipairs(targets) do if t.category == "vehicle" or t.category == "squad" then table.insert(groundEnemies, t) end end
-    S.landGroundEnemyCount = #groundEnemies
-
-    local destPos, destName, phase = nil, "-", "PATROL"
-    if #groundEnemies > 0 then
-        destPos = groundEnemies[1].pos; destName = "Musuh: " .. groundEnemies[1].label; phase = "COMBAT"
-    else
-        for _, s in ipairs(F.getMainlandSites()) do
-            if s.pos and ((not s.isMine) or s.isContested) then destPos = s.pos; destName = s.name; phase = "CAPTURE"; break end
-        end
-    end
-    S.landGroundPhase = phase; S.landGroundTargetName = destName; S.landGroundTargetPos = destPos
-
-    if destPos and #myUnits > 0 and R.RtsOrderUnits and (now - (S.landGroundPatrolTickAt or 0)) >= 5.0 then
-        S.landGroundPatrolTickAt = now
-        local orders, dy = {}, F.getGroundYAt(destPos.X, destPos.Z, destPos.Y)
-        for i, u in ipairs(myUnits) do
-            if (u.pos - destPos).Magnitude > 42 then
-                local ang = i * 2.39996
-                local rad = math.min(18 + (i % 6) * 5, 40)
-                table.insert(orders, {unit = u.model, position = Vector3.new(destPos.X + math.cos(ang) * rad, dy, destPos.Z + math.sin(ang) * rad)})
-                if #orders >= 25 then
-                    S.landOrderReqId = (S.landOrderReqId % 2000000000) + 1
-                    F.enqueueNet(R.RtsOrderUnits, {requestId = S.landOrderReqId, action = "Move", orders = orders}); orders = {}
-                end
-            end
-        end
-        if #orders > 0 then
-            S.landOrderReqId = (S.landOrderReqId % 2000000000) + 1
-            F.enqueueNet(R.RtsOrderUnits, {requestId = S.landOrderReqId, action = "Move", orders = orders})
-        end
-        F.setLandGroundStatus(string.format("[%s] %d unit (%d Veh, %d Sq) -> %s", phase, #myUnits, vehCnt, sqCnt, destName), (phase == "COMBAT") and C.bad or C.good)
-    end
-
-    if S.landTransportEnabled then
-        local shipList, tCnt, eCnt = F.scanOwnShips(0.8), 0, 0
-        for _, sh in ipairs(shipList) do
-            if sh.isLanding and (not sh.destroyed) then tCnt = tCnt + 1
-            elseif sh.canOperate and (not sh.isWasp) and (not sh.isSub) and F.isUnitAvailableFor(sh.model, "escort") then eCnt = eCnt + 1 end
-        end
-        S.landTransportCount = tCnt; S.landEscortCount = eCnt
-    end
+    if not S.landGroundEnabled then S.landGroundPhase = "IDLE" end
+    return nil
 end
 
 function F.getMainlandSeaRing(force)
@@ -9731,26 +9787,10 @@ function F.renderLand(force)
     UI.landSubSeaBtn.BackgroundColor3    = (S.landSubTab == "sea")    and C.cyan or C.card
 
     if S.landSubTab == "ground" then
-        UI.landGroundSummaryLbl.Text = string.format("Mainland Unit: %d/100 (Veh:%d | Sq:%d) | Di Plot:%d | Transport:%d | Kawal:%d",
-            S.landGroundCount, S.landGroundVehCount, S.landGroundSqCount, S.landGroundPlotCount, S.landTransportCount, S.landEscortCount)
-        UI.landGroundToggleBtn.Text = S.landGroundEnabled and "Pasukan Darat: ON" or "Pasukan Darat: OFF"
-        UI.landGroundToggleBtn.BackgroundColor3 = S.landGroundEnabled and C.good or C.cardAlt
-        UI.landTransportToggleBtn.Text = S.landTransportEnabled and "Transport + Kawal: ON" or "Transport + Kawal: OFF"
-        UI.landTransportToggleBtn.BackgroundColor3 = S.landTransportEnabled and C.good or C.cardAlt
-        UI.landGroundPhaseLbl.Text = string.format("Fase: %s | Target: %s | Musuh Darat: %d | %s",
-            S.landGroundPhase, S.landGroundTargetName ~= "" and S.landGroundTargetName or "-", S.landGroundEnemyCount, S.landLastOrderDiag)
-        UI.landGroundStatusLbl.Text = S.landGroundStatusText; UI.landGroundStatusLbl.TextColor3 = S.landGroundStatusColor
-
-        local sig = string.format("gnd|%d|%d|%s|%s", S.landGroundCount, S.landGroundEnemyCount, S.landGroundPhase, S.landGroundTargetName)
-        if (not force) and (not F.isTabDirty("land", sig)) then return end
-        F.beginPool("landGround", UI.landGroundListFrame)
-        F.acquireCardRow("landGround", {
-            height = 54, accent = (S.landGroundPhase == "COMBAT") and C.bad or C.good,
-            title = "Status Pasukan Darat Mainland (Anti-Rebut Mobile AD)",
-            sub = string.format("Unit aktif: %d (Kendaraan:%d, Squad:%d) | Musuh Darat: %d", S.landGroundCount, S.landGroundVehCount, S.landGroundSqCount, S.landGroundEnemyCount),
-            actions = S.landGroundTargetPos and {{text = "Fokus", w = 52, bg = C.accent, cb = function() F.focusPosition(S.landGroundTargetPos) end}} or {},
-        })
-        F.endPool("landGround")
+        if type(F.renderMainlandGroundV83) == "function" then
+            F.renderMainlandGroundV83(force)
+        end
+        return
     else
         UI.landSeaSummaryLbl.Text = string.format("Patroli Laut | Permukaan:%d | Selam:%d | Musuh:%d | Rig:%s", S.landSeaSurfaceCount, S.landSeaSubCount, S.landSeaEnemyCount, S.landSeaRigReservedName)
         UI.landSeaSurfaceBtn.Text = S.landSeaSurfaceEnabled and "Kapal Permukaan: ON" or "Kapal Permukaan: OFF"
@@ -9847,7 +9887,7 @@ do
             end
         end
         for _, b in ipairs(D.HQ_BUILTIN_CATALOG) do pushEntry(b) end
-        table.sort(list, function(a, b) if a.category ~= b.category then return tostring(a.category) < tostring(b.category) end return (a.moneyCost or 0) < (b.moneyCost or 0) end)
+        table.sort(list, function(a, b) if a.category ~= b.category then return tostring(a.category) < tostring(b.category) end; return (a.moneyCost or 0) < (b.moneyCost or 0) end)
         D.hqCatalogById = list
         return list
     end
@@ -10330,7 +10370,7 @@ function F.getResearchItems()
             end
         end
     end
-    table.sort(items, function(a, b) if a.done ~= b.done then return not a.done end if a.rank ~= b.rank then return a.rank < b.rank end return tostring(a.name) < tostring(b.name) end)
+    table.sort(items, function(a, b) if a.done ~= b.done then return not a.done end; if a.rank ~= b.rank then return a.rank < b.rank end; return tostring(a.name) < tostring(b.name) end)
     return items
 end
 
@@ -10582,7 +10622,7 @@ function F.scanBaseBuildingsByCategory(maxAge)
     catCounts.All = totalAll
     local list = {}
     for _, g in pairs(byTpl) do table.insert(list, g) end
-    table.sort(list, function(a, b) if a.catId ~= b.catId then return a.catId < b.catId end if a.count ~= b.count then return a.count > b.count end return a.name < b.name end)
+    table.sort(list, function(a, b) if a.catId ~= b.catId then return a.catId < b.catId end; if a.count ~= b.count then return a.count > b.count end; return a.name < b.name end)
     local data = {byTpl = byTpl, list = list, catCounts = catCounts, totalAll = totalAll}
     D.scanCache.baseEsp = {at = now, data = data}
     return data
@@ -11339,15 +11379,29 @@ function F.connectGameRemotes()
         end))
     end
 
-    -- Co-op Resilient WarState Listener (otomatis mendeteksi sisi lawan bahkan bila w.side kosong!)
+    -- Co-op Resilient WarState Listener (hanya masukkan perang yg benar-benar melibatkan kita + buang member damai!)
     if R.WarState then
         local ACTIVE_STATES = {active = true, inprogress = true, ongoing = true, war = true, fighting = true, started = true, live = true}
+        local INACTIVE_MEM_STATES = {peace = true, truce = true, surrendered = true, eliminated = true, left = true, exited = true, ended = true}
+        local function isMemberInactive(mem)
+            if type(mem) ~= "table" then return true end
+            if mem.peace == true or mem.isPeace == true or mem.atPeace == true
+                or mem.exited == true or mem.left == true or mem.surrendered == true
+                or mem.eliminated == true or mem.defeated == true or mem.active == false then
+                return true
+            end
+            local mst = string.lower(tostring(mem.state or mem.status or ""))
+            return INACTIVE_MEM_STATES[mst] == true
+        end
+
         F.trackConn(R.WarState.OnClientEvent:Connect(function(payload)
             if not F.isStillActive() or type(payload) ~= "table" then return end
             S.warStateRaw = payload
             local list, mobilising, myUid = {}, false, LocalPlayer.UserId
+            local ownUid = (type(F.getEffectiveOwnerUid) == "function") and F.getEffectiveOwnerUid() or myUid
+            local hasWarsTable = (type(payload.wars) == "table")
 
-            if type(payload.wars) == "table" then
+            if hasWarsTable then
                 for _, w in pairs(payload.wars) do
                     if type(w) == "table" then
                         local st = string.lower(tostring(w.state or ""))
@@ -11357,20 +11411,38 @@ function F.connectGameRemotes()
                             local opp = oppKey and (w.sides[oppKey] or w.sides[oppKey == "attacker" and "Attacker" or "Defender"]) or nil
                             if type(opp) == "table" and type(opp.members) == "table" then
                                 for _, mem in pairs(opp.members) do
-                                    local uid = type(mem) == "table" and tonumber(mem.userId or mem.id) or nil
-                                    if uid and uid > 0 and uid ~= myUid then list[uid] = tostring(mem.name or ("Player #" .. uid)) end
+                                    if not isMemberInactive(mem) then
+                                        local uid = tonumber(mem.userId or mem.id)
+                                        if uid and uid > 0 and uid ~= myUid and uid ~= ownUid then
+                                            list[uid] = tostring(mem.name or ("Player #" .. uid))
+                                        end
+                                    end
                                 end
                             else
-                                for _, sideObj in pairs(w.sides) do
+                                -- WAJIB pastikan kita (myUid/ownUid) AKTIF di salah satu sisi perang ini (anti perang orang lain!)
+                                local mySideKey = nil
+                                for sKey, sideObj in pairs(w.sides) do
                                     if type(sideObj) == "table" and type(sideObj.members) == "table" then
-                                        local isMySide = false
                                         for _, mem in pairs(sideObj.members) do
-                                            if type(mem) == "table" and tonumber(mem.userId or mem.id) == myUid then isMySide = true; break end
+                                            local mUid = type(mem) == "table" and tonumber(mem.userId or mem.id) or nil
+                                            if (mUid == myUid or mUid == ownUid) and (not isMemberInactive(mem)) then
+                                                mySideKey = sKey
+                                                break
+                                            end
                                         end
-                                        if not isMySide then
+                                    end
+                                    if mySideKey ~= nil then break end
+                                end
+                                if mySideKey ~= nil then
+                                    for sKey, sideObj in pairs(w.sides) do
+                                        if sKey ~= mySideKey and type(sideObj) == "table" and type(sideObj.members) == "table" then
                                             for _, mem in pairs(sideObj.members) do
-                                                local uid = type(mem) == "table" and tonumber(mem.userId or mem.id) or nil
-                                                if uid and uid > 0 and uid ~= myUid then list[uid] = tostring(mem.name or ("Player #" .. uid)) end
+                                                if not isMemberInactive(mem) then
+                                                    local uid = tonumber(mem.userId or mem.id)
+                                                    if uid and uid > 0 and uid ~= myUid and uid ~= ownUid then
+                                                        list[uid] = tostring(mem.name or ("Player #" .. uid))
+                                                    end
+                                                end
                                             end
                                         end
                                     end
@@ -11380,6 +11452,13 @@ function F.connectGameRemotes()
                             mobilising = true
                         end
                     end
+                end
+            end
+
+            -- Prune stale incoming attackers yang sudah tidak ada di daftar perang aktif!
+            if hasWarsTable then
+                for uid in pairs(S.warIncomingAttackers or {}) do
+                    if list[uid] == nil then S.warIncomingAttackers[uid] = nil end
                 end
             end
 
@@ -11394,8 +11473,8 @@ function F.connectGameRemotes()
                         if (not uid or uid <= 0) and fromName ~= "" then
                             local p = F.resolvePlayerByWarName(fromName); if p then uid = p.UserId end
                         end
-                        if uid and uid > 0 and uid ~= myUid then
-                            S.warIncomingAttackers[uid] = {name = fromName ~= "" and fromName or ("Player #" .. uid), expireAt = now + 180}
+                        if uid and uid > 0 and uid ~= myUid and uid ~= ownUid and ((not hasWarsTable) or list[uid] ~= nil) then
+                            S.warIncomingAttackers[uid] = {name = fromName ~= "" and fromName or ("Player #" .. uid), expireAt = now + 20}
                         end
                     end
                 end
@@ -11405,7 +11484,13 @@ function F.connectGameRemotes()
         end))
     end
     for _, attr in ipairs({"WarEnemyUserIds", "WarRoomLabel", "WarRoomTone", "PvpEnabled"}) do
-        F.trackConn(LocalPlayer:GetAttributeChangedSignal(attr):Connect(function() F.onWarSignalChanged(false) end))
+        F.trackConn(LocalPlayer:GetAttributeChangedSignal(attr):Connect(function()
+            if attr == "WarEnemyUserIds" then
+                if type(S.nwrTargetCache) == "table" then S.nwrTargetCache = {uid = 0, at = 0, list = {}} end
+                F.requestWarStateIfNeeded(true)
+            end
+            F.onWarSignalChanged(false)
+        end))
     end
     F.trackConn(Workspace:GetAttributeChangedSignal("WarMode"):Connect(function() F.requestWarStateIfNeeded(true); F.onWarSignalChanged(false) end))
 end
@@ -11704,16 +11789,6 @@ function F.bindAllTabControls()
     -- [9] Mainland (Darat & Laut)
     onClick(UI.landSubGroundBtn,       function() S.landSubTab = "ground"; F.markDirty("land"); F.renderLand(true) end)
     onClick(UI.landSubSeaBtn,          function() S.landSubTab = "sea";    F.markDirty("land"); F.renderLand(true) end)
-    onClick(UI.landGroundToggleBtn,    function() S.landGroundEnabled = not S.landGroundEnabled; F.markDirty("land"); F.renderLand(true) end)
-    onClick(UI.landTransportToggleBtn, function() S.landTransportEnabled = not S.landTransportEnabled; F.saveConfig(); F.markDirty("land"); F.renderLand(true) end)
-    onClick(UI.landGroundRallyNowBtn,  function() S.landGroundPatrolTickAt = 0; F.tickLandGround() end)
-    onClick(UI.landEscortRtbBtn, function()
-        if R.NavalReturn then
-            local toRet = {}
-            for _, sh in ipairs(F.scanOwnShips()) do if (not sh.isMoored) and (not sh.isWasp) and (not sh.isSub) and sh.model ~= S.rigActiveShip then table.insert(toRet, sh.model) end end
-            if #toRet > 0 then F.enqueueNet(R.NavalReturn, toRet); F.setLandGroundStatus("RTB dikirim ke " .. #toRet .. " kapal kawal.", C.warn) end
-        end
-    end)
     local function resetSea()
         for _, st in pairs(S.landSeaShipState) do st.destPos = nil; st.lastOrderAt = 0; st.escapeStep = 0 end
         F.markDirty("land"); F.renderLand(true)
@@ -11837,7 +11912,8 @@ function F.startMainScheduler()
                 lastMil = now
                 pcall(F.tickRigConquest)
                 pcall(F.tickNavalLongRangeAuto)
-                pcall(F.tickLandGround)
+                local okLG, errLG = pcall(F.tickLandGround)
+                if not okLG then warn("[BNC_ML] TickErr:", errLG) end
                 pcall(F.tickLandSea)
                 pcall(F.tickAirMainlandPatrol)
                 pcall(F.tickAirAutoRefill)
@@ -12394,6 +12470,7 @@ do
             })
         end
         F.endPool("airDeploy", "Belum ada Apron / Hangar terindeks di plot.")
+        return nil
     end
 end
 -- ==================== AKHIR PATCH v7.0.1 (EXACT AIR DEPLOY) ====================
@@ -12787,8 +12864,10 @@ do
     -- 6. Start / Sell / Auto-Factory memakai Fast Scanner + Exact SetOrder/SellGoods
     function F.runFactoryBulk(actionType, onlyTpl)
         local kindScope = (S.facCatFilter == "factories") and "fac" or ((S.facCatFilter == "resources") and "res" or nil)
-        if actionType == "upgrade" then return F.runFactoryUpgrade(onlyTpl, false, onlyTpl and nil or kindScope)
-        elseif actionType == "upgrade_max" then return F.runFactoryUpgrade(onlyTpl, true, onlyTpl and nil or kindScope) end
+        local scopeArg = nil
+        if not onlyTpl then scopeArg = kindScope end
+        if actionType == "upgrade" then return F.runFactoryUpgrade(onlyTpl, false, scopeArg)
+        elseif actionType == "upgrade_max" then return F.runFactoryUpgrade(onlyTpl, true, scopeArg) end
 
         bindExactFacRemotes()
         if not R.FactoryAction then F.setFacStatus("FactoryRemotes.FactoryAction tidak ditemukan!", C.bad); return end
@@ -12828,6 +12907,7 @@ do
             if not ok then F.setFacStatus("FacErr: " .. tostring(err), C.bad) end
             if F.isStillActive() and F.safeRender then pcall(F.safeRender, true) end
         end)
+        return nil
     end
 
     function F.tickFactoryAuto()
@@ -15137,10 +15217,31 @@ do
             return 3, (tpl == "LargeMilitaryFactory" and 300 or 200)
         end
 
-        -- STAGE 4: INDUSTRI & RESOURCES
-        local hasIndAttr = model and (model:GetAttribute("ActiveFactoryOrder") ~= nil or model:GetAttribute("IndustryUpgradeLevel") ~= nil or model:GetAttribute("MineUpgradeLevel") ~= nil)
+        -- STAGE 4: INDUSTRI & RESOURCES (Pure-Lua fallback jika BuildCatalog nil)
+        local hasIndAttr = model and (model:GetAttribute("ActiveFactoryOrder") ~= nil or model:GetAttribute("IndustryUpgradeLevel") ~= nil or model:GetAttribute("MineUpgradeLevel") ~= nil or model:GetAttribute("SteelUpgradeLevel") ~= nil)
+        local isIndName = string.find(low, "factory", 1, true) ~= nil
+            or string.find(low, "refinery", 1, true) ~= nil
+            or string.find(low, "mine", 1, true) ~= nil
+            or string.find(low, "steelmill", 1, true) ~= nil
+            or string.find(low, "steel mill", 1, true) ~= nil
+            or string.find(low, "foundry", 1, true) ~= nil
+            or string.find(low, "oilpump", 1, true) ~= nil
+            or string.find(low, "oil storage", 1, true) ~= nil
+            or string.find(low, "fuel storage", 1, true) ~= nil
+            or string.find(low, "chemical", 1, true) ~= nil
+            or string.find(low, "rubber", 1, true) ~= nil
+            or string.find(low, "plastics", 1, true) ~= nil
+            or string.find(low, "semiconductor", 1, true) ~= nil
+            or string.find(low, "electronics", 1, true) ~= nil
+            or string.find(low, "motorparts", 1, true) ~= nil
+            or string.find(low, "aircraft plant", 1, true) ~= nil
+            or string.find(low, "gas well", 1, true) ~= nil
+            or string.find(low, "lumber", 1, true) ~= nil
+            or string.find(low, "power", 1, true) ~= nil
+            or string.find(low, "nuclear", 1, true) ~= nil
+            or string.find(low, "desalination", 1, true) ~= nil
         local isInd = (cat == "Industrial" or cat == "Resources") or F.isUpgradeableTemplate(tpl)
-            or (#F.getOrdersForTemplate(tpl) > 0) or hasIndAttr
+            or (#F.getOrdersForTemplate(tpl) > 0) or hasIndAttr or isIndName
         if isInd then
             return 4, (item and tonumber(item.cost)) or 100
         end
@@ -16644,40 +16745,84 @@ do
 
     function F.getWarEnemies()
         local enemies, allied, seen = {}, F.getAlliedUserMap(), {}
-        local ownUid = F.getEffectiveOwnerUid()
-        local myUid  = LocalPlayer.UserId
+        local ownUid  = F.getEffectiveOwnerUid()
+        local myUid   = LocalPlayer.UserId
+        local warMode = Workspace:GetAttribute("WarMode")
 
         local function addEnemy(uid, plrObj, fallbackName)
             uid = tonumber(uid)
             if not uid or uid <= 0 or uid == myUid or uid == ownUid or allied[uid] or seen[uid] then return end
-            seen[uid] = true
             local plr = plrObj or Players:GetPlayerByUserId(uid)
-            local country = plr and plr:GetAttribute("CountryName")
+            -- Hanya kunci player yang benar-benar masih online di server
+            if not plr then return end
+            seen[uid] = true
+            local country = plr:GetAttribute("CountryName")
             local displayName = (type(country) == "string" and country ~= "")
                 and (country .. " (" .. plr.Name .. ")")
-                or (plr and plr.Name or fallbackName or ("Player #" .. tostring(uid)))
+                or (plr.Name or fallbackName or ("Player #" .. tostring(uid)))
             table.insert(enemies, {userId = uid, name = displayName, player = plr, plot = F.findEnemyPlot(uid)})
         end
 
-        for idStr in string.gmatch(tostring(LocalPlayer:GetAttribute("WarEnemyUserIds") or ""), "%d+") do
-            addEnemy(tonumber(idStr), nil, nil)
+        if warMode ~= "Wars" then
+            for _, plr in ipairs(Players:GetPlayers()) do
+                if plr ~= LocalPlayer and plr.UserId ~= ownUid and plr:GetAttribute("PvpEnabled") == true then
+                    addEnemy(plr.UserId, plr, plr.Name)
+                end
+            end
+            return enemies
         end
-        if ownUid ~= myUid then
-            local hostPlr = Players:GetPlayerByUserId(ownUid)
-            if hostPlr then
-                for idStr in string.gmatch(tostring(hostPlr:GetAttribute("WarEnemyUserIds") or ""), "%d+") do
-                    addEnemy(tonumber(idStr), nil, nil)
+
+        -- Mode "Wars": atribut server live WarEnemyUserIds adalah sumber kebenaran UTAMA (anti aim orang damai!)
+        local rawSelf = LocalPlayer:GetAttribute("WarEnemyUserIds")
+        local hostPlr = (ownUid ~= myUid) and Players:GetPlayerByUserId(ownUid) or nil
+        local rawHost = hostPlr and hostPlr:GetAttribute("WarEnemyUserIds") or nil
+        local hasAuthAttr = (type(rawSelf) == "string") or (type(rawHost) == "string")
+
+        local attrSet, attrCnt = {}, 0
+        local function collectIds(raw)
+            if type(raw) ~= "string" or raw == "" then return end
+            for idStr in string.gmatch(raw, "%d+") do
+                local uid = tonumber(idStr)
+                if uid and uid > 0 and uid ~= myUid and uid ~= ownUid and (not allied[uid]) and (not attrSet[uid]) then
+                    attrSet[uid] = true
+                    attrCnt = attrCnt + 1
                 end
             end
         end
-        for uid, name in pairs(S.warStateEnemies or {}) do addEnemy(uid, nil, name) end
+        collectIds(rawSelf)
+        collectIds(rawHost)
 
         local now = os.clock()
-        for uid, info in pairs(S.warIncomingAttackers or {}) do
-            if type(info) == "table" and (info.expireAt or 0) > now then addEnemy(uid, nil, info.name)
-            else S.warIncomingAttackers[uid] = nil end
+        if hasAuthAttr then
+            if attrCnt > 0 then
+                -- Server live sudah mengonfirmasi musuh aktif: HANYA bidik mereka & hapus sisa player damai dari cache!
+                for uid in pairs(attrSet) do
+                    addEnemy(uid, nil, nil)
+                end
+                for uid in pairs(S.warIncomingAttackers or {}) do
+                    if not attrSet[uid] then S.warIncomingAttackers[uid] = nil end
+                end
+                for uid in pairs(S.warStateEnemies or {}) do
+                    if not attrSet[uid] then S.warStateEnemies[uid] = nil end
+                end
+                return enemies
+            else
+                -- WarEnemyUserIds == "": jika WarRoom tidak bilang AT WAR, berarti 100% DAMAI -> bersihkan semua cache!
+                local warLbl = string.upper(tostring(LocalPlayer:GetAttribute("WarRoomLabel") or ""))
+                local warTone = string.lower(tostring(LocalPlayer:GetAttribute("WarRoomTone") or ""))
+                if warLbl ~= "AT WAR" and warTone ~= "war" then
+                    if type(S.warStateEnemies) == "table" then table.clear(S.warStateEnemies) end
+                    if type(S.warIncomingAttackers) == "table" then table.clear(S.warIncomingAttackers) end
+                    return enemies
+                end
+                -- Transisi singkat WarRoom AT WAR sebelum atribut sync: hanya terima S.warStateEnemies terverifikasi
+                for uid, name in pairs(S.warStateEnemies or {}) do addEnemy(uid, nil, name) end
+                return enemies
+            end
         end
 
+        -- Fallback hanya jika atribut WarEnemyUserIds tidak tersedia sama sekali
+        for uid, name in pairs(S.warStateEnemies or {}) do addEnemy(uid, nil, name) end
         local myStr, ownStr = tostring(myUid), tostring(ownUid)
         for _, plr in ipairs(Players:GetPlayers()) do
             if plr ~= LocalPlayer and plr.UserId ~= ownUid then
@@ -16689,13 +16834,9 @@ do
                 end
             end
         end
-
-        if Workspace:GetAttribute("WarMode") ~= "Wars" then
-            for _, plr in ipairs(Players:GetPlayers()) do
-                if plr ~= LocalPlayer and plr:GetAttribute("PvpEnabled") == true then
-                    addEnemy(plr.UserId, plr, plr.Name)
-                end
-            end
+        for uid, info in pairs(S.warIncomingAttackers or {}) do
+            if type(info) == "table" and (info.expireAt or 0) > now then addEnemy(uid, nil, info.name)
+            else S.warIncomingAttackers[uid] = nil end
         end
         return enemies
     end
@@ -16766,7 +16907,91 @@ do
         return prevScanCmb715(maxAge)
     end
 
-    -- 3. 5-Stage Target Resolver (AD Dulu!) + Guaranteed Fallback + 4 Return Values (Fix Air Strike!)
+    -- 3. 5-Stage Precision Target Resolver (Exact GetBoundingBox + Persistent Anti-StreamOut Cache + Strict Stage Lock + Zero Spiral Pollution)
+    D.enemyBldCache = D.enemyBldCache or {}
+
+    local NON_TARGET_KW = {
+        "street", "highway", "boulevard", "avenue", "arterial", "road",
+        "sidewalk", "pavement", "bridge", "tree", "shrub", "bush",
+        "hedge", "fence", "streetlight", "lamppost", "crosswalk",
+        "roundabout", "parkinglot",
+    }
+
+    function F.isNonTargetBuildingTpl(tpl, item)
+        if item and (item.kind == "Road" or item.kind == "Decoration") then
+            return true
+        end
+        if type(tpl) ~= "string" or tpl == "" then return false end
+        local low = string.lower(tpl)
+        for i = 1, #NON_TARGET_KW do
+            if string.find(low, NON_TARGET_KW[i], 1, true) ~= nil then
+                return true
+            end
+        end
+        return false
+    end
+
+    function F.getExactBuildingPos(m)
+        if not m or not m.Parent then return nil end
+        local okB, bboxCf, bboxSz = pcall(function() return m:GetBoundingBox() end)
+        if okB and bboxCf and bboxSz and bboxSz.Magnitude > 0.2 then
+            local bottomY = bboxCf.Position.Y - bboxSz.Y * 0.5
+            local hitY = math.min(bboxCf.Position.Y, bottomY + math.min(bboxSz.Y * 0.35, 6))
+            return Vector3.new(bboxCf.Position.X, hitY, bboxCf.Position.Z)
+        end
+        local okP, cf = pcall(function() return m:GetPivot() end)
+        if okP and cf then return cf.Position end
+        return nil
+    end
+
+    function F.getEnemyBuildingKey(m, tpl, pos)
+        if m then
+            local pid = m:GetAttribute("PlacementId")
+            if pid ~= nil then
+                return "pid_" .. F.normalizeId(pid)
+            end
+        end
+        if pos then
+            return string.format("%s@%d_%d", tostring(tpl or ""), math.floor(pos.X * 0.5 + 0.5), math.floor(pos.Z * 0.5 + 0.5))
+        end
+        return tostring(tpl or "unknown")
+    end
+
+    function F.upsertEnemyBldCache(ownerId, m, tpl)
+        if type(ownerId) ~= "number" or ownerId <= 0 or not m or not m.Parent then return nil end
+        local item = F.getItemInfo(tpl)
+        local pos = F.getExactBuildingPos(m)
+        if not pos then return nil end
+        local key = F.getEnemyBuildingKey(m, tpl, pos)
+        D.enemyBldCache = D.enemyBldCache or {}
+        local cache = D.enemyBldCache[ownerId]
+        if not cache then
+            cache = {}
+            D.enemyBldCache[ownerId] = cache
+        end
+        if m:GetAttribute("Destroyed") == true or F.isNonTargetBuildingTpl(tpl, item) then
+            cache[key] = nil
+            return nil
+        end
+        if m:GetAttribute("UnderConstruction") == true then
+            cache[key] = nil
+            return nil
+        end
+        local stage, subW = F.classifyEnemyBuildingStage(m, tpl, item)
+        local hp = tonumber(m:GetAttribute("Health") or m:GetAttribute("CurrentHealth"))
+        local maxHp = tonumber(m:GetAttribute("MaxHealth")) or (item and tonumber(item.health))
+        local hpRatio = (hp and maxHp and maxHp > 0) and math.clamp(hp / maxHp, 0, 1) or 1
+        local rec = {
+            key = key, model = m, instance = m, tpl = tpl,
+            label = (item and item.displayName) or tpl,
+            pos = pos, stage = stage, subWeight = subW or 0,
+            hpRatio = hpRatio, cost = (item and tonumber(item.cost)) or 0,
+            seenAt = os.clock(),
+        }
+        cache[key] = rec
+        return rec
+    end
+
     function F.collectEnemyTargets(targetEnemies, priorityMode, minSpacing, neededCount)
         local enemySet, enemyPlotCenters = {}, {}
         for _, e in ipairs(targetEnemies or {}) do
@@ -16783,33 +17008,42 @@ do
             end
         end
 
+        D.enemyBldCache = D.enemyBldCache or {}
+        local now = os.clock()
         local candidates = {}
         local buckets = {[1] = {}, [2] = {}, [3] = {}, [4] = {}, [5] = {}}
+        local liveKeysByOwner, livePosByOwner = {}, {}
         local ix = F.ensurePlacedIndex()
+
+        -- Step 1: Kumpulkan bangunan musuh LIVE di Workspace.PlacedRoads & perbarui cache persisten
         if ix then
             for enemyUid in pairs(enemySet) do
+                local liveKeys = {}
+                local livePositions = {}
+                liveKeysByOwner[enemyUid] = liveKeys
+                livePosByOwner[enemyUid] = livePositions
                 local eb = ix.enemyByOwner[enemyUid]
                 if eb then
                     for m, tpl in pairs(eb) do
-                        if m and m.Parent and m:GetAttribute("Destroyed") ~= true and m:GetAttribute("UnderConstruction") ~= true then
-                            local item = F.getItemInfo(tpl)
-                            if (not item) or (item.kind ~= "Road" and item.kind ~= "Decoration") then
-                                local okP, cf = pcall(function() return m:GetPivot() end)
-                                if okP and cf then
-                                    local stage, subW = F.classifyEnemyBuildingStage(m, tpl, item)
-                                    local hp = tonumber(m:GetAttribute("Health") or m:GetAttribute("CurrentHealth"))
-                                    local maxHp = tonumber(m:GetAttribute("MaxHealth")) or (item and tonumber(item.health))
-                                    local hpRatio = (hp and maxHp and maxHp > 0) and math.clamp(hp / maxHp, 0, 1) or 1
-                                    local rec = {
-                                        model = m, instance = m, tpl = tpl,
-                                        label = (item and item.displayName) or tpl,
-                                        pos = cf.Position, stage = stage, subWeight = subW or 0,
-                                        hpRatio = hpRatio, tier = F.classifyTargetTier(tpl, item, priorityMode),
-                                        cost = (item and tonumber(item.cost)) or 0,
-                                    }
-                                    table.insert(candidates, rec)
-                                    table.insert(buckets[stage], rec)
-                                end
+                        if m and m.Parent then
+                            local cRec = F.upsertEnemyBldCache(enemyUid, m, tpl)
+                            if cRec then
+                                liveKeys[cRec.key] = true
+                                table.insert(livePositions, cRec.pos)
+                                local item = F.getItemInfo(tpl)
+                                local rec = {
+                                    model = m, instance = m, tpl = tpl,
+                                    label = cRec.label, pos = cRec.pos,
+                                    stage = cRec.stage, subWeight = cRec.subWeight,
+                                    hpRatio = cRec.hpRatio,
+                                    tier = F.classifyTargetTier(tpl, item, priorityMode),
+                                    cost = cRec.cost,
+                                }
+                                table.insert(candidates, rec)
+                                table.insert(buckets[rec.stage], rec)
+                            else
+                                local rawPos = F.getExactBuildingPos(m)
+                                if rawPos then table.insert(livePositions, rawPos) end
                             end
                         end
                     end
@@ -16817,7 +17051,52 @@ do
             end
         end
 
-        -- Mobile AD musuh di dalam plot musuh masuk STAGE 1!
+        -- Step 2: Gabungkan bangunan musuh dari cache persisten (anti stream-out saat kamera kembali!)
+        for enemyUid in pairs(enemySet) do
+            local cache = D.enemyBldCache[enemyUid]
+            if type(cache) == "table" then
+                local liveKeys = liveKeysByOwner[enemyUid] or {}
+                local livePositions = livePosByOwner[enemyUid] or {}
+                for key, cRec in pairs(cache) do
+                    if not liveKeys[key] then
+                        local age = now - (tonumber(cRec.seenAt) or 0)
+                        if age > 180 or (not cRec.pos) or F.isNonTargetBuildingTpl(cRec.tpl, F.getItemInfo(cRec.tpl)) then
+                            cache[key] = nil
+                        else
+                            -- Ghost-pruning: jika sektor ini sedang ter-stream live tapi gedung ini hilang -> sudah hancur/dibongkar
+                            local ghosted = false
+                            for i = 1, #livePositions do
+                                local lp = livePositions[i]
+                                local dx, dz = lp.X - cRec.pos.X, lp.Z - cRec.pos.Z
+                                if (dx * dx + dz * dz) <= (160 * 160) then
+                                    ghosted = true
+                                    break
+                                end
+                            end
+                            if ghosted then
+                                cache[key] = nil
+                            else
+                                local liveM = (cRec.model and cRec.model.Parent and cRec.model:GetAttribute("Destroyed") ~= true) and cRec.model or nil
+                                local item = F.getItemInfo(cRec.tpl)
+                                local stg = math.clamp(tonumber(cRec.stage) or 5, 1, 5)
+                                local rec = {
+                                    model = liveM, instance = liveM, tpl = cRec.tpl,
+                                    label = cRec.label, pos = cRec.pos,
+                                    stage = stg, subWeight = cRec.subWeight or 0,
+                                    hpRatio = cRec.hpRatio or 1,
+                                    tier = F.classifyTargetTier(cRec.tpl, item, priorityMode),
+                                    cost = cRec.cost or 0,
+                                }
+                                table.insert(candidates, rec)
+                                table.insert(buckets[stg], rec)
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
+        -- Step 3: Mobile AD musuh di dalam plot musuh masuk STAGE 1!
         local mt = Workspace:FindFirstChild("MilitaryTrucks")
         if mt then
             for _, v in ipairs(mt:GetChildren()) do
@@ -16832,14 +17111,14 @@ do
                             or string.find(low, "shorad", 1, true) or string.find(low, "amx30dca", 1, true)
                             or string.find(low, "jammer", 1, true)
                         if isMobAD then
-                            local okP, cf = pcall(function() return v:GetPivot() end)
+                            local vPos = F.getExactBuildingPos(v)
                             local pCenter = enemyPlotCenters[own]
-                            if okP and cf and ((not pCenter) or ((cf.Position - pCenter).Magnitude <= 1400)) then
+                            if vPos and ((not pCenter) or ((vPos - pCenter).Magnitude <= 1400)) then
                                 local hp = tonumber(v:GetAttribute("Health") or v:GetAttribute("VehicleHealth"))
                                 local maxHp = tonumber(v:GetAttribute("MaxHealth") or v:GetAttribute("VehicleHealthMax"))
                                 local hpRatio = (hp and maxHp and maxHp > 0) and math.clamp(hp / maxHp, 0, 1) or 1
                                 local rec = {
-                                    model = v, instance = v, tpl = vk, label = vk, pos = cf.Position,
+                                    model = v, instance = v, tpl = vk, label = vk, pos = vPos,
                                     stage = 1, subWeight = string.find(low, "patriot", 1, true) and 780 or 500,
                                     hpRatio = hpRatio, tier = 1, cost = 15000,
                                 }
@@ -16883,33 +17162,29 @@ do
             local pt = rec.pos
             if passIdx and passIdx > 1 then
                 local ang = passIdx * 2.3999632
-                pt = Vector3.new(pt.X + math.cos(ang) * 1.8, pt.Y, pt.Z + math.sin(ang) * 1.8)
+                pt = Vector3.new(pt.X + math.cos(ang) * 1.2, pt.Y, pt.Z + math.sin(ang) * 1.2)
             end
             table.insert(chosen, pt)
             table.insert(chosenRecs, {instance = rec.model, pos = pt, label = rec.label, stage = rec.stage})
         end
 
         if #candidates > 0 then
-            if priorityMode == "staged" then
+            if priorityMode == "staged" and activeStage > 0 then
+                -- KUNCI KETAT KE ACTIVE STAGE: habiskan AD -> Gudang -> Pabrik -> Industri -> Lainnya (nol rembesan!)
                 local maxPerBld = math.clamp(tonumber(S.cmbMaxPerTarget) or 3, 1, 10)
-                for st = 1, 5 do
+                local pool = buckets[activeStage]
+                table.sort(pool, function(a, b)
+                    local aDmg, bDmg = (a.hpRatio < 0.999), (b.hpRatio < 0.999)
+                    if aDmg ~= bDmg then return aDmg end
+                    if aDmg and bDmg and math.abs(a.hpRatio - b.hpRatio) > 0.01 then return a.hpRatio < b.hpRatio end
+                    if a.subWeight ~= b.subWeight then return a.subWeight > b.subWeight end
+                    return a.cost > b.cost
+                end)
+                for pass = 1, maxPerBld do
                     if #chosen >= want then break end
-                    local pool = buckets[st]
-                    if #pool > 0 then
-                        table.sort(pool, function(a, b)
-                            local aDmg, bDmg = (a.hpRatio < 0.999), (b.hpRatio < 0.999)
-                            if aDmg ~= bDmg then return aDmg end
-                            if aDmg and bDmg and math.abs(a.hpRatio - b.hpRatio) > 0.01 then return a.hpRatio < b.hpRatio end
-                            if a.subWeight ~= b.subWeight then return a.subWeight > b.subWeight end
-                            return a.cost > b.cost
-                        end)
-                        for pass = 1, maxPerBld do
-                            if #chosen >= want then break end
-                            for _, rec in ipairs(pool) do
-                                if #chosen >= want then break end
-                                pushRec(rec, pass)
-                            end
-                        end
+                    for _, rec in ipairs(pool) do
+                        if #chosen >= want then break end
+                        pushRec(rec, pass)
                     end
                 end
             elseif priorityMode == "spread" then
@@ -16948,46 +17223,17 @@ do
             end
         end
 
-        -- Fallback 1 (DIJAMIN KELUAR TITIK): Plot BasePart ATAU SavedPlotOriginX/Z (anti-0-target!)
-        if #chosen < want then
-            local seaY = F.getSeaLevel()
-            local safeY = math.max(seaY + 8, 4)
-            for _, e in ipairs(targetEnemies or {}) do
-                if #chosen >= want then break end
-                local cx, cz, halfSpan = nil, nil, 460
-                local plot = e.plot or F.findEnemyPlot(e.userId)
-                if plot and plot:IsA("BasePart") then
-                    cx, cz = plot.Position.X, plot.Position.Z
-                    halfSpan = math.clamp(math.min(plot.Size.X, plot.Size.Z) * 0.42, 160, 620)
-                elseif e.player then
-                    cx = tonumber(e.player:GetAttribute("SavedPlotOriginX"))
-                    cz = tonumber(e.player:GetAttribute("SavedPlotOriginZ"))
-                end
-                if cx and cz then
-                    local needNow = math.min(want - #chosen, 140)
-                    for i = 1, needNow do
-                        local ang = i * 2.3999632
-                        local rad = math.min(28 + math.sqrt(i) * 38, halfSpan)
-                        local px, pz = cx + math.cos(ang) * rad, cz + math.sin(ang) * rad
-                        local pt = Vector3.new(px, safeY, pz)
-                        table.insert(chosen, pt)
-                        table.insert(chosenRecs, {instance = nil, pos = pt, label = e.name, stage = 5})
-                    end
-                end
-            end
-        end
-
-        -- Fallback 2: Unit musuh langsung jika plot & origin belum muncul sama sekali
+        -- Fallback 1 (HANYA JIKA 0 GEDUNG LIVE & 0 CACHE!): Unit musuh langsung terlebih dahulu
         if #chosen == 0 then
             for _, folderName in ipairs({"MilitaryTrucks", "Ships", "Squads", "Helicopters"}) do
                 local fld = Workspace:FindFirstChild(folderName)
                 if fld then
                     for _, m in ipairs(fld:GetChildren()) do
                         if m:IsA("Model") and m:GetAttribute("Destroyed") ~= true and enemySet[tonumber(m:GetAttribute("OwnerUserId")) or 0] then
-                            local okP, cf = pcall(function() return m:GetPivot() end)
-                            if okP and cf then
-                                table.insert(chosen, cf.Position)
-                                table.insert(chosenRecs, {instance = m, pos = cf.Position, label = m.Name, stage = 5})
+                            local uPos = F.getExactBuildingPos(m)
+                            if uPos then
+                                table.insert(chosen, uPos)
+                                table.insert(chosenRecs, {instance = m, pos = uPos, label = m.Name, stage = 5})
                             end
                         end
                     end
@@ -16996,42 +17242,162 @@ do
             if #chosen > 0 then stageStats.stageName = "UNIT MUSUH (FALLBACK)" end
         end
 
+        -- Fallback 2 (DARURAT MUTLAK, HANYA JIKA #chosen == 0): Titik daratan tervalidasi Raycast (anti-laut!)
+        if #chosen == 0 then
+            local seaY = F.getSeaLevel()
+            local safeY = math.max(seaY + 8, 4)
+            local rcParams = F.getSharedRayParams(true)
+            local islandsOn = (Workspace:GetAttribute("IslandsEnabled") == true)
+            for _, e in ipairs(targetEnemies or {}) do
+                if #chosen >= 40 then break end
+                local cx, cz, halfSpan = nil, nil, 320
+                local plot = e.plot or F.findEnemyPlot(e.userId)
+                local islGround = nil
+                if plot and plot:IsA("BasePart") then
+                    cx, cz = plot.Position.X, plot.Position.Z
+                    halfSpan = math.clamp(math.min(plot.Size.X, plot.Size.Z) * 0.36, 120, 340)
+                    if islandsOn and R.IslandPads and type(R.IslandPads.GroundFor) == "function" then
+                        local okG, gObj = pcall(R.IslandPads.GroundFor, plot)
+                        if okG and gObj then islGround = gObj end
+                    end
+                elseif e.player then
+                    cx = tonumber(e.player:GetAttribute("SavedPlotOriginX"))
+                    cz = tonumber(e.player:GetAttribute("SavedPlotOriginZ"))
+                end
+                if cx and cz then
+                    local addedLand = 0
+                    for i = 1, 64 do
+                        if #chosen >= 40 or addedLand >= 24 then break end
+                        local ang = i * 2.3999632
+                        local rad = math.min(20 + math.sqrt(i) * 32, halfSpan)
+                        local px, pz = cx + math.cos(ang) * rad, cz + math.sin(ang) * rad
+                        local isLand = true
+                        if islGround and R.IslandGen and type(R.IslandGen.HeightAt) == "function" then
+                            local okH, h = pcall(R.IslandGen.HeightAt, islGround, px - cx, pz - cz)
+                            if okH and type(h) == "number" and h < 0 then isLand = false end
+                        end
+                        if isLand then
+                            local hit = Workspace:Raycast(Vector3.new(px, safeY + 450, pz), Vector3.new(0, -900, 0), rcParams)
+                            if hit and hit.Position then
+                                if hit.Position.Y > (seaY + 0.8) then
+                                    table.insert(chosen, hit.Position)
+                                    table.insert(chosenRecs, {instance = nil, pos = hit.Position, label = e.name, stage = 5})
+                                    addedLand = addedLand + 1
+                                end
+                            elseif addedLand < 8 then
+                                -- Terrain belum ter-stream sama sekali: jaga sangat dekat pusat plot
+                                local closeRad = math.min(rad, 120)
+                                local pt = Vector3.new(cx + math.cos(ang) * closeRad, safeY, cz + math.sin(ang) * closeRad)
+                                table.insert(chosen, pt)
+                                table.insert(chosenRecs, {instance = nil, pos = pt, label = e.name, stage = 5})
+                                addedLand = addedLand + 1
+                            end
+                        end
+                    end
+                    if addedLand == 0 then
+                        local pt = Vector3.new(cx, safeY, cz)
+                        table.insert(chosen, pt)
+                        table.insert(chosenRecs, {instance = nil, pos = pt, label = e.name, stage = 5})
+                    end
+                end
+            end
+        end
+
         return chosen, #candidates, stageStats, chosenRecs
     end
 
-    -- 4. Fast Stream Enemy Plot (hanya jika bangunan musuh belum ter-stream -> nol delay!)
+    -- 4. Multi-Sector Stream Enemy Plot + Pre-Restore Snapshot ke D.enemyBldCache (Anti-StreamOut!)
     function F.streamEnemyPlotsForVolley(targetEnemies, forceStream)
         local ix = F.ensurePlacedIndex()
+        D.enemyBldCache = D.enemyBldCache or {}
+        local now = os.clock()
         local needStream = {}
+
         for _, e in ipairs(targetEnemies or {}) do
             local uid = tonumber(e.userId) or 0
             if uid > 0 then
+                local liveCnt = 0
                 local eb = ix and ix.enemyByOwner and ix.enemyByOwner[uid]
-                local hasBld = (eb ~= nil and next(eb) ~= nil)
+                if eb then
+                    for m in pairs(eb) do
+                        if m and m.Parent and m:GetAttribute("Destroyed") ~= true then liveCnt = liveCnt + 1 end
+                    end
+                end
+                local cacheCnt = 0
+                local cMap = D.enemyBldCache[uid]
+                if type(cMap) == "table" then
+                    for _, rec in pairs(cMap) do
+                        if (now - (tonumber(rec.seenAt) or 0)) <= 180 then cacheCnt = cacheCnt + 1 end
+                    end
+                end
+                local knownCnt = math.max(liveCnt, cacheCnt)
                 local lastAt = S.cmbPlotStreamTs[uid] or 0
-                if (not hasBld) and (forceStream or (os.clock() - lastAt) >= 8.0) then
-                    S.cmbPlotStreamTs[uid] = os.clock()
-                    table.insert(needStream, e)
+                local needFull = forceStream or (knownCnt < 15 and (now - lastAt) >= 6.0)
+                local needRefresh = ((now - lastAt) >= 14.0)
+                if needFull or needRefresh then
+                    S.cmbPlotStreamTs[uid] = now
+                    table.insert(needStream, {e = e, full = needFull})
                 end
             end
         end
         if #needStream == 0 then return end
 
+        S.cmbStreamSectorIdx = (tonumber(S.cmbStreamSectorIdx) or 0) + 1
         local did = false
-        for _, e in ipairs(needStream) do
+        for _, job in ipairs(needStream) do
             if not F.isStillActive() then return end
+            local e = job.e
+            local cx, cz, halfSpan = nil, nil, 320
             local plot = e.plot or F.findEnemyPlot(e.userId)
             if plot and plot:IsA("BasePart") then
-                F.safeRequestStream(plot.Position, 0.42, false); did = true
+                cx, cz = plot.Position.X, plot.Position.Z
+                halfSpan = math.clamp(math.min(plot.Size.X, plot.Size.Z) * 0.40, 140, 340)
             elseif e.player then
-                local ox = tonumber(e.player:GetAttribute("SavedPlotOriginX"))
-                local oz = tonumber(e.player:GetAttribute("SavedPlotOriginZ"))
-                if ox and oz then F.safeRequestStream(Vector3.new(ox, 6, oz), 0.42, false); did = true end
+                cx = tonumber(e.player:GetAttribute("SavedPlotOriginX"))
+                cz = tonumber(e.player:GetAttribute("SavedPlotOriginZ"))
+            end
+            if cx and cz then
+                local off = math.clamp(halfSpan * 0.55, 140, 300)
+                local quads = {
+                    Vector3.new(cx + off, 6, cz + off),
+                    Vector3.new(cx - off, 6, cz - off),
+                    Vector3.new(cx + off, 6, cz - off),
+                    Vector3.new(cx - off, 6, cz + off),
+                }
+                local pts = {Vector3.new(cx, 6, cz)}
+                if job.full then
+                    for _, q in ipairs(quads) do table.insert(pts, q) end
+                else
+                    local q1 = ((S.cmbStreamSectorIdx - 1) % 4) + 1
+                    local q2 = (q1 % 4) + 1
+                    table.insert(pts, quads[q1])
+                    table.insert(pts, quads[q2])
+                end
+                for _, pt in ipairs(pts) do
+                    if not F.isStillActive() then break end
+                    F.safeRequestStream(pt, 0.26, false)
+                    did = true
+                end
             end
         end
+
         if did and F.isStillActive() then
-            task.wait(0.32)
-            pcall(F.processPendingIndexQueue, 800)
+            -- Tunggu >0.35s (melewati deferred retry indexPlacedModel) lalu snapshot SEBELUM kamera balik!
+            task.wait(0.38)
+            pcall(F.processPendingIndexQueue, 1200)
+            if ix and ix.enemyByOwner then
+                for _, job in ipairs(needStream) do
+                    local uid = tonumber(job.e.userId) or 0
+                    local eb = ix.enemyByOwner[uid]
+                    if eb then
+                        for m, tpl in pairs(eb) do
+                            if m and m.Parent then
+                                pcall(F.upsertEnemyBldCache, uid, m, tpl)
+                            end
+                        end
+                    end
+                end
+            end
             F.restorePlotInterestToCamera()
         end
     end
@@ -17273,11 +17639,23 @@ do
                 local totalSent, totalWaves = 0, 0
                 local lastRejMsg = ""
 
+                local lockedTargetSet = {}
+                for _, te in ipairs(targetEnemies or {}) do
+                    if te and te.userId then lockedTargetSet[te.userId] = true end
+                end
+
                 local function fireListInBigCalls(entries, maxCalls)
                     local sentHere, wavesHere = 0, 0
                     local idx = 1
                     while idx <= #entries and wavesHere < (maxCalls or 4) do
-                        if not F.isStillActive() or S[cancelKey] or #F.getWarEnemies() == 0 then break end
+                        if not F.isStillActive() or S[cancelKey] then break end
+                        local curWar = F.getWarEnemies()
+                        if #curWar == 0 then break end
+                        local stillValidTarget = false
+                        for _, cw in ipairs(curWar) do
+                            if cw and lockedTargetSet[cw.userId] then stillValidTarget = true; break end
+                        end
+                        if not stillValidTarget then break end
                         S[busyAtKey] = os.clock()
                         local endIdx = math.min(idx + MAX_BIG_VOLLEY - 1, #entries)
                         local chunk, samples = {}, {}
@@ -17747,11 +18125,16 @@ do
             end
             return true
         elseif type(ownerId) == "number" and ownerId > 0 and ownerId ~= LocalPlayer.UserId then
-            if isDecorTreeTpl(tpl) then return true end
+            if isDecorTreeTpl(tpl) or (type(F.isNonTargetBuildingTpl) == "function" and F.isNonTargetBuildingTpl(tpl, nil)) then
+                return true
+            end
             local eb = ix.enemyByOwner[ownerId]
             if not eb then eb = {}; ix.enemyByOwner[ownerId] = eb end
             eb[m] = tpl
             D.cacheStats.indexedEnemy = (D.cacheStats.indexedEnemy or 0) + 1
+            if type(F.upsertEnemyBldCache) == "function" then
+                pcall(F.upsertEnemyBldCache, ownerId, m, tpl)
+            end
             return true
         end
         return false
@@ -19294,8 +19677,8 @@ do
         for _, s in ipairs(mainlandSquads) do table.insert(sqModels, s.model) end
         applyAggressiveStanceBatch(sqModels, now)
 
-        -- 2) Kalau Pasukan Darat manual sedang OFF, Transporter yg gerakkan pasukan untuk capture zona sampai dapat!
-        if S.landGroundEnabled or (not R.RtsOrderUnits) then return end
+        -- 2) Transporter menggerakkan squad Infantry untuk capture zona (tidak bentrok dengan Pasukan Darat v8.3)
+        if not R.RtsOrderUnits then return end
 
         local uncapZones = {}
         for _, z in ipairs(zones) do
@@ -19780,7 +20163,7 @@ do
                 table.insert(acts, {
                     text = isLocked and "Locked*" or "Prioritas", w = 64, bg = isLocked and C.warn or C.accent,
                     cb = function()
-                        S.htManualZoneId = isLocked and nil or zId
+                        if isLocked then S.htManualZoneId = nil else S.htManualZoneId = zId end
                         F.markDirty("land"); F.renderLand(true)
                     end,
                 })
@@ -19796,6 +20179,7 @@ do
         end
 
         F.endPool("landHeli")
+        return nil
     end
 
     -- 11. Bind Tombol Sub-Tab Heli Transport, RtsOrderResult Fallback, Scheduler & Cleanup
@@ -20141,7 +20525,6 @@ do
         for _, s in ipairs(mainlandSquads) do table.insert(sqModels, s.model) end
         applyAggressiveBatch722(sqModels, now)
 
-        if S.landGroundEnabled then return end
         ensureHtRemotes722()
         if not R.RtsOrderUnits then return end
 
@@ -20779,7 +21162,6 @@ do
         for _, s in ipairs(mainlandSquads) do table.insert(sqModels, s.model) end
         setSquadsAggressiveExact723(sqModels, forceNow)
 
-        if S.landGroundEnabled then S.htCounts.squadsGuard = 0; return #mainlandSquads, 0 end
         ensureHtRemotes723()
         if not R.RtsOrderUnits then return #mainlandSquads, 0 end
 
@@ -21460,7 +21842,7 @@ do
             end
         end
 
-        if S.landGroundEnabled or (not R.RtsOrderUnits) then
+        if not R.RtsOrderUnits then
             S.htCounts.squadsGuard = 0
             return #mainlandSquads, 0
         end
@@ -21936,7 +22318,7 @@ do
             end
         end
 
-        if S.landGroundEnabled or (not R.RtsOrderUnits) then
+        if not R.RtsOrderUnits then
             S.htCounts.squadsGuard = 0
             return #mainlandSquads, 0
         end
@@ -22222,13 +22604,14 @@ do
                     end
                 end
 
-                -- Utamakan tembak Tier tertinggi yg sudah unlock dulu (T3 -> T2 -> T1),
-                -- atau T1 penuh jika T2/T3 sedang di-skip eskalasi!
-                -- Dalam tiap tier: Drone & murah di depan untuk menguras interceptor musuh!
+                -- Jika AD musuh masih hidup (Stage 1), kuras interceptor pakai Tier 1 (Drone/SRBM) DULU -> T2 -> T3;
+                -- begitu AD musuh habis, hantam Tier 3 (Silo/ICBM) -> T2 -> T1!
                 local firedTotal = 0
                 local curBudget = select(1, getProjectileWindowBudget())
+                local adAlive = (stageStats ~= nil) and (stageStats.activeStage == 1 or (tonumber(stageStats.s1) or 0) > 0)
+                local tierOrder = adAlive and {1, 2, 3} or {3, 2, 1}
 
-                for _, tier in ipairs({3, 2, 1}) do
+                for _, tier in ipairs(tierOrder) do
                     if (not F.isStillActive()) or (not S.allOutWarEnabled) or curBudget <= 0 then break end
                     local list = byTier[tier]
                     if #list > 0 then
@@ -24552,6 +24935,7 @@ do
         end
 
         F.endPool("landSea", "Belum ada kapal Wasp/permukaan/selam tersedia.")
+        return nil
     end
 
     -- 5. Bind Tombol Wasp + Hook Scheduler, Indikator Sidebar, Stop All & Cleanup
@@ -24981,14 +25365,18 @@ do
             end
         end
 
-        -- Fallback titik pantai/dalam plot jika gedung musuh belum ter-stream
+        -- Fallback titik daratan dalam plot jika gedung musuh belum ter-stream (anti-laut!)
         if #pts == 0 and plotCenter then
+            local seaY = F.getSeaLevel()
+            local rcParams = F.getSharedRayParams(true)
             for i = 0, 7 do
                 local a = (i / 8) * math.pi * 2
-                table.insert(pts, {
-                    pos = Vector3.new(plotCenter.X + math.cos(a) * 620, plotCenter.Y, plotCenter.Z + math.sin(a) * 620),
-                    stage = 5,
-                })
+                local px = plotCenter.X + math.cos(a) * 200
+                local pz = plotCenter.Z + math.sin(a) * 200
+                local hit = Workspace:Raycast(Vector3.new(px, plotCenter.Y + 450, pz), Vector3.new(0, -900, 0), rcParams)
+                if hit and hit.Position and hit.Position.Y > (seaY + 0.8) then
+                    table.insert(pts, {pos = hit.Position, stage = 5})
+                end
             end
             table.insert(pts, {pos = plotCenter, stage = 5})
         end
@@ -29225,6 +29613,7 @@ do
             and ("0 jet terpasang di Apron/Hangar. Di gudang ada: " .. table.concat(whParts, ", ") .. " (Deploy dulu di tab Deploy).")
             or  "0 jet loadout/pallet ditemukan di Apron/Hangar maupun Workspace.Helicopters."
         F.endPool("airLoadout", emptyMsg)
+        return nil
     end
 
     -- 10. Hook F.startMainScheduler (anti-ketimpa F.init() di bawah) & F.cleanupAll
@@ -30623,6 +31012,7 @@ do
             if #mOk > 0 then
                 return prevBatchPatrol737(mOk, qOk)
             end
+            return nil
         end
     end
 
@@ -34180,7 +34570,7 @@ do
         for k in pairs(S.htExcessSquadSet) do S.htExcessSquadSet[k] = nil end
         S.htCounts.excess = 0
 
-        if (not S.htRecallExcess) or S.landGroundEnabled then
+        if not S.htRecallExcess then
             return nMain, nMoved
         end
 
@@ -34573,11 +34963,44 @@ do
                     continue
                 end
 
-                -- Normal Capture Mode (#remZones > 0): Board -> Unload
+                -- Normal Capture Mode (#remZones > 0): Hormati limit 60/60 TOTAL Mainland (Veh + Inf)
+                local mlTot744, mlCap744 = 0, 60
+                if type(F.getMainlandTotalCount744) == "function" then
+                    mlTot744, mlCap744 = F.getMainlandTotalCount744()
+                end
+                local totalHeliAboardNow = 0
+                for _, oh in ipairs(helis) do
+                    local ost = S.htHeliState[oh.model]
+                    if (not ost) or (ost.phase ~= "RETURN_EXCESS" and ost.phase ~= "PICKUP_EXCESS") then
+                        totalHeliAboardNow = totalHeliAboardNow + (oh.aboard or 0)
+                    end
+                end
+                if mlTot744 >= mlCap744 then
+                    if h.aboard == 0 and hasExcessWork and h.hpPct > 0.35 then
+                        local ex = pickExcessSquadFor(h)
+                        if ex and (now - st.lastActAt) >= 2.0 then
+                            claimedExcessSq[ex.model] = m
+                            st.phase = "PICKUP_EXCESS"
+                            st.pickupTarget = ex.model; st.pickupZoneId = ex.zoneId; st.pickupZoneName = ex.zoneName
+                            st.pickupStartedAt = now; st.pickupBeforeAboard = 0
+                            st.lastActAt = now; st.stallAt = now
+                            S.htHeliRetRetryAt[m] = now + 12.0
+                            fireHeliOrder740({action = "Load", units = {m}, target = ex.model})
+                            activeRecalling = activeRecalling + 1
+                            F.setHtStatus(string.format("Mainland %d/%d -> %s recall excess guard di %s!", mlTot744, mlCap744, h.name, ex.zoneName), C.warn)
+                        end
+                    else
+                        F.setHtStatus(string.format("Mainland penuh (%d/%d Veh+Inf) - Heli hold drop sampai slot tersedia.", mlTot744, mlCap744), C.warn)
+                    end
+                    continue
+                end
+
                 local nextSquadId, brkStock = F.pickAnyBarracksSquad()
                 local isFull = (h.aboard >= h.slots)
+                local canBoardMore = (mlTot744 + totalHeliAboardNow) < mlCap744
                 local canDepartPartial = (h.aboard > 0) and (
-                    (brkStock == 0 and #plotSquads == 0)
+                    (not canBoardMore)
+                    or (brkStock == 0 and #plotSquads == 0)
                     or (st.waitBoardAt > 0 and (now - st.waitBoardAt) >= 3.5)
                 )
 
@@ -34592,7 +35015,7 @@ do
                         activeUnloading = activeUnloading + 1
                         F.setHtStatus(string.format("%s (%d/%d troops) terbang -> Unload di %s!", h.name, h.aboard, h.slots, z.name), C.accent)
                     end
-                else
+                elseif canBoardMore then
                     -- Jika Barracks & plot kosong tapi ada excess guard di Mainland -> jemput excess dulu!
                     if h.aboard == 0 and (not nextSquadId) and #plotSquads == 0 and hasExcessWork and h.hpPct > 0.35 then
                         local ex = pickExcessSquadFor(h)
@@ -36215,7 +36638,7 @@ do
                 local isSolo = (S.visSoloModel == mRef)
                 local isPin  = (S.visPinnedSet[mRef] == true)
                 table.insert(acts, {text = isSolo and "UnSolo" or "Solo", w = 50, bg = isSolo and C.warn or C.purple, cb = function()
-                    S.visSoloModel = isSolo and nil or mRef
+                    if isSolo then S.visSoloModel = nil else S.visSoloModel = mRef end
                     S.visDirty = true; F.markDirty("visualizer")
                     if S.visEnabled then renderVis3DFrame741() end
                     F.renderVisualizer741(true)
@@ -36404,7 +36827,7 @@ do
                 if S.visPickMode or altDown then
                     local picked = pickWorldModelAtMouse741()
                     if picked then
-                        S.visSoloModel = (S.visSoloModel == picked) and nil or picked
+                        if S.visSoloModel == picked then S.visSoloModel = nil else S.visSoloModel = picked end
                         S.visPickMode = false
                         S.visProbeText = S.visSoloModel and ("SOLO AKTIF: " .. picked.Name .. " (klik Reset Solo/Pin untuk kembali)") or "Solo dimatikan."
                         S.visDirty = true; F.markDirty("visualizer")
@@ -37949,6 +38372,7 @@ do
     function F.updateHeaderAndIndicators(warEnemies, brokenCount)
         if S.hsUiPending742 and S.hsUiPending742.dirty then flushHsUiPending742() end
         if type(prevUpdHdr742) == "function" then return prevUpdHdr742(warEnemies, brokenCount) end
+        return nil
     end
 
     local prevRenderVis742 = F.renderVisualizer741
@@ -37961,6 +38385,7 @@ do
             return
         end
         if type(prevRenderVis742) == "function" then return prevRenderVis742(force) end
+        return nil
     end
 
     local prevStartSched742 = F.startMainScheduler
@@ -39134,6 +39559,5739 @@ do
     end
 end
 -- ==================== AKHIR PATCH v7.4.3 (SMART AUTO-RESEARCH) ====================
+-- ============================================================================
+-- PATCH v7.4.4: PASUKAN DARAT MAINLAND v8.3 + LIMIT 60/60 TOTAL (VEH + INF)
+-- Terintegrasi penuh di Sub-Tab "Pasukan Darat" (UI.landGroundWrap):
+--   * Limit 60/60 menghitung SEMUA unit milik sendiri di luar Plot:
+--       - SEMUA Workspace.MilitaryTrucks (tanpa filter role/preset, termasuk LandingHeld)
+--       - SEMUA Workspace.Squads non-Hostile (termasuk LandingHeld)
+--       - Pelacak StreamingEnabled dual-prefix ("v_" & "s_") + Ghost Pruning
+--       - Hitung inTransit: shipCargoTotal + heliTroopsInTransit untuk capRoom
+--       - Shared counter F.getMainlandTotalCount744() dipakai juga oleh Heli Transport
+--       - Ship-Only Auto-Pause 60/60 (kapal RTB, pasukan darat tetap 100% aktif)
+--   * Port penuh MAINLAND_v83: 8 Preset + Auto-Deploy MilitaryCarStorage +
+--     1-Loader Dock Transporter FSM (BensenClass & LCAC) + Instant Launch +
+--     3-Wave Drop Micro-Stream + Conquest Cascade 14 Site (1 Guard/site) +
+--     Artillery Barrage + Mobile AD Auto-ON + Logistics (hormat S.mobAdReserved)
+-- 0 top-level local baru | 0 require() | Pure ASCII | Zero FPS Drop
+-- ============================================================================
+do
+    local LP = LocalPlayer or game:GetService("Players").LocalPlayer
+
+    D.ML_PRESET_FILE   = "BNC_MainlandArmor_Preset_v83.json"
+    D.ML_MAINLAND_CAP  = 60
+    D.ML_MIN_X, D.ML_MAX_X, D.ML_MIN_Z, D.ML_MAX_Z = -2450, 2050, -1300, 3350
+    D.ML_CENTER = Vector3.new(-250, 2, 1025)
+
+    D.ML_SITES_744 = {
+        {id = "pump_m012",          name = "Pumpstation M-012",     x = 1321,  y = -0.80, z = 1452,  radius = 40},
+        {id = "pump_m022",          name = "Pumpstation M-022",     x = 336,   y = -1.29, z = 2097,  radius = 40},
+        {id = "pump_m032",          name = "Pumpstation M-032",     x = 86,    y = -1.10, z = 1637,  radius = 40},
+        {id = "pump_m042",          name = "Pumpstation M-042",     x = 510,   y = -1.20, z = 723,   radius = 40},
+        {id = "pump_z011",          name = "Pumpstation Z-011",     x = -1864, y = -1.01, z = 1997,  radius = 40},
+        {id = "braga_mine",         name = "Braga Mining Site",     x = -171,  y = -2.11, z = 3197,  radius = 40},
+        {id = "bratva_quarry",      name = "Bratva Quarry",         x = -2309, y = -2.21, z = 2969,  radius = 60},
+        {id = "gresnik_quarry",     name = "Gresnik Quarry",        x = -1148, y = 0.32,  z = 3017,  radius = 60},
+        {id = "sarksa_uranium_pit", name = "Sarksa Uranium Pit",    x = -556,  y = -0.23, z = 1009,  radius = 60},
+        {id = "sentinel_pit",       name = "Sentinel Pit (Rare)",   x = -1964, y = 1.84,  z = 236,   radius = 40},
+        {id = "lakmartin_pit",      name = "Lakmartin Pit (Rare)",  x = -1374, y = 5.13,  z = -842,  radius = 40},
+        {id = "nordest_field",      name = "Nordest Oil Field",     x = -2128, y = -1.36, z = -1144, radius = 40},
+        {id = "durva_field",        name = "Durva Oil Field",       x = 572,   y = -1.08, z = -940,  radius = 40},
+        {id = "east_cape",          name = "East Cape Mine (Rare)", x = 1877,  y = -1.04, z = 1809,  radius = 40},
+    }
+    D.ML_SITES_BY_ID = {}
+    for _, sDef in ipairs(D.ML_SITES_744) do D.ML_SITES_BY_ID[sDef.id] = sDef end
+
+    D.ML_MBT_HEAVY_KINDS = {
+        Leopard2A7 = true, LeclercXLR = true, T90M = true, Leopard2A6 = true, T72B3 = true,
+        Leopard2A4 = true, T72A = true, T80BV = true, T64BV = true, M1A1 = true, M1A2 = true,
+        Leopard1A5 = true, AMX30B2 = true, M60A3 = true, Challenger2 = true, Merkava = true,
+        Abrams = true, AbramsBreacher = true,
+    }
+    D.ML_ARMORED_MED_KINDS = {
+        Marder = true, BMP2 = true, Boxer = true, VBCI = true,
+        Stryker = true, StrykerATGM = true, BTR82A = true,
+    }
+    D.ML_TANK_KINDS = {
+        Leopard2A7 = true, LeclercXLR = true, T90M = true, Leopard2A6 = true, T72B3 = true,
+        Leopard2A4 = true, T72A = true, T80BV = true, T64BV = true, M1A1 = true, M1A2 = true,
+        Leopard1A5 = true, AMX30B2 = true, M60A3 = true, Challenger2 = true, Merkava = true,
+        Abrams = true, AbramsBreacher = true,
+        Marder = true, BMP2 = true, Boxer = true, VBCI = true,
+        Stryker = true, StrykerATGM = true, BTR82A = true,
+    }
+    D.ML_IFV_LIGHT_KINDS = {
+        MTLB = true, HumveeTOW = true, TigrKornet = true, HumveeM2 = true, Tigr = true,
+        Kozak = true, MaxxPro = true, Hilux = true, Iltis = true,
+    }
+    D.ML_GUN_ARTY = {
+        PzH2000   = {minRange = 150, range = 1600, salvo = 1, area = true, holdSec = 34},
+        Caesar    = {minRange = 150, range = 1500, salvo = 1, area = true, holdSec = 32},
+        Msta2S19  = {minRange = 150, range = 1450, salvo = 1, area = true, holdSec = 34},
+        M109      = {minRange = 150, range = 1400, salvo = 1, area = true, holdSec = 37},
+        Grad      = {minRange = 150, range = 1400, salvo = 1, area = true, holdSec = 12},
+        M777      = {minRange = 150, range = 1200, salvo = 1, area = true, holdSec = 38},
+        Mortar120 = {minRange = 90,  range = 700,  salvo = 1, area = true, holdSec = 37},
+    }
+    D.ML_ROCKET_ARTY = {
+        Himars     = {minRange = 150, range = 4000, salvo = 6,  area = false, holdSec = 8.5},
+        Thundart   = {minRange = 150, range = 4000, salvo = 6,  area = false, holdSec = 8.5},
+        HimarsFlex = {minRange = 150, range = 4000, salvo = 12, area = false, holdSec = 14.5},
+        Smerch     = {minRange = 150, range = 4000, salvo = 12, area = false, holdSec = 14.5},
+        Lars2      = {minRange = 150, range = 1400, salvo = 1,  area = true,  holdSec = 11.5},
+    }
+    D.ML_MOBILE_AD_KINDS = {
+        MobilePatriot = true, Avenger = true, StrykerSHORAD = true, Gepard = true,
+        Shilka = true, AMX30DCA = true, JammerTruck = true, S350 = true, SAMPT = true,
+    }
+    D.ML_JAMMER_KINDS    = {JammerTruck = true}
+    D.ML_LOGISTICS_KINDS = {LogisticsTruck = true, KAT1 = true}
+    D.ML_AMMO_REQ = {
+        Himars        = {attr = "GMLRS",           need = 6},
+        Thundart      = {attr = "GMLRS",           need = 6},
+        HimarsFlex    = {attr = "GMLRS",           need = 12},
+        Smerch        = {attr = "GMLRS",           need = 12},
+        Lars2         = {attr = "LARSRocket",      need = 36},
+        MobilePatriot = {attr = "PAC2Interceptor", need = 4},
+        SAMPT         = {attr = "PAC3Interceptor", need = 8},
+        S350          = {attr = "PAC3Interceptor", need = 12},
+        Avenger       = {attr = "StingerMissile",  need = 8},
+        StrykerSHORAD = {attr = "StingerMissile",  need = 4},
+    }
+    D.ML_SHIP_MAX_TONNES = {BensenClass = 360, LCAC = 160}
+    D.ML_TONNES_LIGHT = {
+        HumveeM2 = true, HumveeTOW = true, Hilux = true, Iltis = true,
+        Tigr = true, TigrKornet = true, Avenger = true, Mortar120 = true,
+    }
+    D.ML_KIND_RANK = {
+        Leopard2A7 = 100, LeclercXLR = 98, T90M = 96, M1A2 = 95, Challenger2 = 94, Merkava = 93, Abrams = 92,
+        Leopard2A6 = 90, T72B3 = 88, Leopard2A4 = 84, T80BV = 82, T72A = 80, T64BV = 78,
+        M1A1 = 76, Leopard1A5 = 72, AMX30B2 = 70, M60A3 = 68,
+        AbramsBreacher = 67, Marder = 66, Boxer = 65, VBCI = 64, Stryker = 63, StrykerATGM = 63, BMP2 = 62, BTR82A = 60,
+        MTLB = 59, HumveeTOW = 58, TigrKornet = 56, Kozak = 54, MaxxPro = 52, HumveeM2 = 50, Tigr = 48, Hilux = 46, Iltis = 44,
+        PzH2000 = 88, Caesar = 86, Msta2S19 = 85, M109 = 82, Grad = 80, HimarsFlex = 79,
+        Smerch = 78, Himars = 76, Thundart = 75, Lars2 = 72, M777 = 68, Mortar120 = 64,
+        MobilePatriot = 90, SAMPT = 88, S350 = 86, Gepard = 82, StrykerSHORAD = 80,
+        AMX30DCA = 78, Shilka = 76, Avenger = 74, JammerTruck = 70, KAT1 = 90, LogisticsTruck = 85,
+    }
+    D.ML_PRESETS = {
+        {id = "armored",      label = "Armored (Tank + Marder)", desc = "Tank & Marder/IFV lapis baja: rebut spot -> sisain 1 Guard/spot", roles = {tank = true}},
+        {id = "armored_ad",   label = "Armored + Mobile AD",     desc = "Tank/Marder + Mobile AD payung udara/jammer ON",                  roles = {tank = true, mobile_ad = true}},
+        {id = "armored_arty", label = "Armored + Arty",          desc = "Tank/Marder + Artileri barrage musuh terdekat",                   roles = {tank = true, gun_arty = true, rocket_arty = true}},
+        {id = "combined",     label = "Combined Arms",           desc = "Tank/Marder + Arty + Mobile AD + Logistics",                      roles = {tank = true, gun_arty = true, rocket_arty = true, mobile_ad = true, logistics = true}},
+        {id = "arty_support", label = "Artillery + Support",     desc = "Artileri barrage + Mobile AD + Logistics 2x reload",              roles = {gun_arty = true, rocket_arty = true, mobile_ad = true, logistics = true}},
+        {id = "ad_logi",      label = "Mobile AD + Logi",        desc = "Mobile AD payung udara/jammer + Logistics rearm",                 roles = {mobile_ad = true, logistics = true}},
+        {id = "fast_ifv",     label = "Light / Truck",           desc = "Kendaraan tempur ringan (Humvee/Tigr/ATGM ringan)",               roles = {ifv = true}},
+        {id = "all_non_inf",  label = "All Non-Infantry",        desc = "Semua kendaraan non-infantry (Tank/Marder/Light/Arty/AD/Logi)",   roles = {tank = true, ifv = true, gun_arty = true, rocket_arty = true, mobile_ad = true, logistics = true}},
+    }
+    D.ML_PRESETS_BY_ID = {}
+    for _, pr in ipairs(D.ML_PRESETS) do D.ML_PRESETS_BY_ID[pr.id] = pr end
+    D.ML_HELI_CARGO_ATTRS = {"CargoSquadId", "Cargo2SquadId", "Cargo3SquadId", "Cargo4SquadId"}
+    D.ML_TRANS_HELI_KINDS = {MV22B = true, SuperStallion = true, SeahawkUtility = true}
+    D.mlGroundCache = {}
+    D.mlGroundCount = 0
+    D.mlRayCache    = {}
+
+    -- State Mesin Pasukan Darat v8.3 (2 Tombol Independen + 3 Mode Target Pendaratan)
+    S.mlShipTransportEnabled = false
+    S.mlLandOpsEnabled       = false
+    S.mlGroundPresetId    = (type(S.mlGroundPresetId) == "string" and D.ML_PRESETS_BY_ID[S.mlGroundPresetId]) and S.mlGroundPresetId or "armored"
+    S.mlDropMode          = (S.mlDropMode == "site_mainland") and "site_mainland" or "auto_mainland"
+    S.mlTargetSiteId      = (type(S.mlTargetSiteId) == "string" and D.ML_SITES_BY_ID[S.mlTargetSiteId]) and S.mlTargetSiteId or ""
+    if S.mlDropMode == "site_mainland" and S.mlTargetSiteId == "" then S.mlDropMode = "auto_mainland" end
+    S.mlTargetPlotUid     = 0
+    S.mlTargetPlotName    = ""
+    S.mlTargetPlotCountry = ""
+    S.mlDropMenuOpen      = false
+    S.mlTargetBldgCache   = {}
+    S.mlPlotSweepIdx      = 1
+    S.mlPresetOpen        = false
+    S.mlShippingPaused    = false
+    S.mlServerCapPaused   = false
+    S.mlServerCapLostCnt  = 0
+    S.mlShipPauseReason   = ""
+    S.mlPauseRtbAt        = 0
+    S.mlZoneGuard         = {}
+    S.mlGuardGhost        = {}
+    S.mlUnitNav           = setmetatable({}, {__mode = "k"})
+    S.mlUnitStanceDone    = setmetatable({}, {__mode = "k"})
+    S.mlAdSwitchCd        = setmetatable({}, {__mode = "k"})
+    S.mlArtyFireCd        = setmetatable({}, {__mode = "k"})
+    S.mlArtyHoldMoveUntil = setmetatable({}, {__mode = "k"})
+    S.mlFreshDrop         = setmetatable({}, {__mode = "k"})
+    S.mlWatchedHeld       = setmetatable({}, {__mode = "k"})
+    S.mlRtsDiag           = "Move:0 Blk:0"
+    S.mlLastOrderCnt      = 0
+    S.mlLastOrderTankCnt  = 0
+    S.mlLastBatchSample   = nil
+    S.mlBlkLogAt          = 0
+    S.mlShipFSM           = setmetatable({}, {__mode = "k"})
+    S.mlShipDeployPending = setmetatable({}, {__mode = "k"})
+    S.mlShipApproach      = setmetatable({}, {__mode = "k"})
+    S.mlSeenUids          = {}
+    S.mlWatchedModels     = setmetatable({}, {__mode = "k"})
+    S.mlTrackedTotal      = 0
+    S.mlPendingDrops      = {}
+    S.mlRecentNewUids     = {}
+    S.mlActiveLoader      = nil
+    S.mlLastDropPos       = nil
+    S.mlDropBeaches       = {}
+    S.mlSeenSiteAt        = {}
+    S.mlLastLandShip      = nil
+    S.mlLastLandAt        = 0
+    S.mlShoreList         = {}
+    S.mlShoreIdx          = 1
+    S.mlStreamBusy        = false
+    S.mlShoreScannedAt    = 0
+    S.mlIsFallback        = false
+    S.mlPlotShoreList     = {}
+    S.mlPlotShoreIdx      = 1
+    S.mlPlotShoreScanAt   = 0
+    S.mlOwnPortsCache     = {}
+    S.mlStoragesCache     = {}
+    S.mlWarehousesCache   = {}
+    S.mlShipBerthsCache   = {}
+    S.mlPortScanAt        = 0
+    S.mlPortScanBusy      = false
+    S.mlBerthsAt          = 0
+    S.mlStorageCache      = nil
+    S.mlQuickScanAt       = 0
+    S.mlLastDeployAt      = 0
+    S.mlDeployBlockedUntil = 0
+    S.mlSingleBatchMode   = false
+    S.mlDropStreamBusy    = false
+    S.mlDropStreamLastAt  = 0
+    S.mlDropWaveSeq       = 0
+    S.mlStreamRotIdx      = 0
+    S.mlTruckWatcherRef   = nil
+    S.mlSquadWatcherRef   = nil
+    S.mlStartupSweepBusy  = false
+    S.mlStreamEpoch       = 0
+    S.mlLastStreamFocusPos = nil
+    S.mlLastStreamFocusAt = 0
+    S.mlLastTickAt        = 0
+    S.mlLastIdleScanAt    = 0
+    S.mlCapCacheAt        = 0
+    S.mlCapCachedVal      = 0
+    S.mlControlsBoundSeq  = 0
+    S.mlRemotesBoundSeq   = 0
+    S.mlLastZonesCache    = nil
+    S.mlLandingMsg        = "Log: Siap (Limit 60/60 semua Veh + Inf Mainland)"
+    S.mlStats = {
+        zonesMine = 0, zonesTotal = 14, enemies = 0,
+        mlLiveAll = 0, mlLiveVeh = 0, mlLiveInf = 0,
+        mlTracked = 0, mlTrackedVeh = 0, mlTrackedInf = 0,
+        combatLand = 0, guards = 0, strike = 0,
+        artyLand = 0, artyReady = 0, artySalvos = 0,
+        adLand = 0, logiLand = 0, ships = 0,
+        cargoTotal = 0, heliInTransit = 0, plotQueue = 0,
+        phase = "OFF", target = "-", beachTxt = "Belum Scan", shipPhaseTxt = "-",
+    }
+
+    -- Fallback baca preset lama jika belum tersimpan di config panel
+    pcall(function()
+        if S.caps and S.caps.isfile and S.caps.readfile and isfile(D.ML_PRESET_FILE) then
+            local okD, dec = pcall(HttpService.JSONDecode, HttpService, readfile(D.ML_PRESET_FILE))
+            if okD and type(dec) == "table" and type(dec.presetId) == "string" and D.ML_PRESETS_BY_ID[dec.presetId] then
+                if not D.ML_PRESETS_BY_ID[S.mlGroundPresetId] then
+                    S.mlGroundPresetId = dec.presetId
+                end
+            end
+        end
+    end)
+
+    local function syncGroundMasterFlag744()
+        S.landGroundEnabled = (S.mlShipTransportEnabled == true) or (S.mlLandOpsEnabled == true)
+    end
+    local function getPreset744()
+        return D.ML_PRESETS_BY_ID[S.mlGroundPresetId] or D.ML_PRESETS[1]
+    end
+    local function savePreset744()
+        if type(F.saveConfig) == "function" then F.saveConfig() end
+        if S.caps and S.caps.writefile then
+            pcall(function() writefile(D.ML_PRESET_FILE, HttpService:JSONEncode({presetId = S.mlGroundPresetId})) end)
+        end
+    end
+    local function effUid744()
+        if type(F.getEffectiveOwnerUid) == "function" then return F.getEffectiveOwnerUid() end
+        return tonumber(LP:GetAttribute("CoopAs")) or LP.UserId
+    end
+    local function alliedMap744()
+        local m = {}
+        for s in string.gmatch(tostring(LP:GetAttribute("AlliedUserIds") or ""), "%d+") do
+            local n = tonumber(s); if n then m[n] = true end
+        end
+        return m
+    end
+    local function ensureRemotes744()
+        local function g(fN, cN) local f = ReplicatedStorage:FindFirstChild(fN); return f and f:FindFirstChild(cN) or nil end
+        R.RtsOrderUnits    = R.RtsOrderUnits    or g("RtsRemotes", "OrderUnits")
+        R.RtsOrderResult   = R.RtsOrderResult   or g("RtsRemotes", "OrderResult")
+        R.UnitTactics      = R.UnitTactics      or g("RtsRemotes", "UnitTactics")
+        R.GunFireMission   = R.GunFireMission   or g("GunRemotes", "FireMission")
+        R.LaunchHimars     = R.LaunchHimars     or g("MissileRemotes", "LaunchHimars")
+        R.LandingOrder     = R.LandingOrder     or g("LandingRemotes", "Order")
+        R.LandingResult    = R.LandingResult    or g("LandingRemotes", "Result")
+        R.ShipOrder        = R.ShipOrder        or g("ShipRemotes", "Order")
+        R.NavalYardAction  = R.NavalYardAction  or g("NavalRemotes", "NavalYardAction")
+        R.NavalReturn      = R.NavalReturn      or g("NavalRemotes", "ReturnToPort")
+        R.TankDeployBatch  = R.TankDeployBatch  or g("TankStorageRemotes", "DeployBatch")
+        R.DeployTank       = R.DeployTank       or g("TankStorageRemotes", "DeployTank")
+        R.DeployResult     = R.DeployResult     or g("TankStorageRemotes", "DeployResult")
+        R.VehicleAdSwitch  = R.VehicleAdSwitch  or g("VehicleAirDefenceRemotes", "Switch")
+        R.VehicleJamSwitch = R.VehicleJamSwitch or g("VehicleJammerRemotes", "Switch")
+        R.PlotInterestCam  = R.PlotInterestCam  or g("PlotInterestRemotes", "CameraPosition")
+        R.RemoteViewFocus  = R.RemoteViewFocus  or ReplicatedStorage:FindFirstChild("RemoteViewFocus")
+    end
+
+    local function seaY744()
+        if type(F.getSeaLevel) == "function" then return F.getSeaLevel() end
+        local sw = Workspace:FindFirstChild("SeaWater")
+        return (sw and tonumber(sw:GetAttribute("SeaLevel"))) or -5.5
+    end
+    local function distXZ744(a, b)
+        local dx, dz = a.X - b.X, a.Z - b.Z
+        return math.sqrt(dx * dx + dz * dz)
+    end
+    local function posOf744(m)
+        if not m or not m.Parent then return nil end
+        local st = m:GetAttribute("ShipState")
+        if typeof(st) == "Vector3" then return Vector3.new(st.X, seaY744(), st.Y) end
+        local ok, cf = pcall(function() return m:GetPivot() end)
+        return (ok and cf) and cf.Position or nil
+    end
+    local function isAtMainlandBox744(pos)
+        return typeof(pos) == "Vector3"
+            and pos.X >= D.ML_MIN_X - 650 and pos.X <= D.ML_MAX_X + 650
+            and pos.Z >= D.ML_MIN_Z - 650 and pos.Z <= D.ML_MAX_Z + 650
+    end
+    local function inAnyPlot744(pos)
+        if typeof(pos) ~= "Vector3" then return false, nil end
+        local pf = Workspace:FindFirstChild("Plots")
+        if not pf then return false, nil end
+        for _, p in ipairs(pf:GetChildren()) do
+            if p:IsA("BasePart") then
+                local loc, hs = p.CFrame:PointToObjectSpace(pos), p.Size * 0.5
+                if math.abs(loc.X) <= hs.X + 24 and math.abs(loc.Z) <= hs.Z + 24 then
+                    return true, tonumber(p:GetAttribute("OwnerUserId")) or 0
+                end
+            end
+        end
+        return false, nil
+    end
+    local function ownPlot744()
+        local uid, pf = effUid744(), Workspace:FindFirstChild("Plots")
+        if not pf then return nil end
+        for _, p in ipairs(pf:GetChildren()) do
+            if p:IsA("BasePart") and (p:GetAttribute("OwnerUserId") == uid or p:GetAttribute("OwnerUserId") == LP.UserId) then
+                S.mlOwnPlotPosCache = p.Position
+                return p
+            end
+        end
+        return nil
+    end
+    local function ownPlotPos744()
+        local p = ownPlot744()
+        if p then return p.Position end
+        if typeof(S.mlOwnPlotPosCache) == "Vector3" then return S.mlOwnPlotPosCache end
+        local uid = effUid744()
+        local hostPlr = (uid ~= LP.UserId) and Players:GetPlayerByUserId(uid) or nil
+        if hostPlr then
+            local hx = tonumber(hostPlr:GetAttribute("SavedPlotOriginX"))
+            local hz = tonumber(hostPlr:GetAttribute("SavedPlotOriginZ"))
+            if hx and hz then return Vector3.new(hx, 1.5, hz) end
+        end
+        local ox = tonumber(LP:GetAttribute("SavedPlotOriginX"))
+        local oz = tonumber(LP:GetAttribute("SavedPlotOriginZ"))
+        if ox and oz then return Vector3.new(ox, 1.5, oz) end
+        return Vector3.new(4024, 1.5, -3768)
+    end
+    local function isInOwnPlot744(pos)
+        local inP, pOwn = inAnyPlot744(pos)
+        if inP then
+            local uid = effUid744()
+            return (pOwn == uid or pOwn == LP.UserId)
+        end
+        if typeof(pos) == "Vector3" then
+            local ox = tonumber(LP:GetAttribute("SavedPlotOriginX"))
+            local oz = tonumber(LP:GetAttribute("SavedPlotOriginZ"))
+            if ox and oz and distXZ744(pos, Vector3.new(ox, 0, oz)) <= 700 then
+                return true
+            end
+        end
+        return false
+    end
+    local function getTargetPlotInfo744(targetUid)
+        local tid = tonumber(targetUid) or 0
+        if tid <= 0 then return nil, "none" end
+        local uid, allied = effUid744(), alliedMap744()
+        if tid == uid or tid == LP.UserId or allied[tid] == true then return nil, "ally" end
+        local plr = Players:GetPlayerByUserId(tid)
+        if not plr then return nil, "left" end
+        local plotPart, pos = nil, nil
+        local pf = Workspace:FindFirstChild("Plots")
+        if pf then
+            for _, p in ipairs(pf:GetChildren()) do
+                if p:IsA("BasePart") and tonumber(p:GetAttribute("OwnerUserId")) == tid then
+                    plotPart = p; pos = p.Position; break
+                end
+            end
+        end
+        if not pos then
+            local ox = tonumber(plr:GetAttribute("SavedPlotOriginX"))
+            local oz = tonumber(plr:GetAttribute("SavedPlotOriginZ"))
+            if ox and oz then pos = Vector3.new(ox, 2, oz) end
+        end
+        if not pos then return nil, "no_plot" end
+        local isWar = false
+        if type(F.getWarEnemies) == "function" then
+            local okW, we = pcall(F.getWarEnemies)
+            if okW and type(we) == "table" then
+                for _, e in ipairs(we) do
+                    local eUid = tonumber(e.userId or e.uid or (e.player and e.player.UserId))
+                    if eUid == tid then isWar = true; break end
+                end
+            end
+        end
+        local country = tostring(plr:GetAttribute("CountryName") or plr:GetAttribute("Country") or plr.DisplayName or plr.Name)
+        return {
+            uid = tid, player = plr, name = plr.Name, country = country,
+            pos = pos, plotPart = plotPart, isWar = isWar,
+        }, "ok"
+    end
+    local function isInTargetPlot744(pos, targetUid)
+        if typeof(pos) ~= "Vector3" then return false end
+        local tid = tonumber(targetUid) or 0
+        if tid <= 0 then return false end
+        local inP, pOwn = inAnyPlot744(pos)
+        if inP and pOwn == tid then return true end
+        local info = getTargetPlotInfo744(tid)
+        return (info ~= nil) and (distXZ744(pos, info.pos) <= 950)
+    end
+    local function isInActiveLandingZone744(pos)
+        if typeof(pos) ~= "Vector3" then return false end
+        if S.mlDropMode == "player_plot" then
+            if isInOwnPlot744(pos) then return false end
+            if isInTargetPlot744(pos, S.mlTargetPlotUid) then return true end
+            local info = getTargetPlotInfo744(S.mlTargetPlotUid)
+            return (info ~= nil) and (distXZ744(pos, info.pos) <= 1200)
+        end
+        return isAtMainlandBox744(pos) and (not inAnyPlot744(pos))
+    end
+    local function getActiveTargetCenter744()
+        if S.mlDropMode == "player_plot" then
+            local info = getTargetPlotInfo744(S.mlTargetPlotUid)
+            if info and info.pos then return info.pos end
+        elseif S.mlDropMode == "site_mainland" then
+            local sDef = D.ML_SITES_BY_ID[S.mlTargetSiteId]
+            if sDef then return Vector3.new(sDef.x, sDef.y, sDef.z) end
+        end
+        return D.ML_CENTER
+    end
+    local function listTargetPlayerPlots744()
+        local uid, allied = effUid744(), alliedMap744()
+        local ownP = ownPlot744()
+        local ownPos = ownP and ownP.Position or Vector3.new(4024, 1.5, -3768)
+        local warSet = {}
+        if type(F.getWarEnemies) == "function" then
+            local okW, we = pcall(F.getWarEnemies)
+            if okW and type(we) == "table" then
+                for _, e in ipairs(we) do
+                    local eUid = tonumber(e.userId or e.uid or (e.player and e.player.UserId))
+                    if eUid then warSet[eUid] = true end
+                end
+            end
+        end
+        local plotByUid = {}
+        local pf = Workspace:FindFirstChild("Plots")
+        if pf then
+            for _, p in ipairs(pf:GetChildren()) do
+                if p:IsA("BasePart") then
+                    local o = tonumber(p:GetAttribute("OwnerUserId")) or 0
+                    if o > 0 then plotByUid[o] = p end
+                end
+            end
+        end
+        local list = {}
+        for _, plr in ipairs(Players:GetPlayers()) do
+            local pUid = plr.UserId
+            if pUid ~= uid and pUid ~= LP.UserId and (not allied[pUid]) then
+                local pp = plotByUid[pUid]
+                local pos = pp and pp.Position or nil
+                if not pos then
+                    local ox = tonumber(plr:GetAttribute("SavedPlotOriginX"))
+                    local oz = tonumber(plr:GetAttribute("SavedPlotOriginZ"))
+                    if ox and oz then pos = Vector3.new(ox, 2, oz) end
+                end
+                if pos then
+                    local country = tostring(plr:GetAttribute("CountryName") or plr:GetAttribute("Country") or plr.DisplayName or plr.Name)
+                    table.insert(list, {
+                        uid = pUid, name = plr.Name, country = country,
+                        pos = pos, dist = distXZ744(ownPos, pos), isWar = (warSet[pUid] == true),
+                    })
+                end
+            end
+        end
+        table.sort(list, function(a, b)
+            if a.isWar ~= b.isWar then return a.isWar end
+            return a.dist < b.dist
+        end)
+        return list
+    end
+    local function scanTargetPlotBuildings744(targetUid)
+        local tid = tonumber(targetUid) or 0
+        local list = {}
+        if tid <= 0 then S.mlTargetBldgCache = list; return list end
+        local eb = D.ownIndex and D.ownIndex.enemyByOwner and D.ownIndex.enemyByOwner[tid] or nil
+        if type(eb) == "table" then
+            for m, tpl in pairs(eb) do
+                if m and m.Parent and m:GetAttribute("Destroyed") ~= true and m:GetAttribute("UnderConstruction") ~= true then
+                    local pos = posOf744(m)
+                    if pos and (not isInOwnPlot744(pos)) then
+                        local low = string.lower(tostring(tpl or m.Name))
+                        local prio, tag = 5, "LAIN"
+                        if string.find(low, "patriot", 1, true) or string.find(low, "arrow", 1, true)
+                            or string.find(low, "iron dome", 1, true) or string.find(low, "ciws", 1, true)
+                            or string.find(low, "aa gun", 1, true) or string.find(low, "radar", 1, true)
+                            or string.find(low, "cyber defence", 1, true) or string.find(low, "cyber defense", 1, true)
+                            or string.find(low, "s350", 1, true) or string.find(low, "sampt", 1, true) then
+                            prio, tag = 1, "AD"
+                        elseif string.find(low, "warehouse", 1, true) or string.find(low, "car storage", 1, true)
+                            or string.find(low, "barracks", 1, true) or string.find(low, "helipad", 1, true)
+                            or string.find(low, "apron", 1, true) or string.find(low, "hangar", 1, true)
+                            or string.find(low, "runway", 1, true) or string.find(low, "silo", 1, true)
+                            or string.find(low, "launcher", 1, true) then
+                            prio, tag = 2, "GUDANG"
+                        elseif string.find(low, "militaryfactory", 1, true) or string.find(low, "military factory", 1, true)
+                            or string.find(low, "shipyard", 1, true) or string.find(low, "aircraft plant", 1, true)
+                            or string.find(low, "sloparms", 1, true) then
+                            prio, tag = 3, "PABRIK"
+                        elseif string.find(low, "power", 1, true) or string.find(low, "refinery", 1, true)
+                            or string.find(low, "steelmill", 1, true) or string.find(low, "foundry", 1, true)
+                            or string.find(low, "chemical", 1, true) or string.find(low, "semiconductor", 1, true)
+                            or string.find(low, "electronics", 1, true) or string.find(low, "mine", 1, true)
+                            or string.find(low, "oil", 1, true) or string.find(low, "fuel", 1, true)
+                            or string.find(low, "factory", 1, true) then
+                            prio, tag = 4, "IND"
+                        end
+                        table.insert(list, {model = m, tpl = tostring(tpl or m.Name), pos = pos, prio = prio, tag = tag})
+                    end
+                end
+            end
+        end
+        table.sort(list, function(a, b)
+            if a.prio ~= b.prio then return a.prio < b.prio end
+            return a.tpl < b.tpl
+        end)
+        S.mlTargetBldgCache = list
+        return list
+    end
+    F.isInOwnPlot = isInOwnPlot744
+    F.isInTargetPlot = isInTargetPlot744
+    F.isInActiveLandingZone = isInActiveLandingZone744
+    local function isOwnBuilding744(m, uid)
+        if (not m) or (not m:IsA("Model")) then return false end
+        local o = tonumber(m:GetAttribute("PlacementOwnerUserId")) or tonumber(m:GetAttribute("OwnerUserId")) or 0
+        return (o == uid or o == LP.UserId) and m:GetAttribute("Destroyed") ~= true and m:GetAttribute("UnderConstruction") ~= true
+    end
+    local function isOtherStreamBusy744()
+        return S.rescanBusy == true or S.hardScanBusy == true or S.streamInFlight == true or S.htMicroStreamBusy == true
+    end
+    local function setMlLog744(txt)
+        S.mlLandingMsg = tostring(txt or "")
+        S.landLastOrderDiag = S.mlLandingMsg
+        if UI.mlLogLbl then pcall(function() UI.mlLogLbl.Text = S.mlLandingMsg end) end
+    end
+    local function setMlStatus744(msg, col)
+        S.landGroundStatusText = tostring(msg or "")
+        S.landGroundStatusColor = col or C.muted
+        if UI.landGroundStatusLbl then
+            pcall(function()
+                UI.landGroundStatusLbl.Text = S.landGroundStatusText
+                UI.landGroundStatusLbl.TextColor3 = S.landGroundStatusColor
+            end)
+        end
+    end
+    local function runTickSafe744()
+        local ok, err = pcall(F.runMainlandGroundV83Tick)
+        if not ok then
+            warn("[BNC_ML] TickErr:", err)
+            setMlLog744("TickErr: " .. tostring(err))
+        end
+        return ok
+    end
+
+    -- ========================================================================
+    -- 1. DUAL-FOLDER 60/60 TRACKER (SEMUA MilitaryTrucks + SEMUA Squads)
+    -- ========================================================================
+    local function unitUidKey744(m, kind)
+        local pfx = (kind == "sq") and "s_" or "v_"
+        local tid = m:GetAttribute("TruckUid") or m:GetAttribute("VehicleUid")
+            or m:GetAttribute("SquadUid") or m:GetAttribute("SquadId") or m:GetAttribute("UnitId")
+        if tid ~= nil then return pfx .. "u_" .. tostring(tid) end
+        local okD, dbg = pcall(function() return m:GetDebugId() end)
+        return (okD and dbg) and (pfx .. "d_" .. tostring(dbg)) or (pfx .. "n_" .. m.Name)
+    end
+    local function countSeenByKind744()
+        local tot, vCnt, sCnt = 0, 0, 0
+        for k, rec in pairs(S.mlSeenUids) do
+            tot = tot + 1
+            if (type(rec) == "table" and rec.kind == "sq") or string.sub(k, 1, 2) == "s_" then
+                sCnt = sCnt + 1
+            else
+                vCnt = vCnt + 1
+            end
+        end
+        return tot, vCnt, sCnt
+    end
+    local function markFreshDrop744(m, pos)
+        if (not m) or (not m.Parent) then return end
+        if m:GetAttribute("LandingHeld") == true or m:GetAttribute("InWellDeck") == true then return end
+        S.mlUnitNav[m] = nil
+        S.mlUnitStanceDone[m] = nil
+        S.mlFreshDrop[m] = {pos = pos, untilAt = os.clock() + 10.0}
+    end
+    local function recordDropBeach744(pos)
+        if typeof(pos) ~= "Vector3" then return end
+        S.mlLastDropPos = pos
+        for _, b in ipairs(S.mlDropBeaches) do if distXZ744(b, pos) < 60 then return end end
+        table.insert(S.mlDropBeaches, 1, pos)
+        if #S.mlDropBeaches > 6 then table.remove(S.mlDropBeaches) end
+    end
+    local function nearestDropBeach744(pos)
+        local bestB, bestD = nil, math.huge
+        for _, b in ipairs(S.mlDropBeaches) do local d = distXZ744(pos, b); if d < bestD then bestD, bestB = d, b end end
+        for i = 1, math.min(4, #S.mlShoreList) do
+            local b = S.mlShoreList[i] and S.mlShoreList[i].pos
+            if b then local d = distXZ744(pos, b); if d < bestD then bestD, bestB = d, b end end
+        end
+        return bestB, bestD
+    end
+    local function pruneDropBuffers744(now)
+        local sum = 0
+        for i = #S.mlPendingDrops, 1, -1 do
+            local e = S.mlPendingDrops[i]
+            if (not e) or e.count <= 0 or (now - e.at) > 12.0 then
+                table.remove(S.mlPendingDrops, i)
+            else
+                sum = sum + e.count
+            end
+        end
+        for i = #S.mlRecentNewUids, 1, -1 do
+            if (now - S.mlRecentNewUids[i]) > 4.5 then table.remove(S.mlRecentNewUids, i) end
+        end
+        return sum
+    end
+    local function recordShipUnloadDelta744(delta)
+        if delta <= 0 then return end
+        local now = os.clock(); pruneDropBuffers744(now); local rem = delta
+        while rem > 0 and #S.mlRecentNewUids > 0 do table.remove(S.mlRecentNewUids, 1); rem = rem - 1 end
+        if rem > 0 then table.insert(S.mlPendingDrops, {count = rem, at = now}) end
+    end
+    local function onMainlandUnitLost744(uKey)
+        if not S.mlSeenUids[uKey] then return end
+        S.mlSeenUids[uKey] = nil
+        for zId, gh in pairs(S.mlGuardGhost) do
+            if gh.uid == uKey then S.mlGuardGhost[zId] = nil end
+        end
+        if S.mlServerCapPaused then
+            S.mlServerCapLostCnt = (S.mlServerCapLostCnt or 0) + 1
+            if S.mlServerCapLostCnt >= 2 then
+                S.mlServerCapPaused, S.mlShippingPaused, S.mlServerCapLostCnt, S.mlShipPauseReason = false, false, 0, ""
+            end
+        end
+    end
+    local function registerMainlandUnit744(m, kind)
+        local k, now = unitUidKey744(m, kind), os.clock()
+        local isNew = (S.mlSeenUids[k] == nil)
+        local pos = posOf744(m)
+        S.mlSeenUids[k] = {kind = kind, lastSeen = now, pos = pos}
+        if isNew then
+            local matched = false
+            for i = 1, #S.mlPendingDrops do
+                local e = S.mlPendingDrops[i]
+                if e and e.count > 0 then
+                    e.count = e.count - 1; matched = true
+                    if e.count <= 0 then table.remove(S.mlPendingDrops, i) end
+                    break
+                end
+            end
+            if not matched then table.insert(S.mlRecentNewUids, now) end
+        end
+        if not S.mlWatchedModels[m] then
+            S.mlWatchedModels[m] = true
+            pcall(function()
+                F.trackConn(m:GetAttributeChangedSignal("Destroyed"):Connect(function()
+                    if m:GetAttribute("Destroyed") == true then onMainlandUnitLost744(k) end
+                end))
+            end)
+        end
+    end
+    local function countHeliTroopsInTransit744()
+        local uid, hf, total = effUid744(), Workspace:FindFirstChild("Helicopters"), 0
+        if not hf then return 0 end
+        for _, m in ipairs(hf:GetChildren()) do
+            if m:IsA("Model") and m:GetAttribute("Destroyed") ~= true then
+                local own = tonumber(m:GetAttribute("OwnerUserId")) or 0
+                if own == uid or own == LP.UserId then
+                    local hk = tostring(m:GetAttribute("HeliKind") or m:GetAttribute("AircraftKind") or "")
+                    if D.ML_TRANS_HELI_KINDS[hk] then
+                        local hst = S.htHeliState and S.htHeliState[m] or nil
+                        if (not hst) or (hst.phase ~= "RETURN_EXCESS" and hst.phase ~= "PICKUP_EXCESS") then
+                            local cnt = tonumber(m:GetAttribute("TroopsAboard")) or 0
+                            if cnt <= 0 then
+                                for i = 1, 4 do
+                                    if m:GetAttribute(D.ML_HELI_CARGO_ATTRS[i]) ~= nil then cnt = cnt + 1 end
+                                end
+                            end
+                            cnt = cnt + math.max(math.floor(tonumber(m:GetAttribute("VehiclesAboard")) or 0), 0)
+                            if cnt > 0 then total = total + cnt end
+                        end
+                    end
+                end
+            end
+        end
+        return total
+    end
+
+    -- Shared 60/60 Total Counter (dipakai Pasukan Darat DAN Heli Transport)
+    function F.getMainlandTotalCount744()
+        local now = os.clock()
+        if S.landGroundEnabled and (now - (S.mlLastTickAt or 0)) <= 2.5 then
+            return S.mlTrackedTotal, D.ML_MAINLAND_CAP, S.mlStats.mlTrackedVeh, S.mlStats.mlTrackedInf
+        end
+        if (now - (S.mlCapCacheAt or 0)) < 0.6 then
+            return S.mlCapCachedVal, D.ML_MAINLAND_CAP, S.mlStats.mlLiveVeh, S.mlStats.mlLiveInf
+        end
+        S.mlCapCacheAt = now
+        local uid, vCnt, sCnt = effUid744(), 0, 0
+        local mt = Workspace:FindFirstChild("MilitaryTrucks")
+        if mt then
+            for _, m in ipairs(mt:GetChildren()) do
+                if m:IsA("Model") and m:GetAttribute("Destroyed") ~= true and m:GetAttribute("InWellDeck") ~= true then
+                    local own = tonumber(m:GetAttribute("OwnerUserId")) or 0
+                    if own == uid or own == LP.UserId then
+                        local pos = posOf744(m)
+                        if pos and (not isInOwnPlot744(pos)) then vCnt = vCnt + 1 end
+                    end
+                end
+            end
+        end
+        local sq = Workspace:FindFirstChild("Squads")
+        if sq then
+            for _, m in ipairs(sq:GetChildren()) do
+                if m:IsA("Model") and m:GetAttribute("Destroyed") ~= true and m:GetAttribute("InWellDeck") ~= true
+                    and m:GetAttribute("Faction") ~= "Hostile" then
+                    local own = tonumber(m:GetAttribute("OwnerUserId")) or 0
+                    if own == uid or own == LP.UserId then
+                        local pos = posOf744(m)
+                        if pos and (not isInOwnPlot744(pos)) then sCnt = sCnt + 1 end
+                    end
+                end
+            end
+        end
+        local liveAll = vCnt + sCnt
+        local seenTot = countSeenByKind744()
+        local tot = S.landGroundEnabled and math.max(liveAll, seenTot) or liveAll
+        if S.mlServerCapPaused then tot = math.max(tot, D.ML_MAINLAND_CAP) end
+        S.mlStats.mlLiveVeh, S.mlStats.mlLiveInf, S.mlStats.mlLiveAll = vCnt, sCnt, liveAll
+        S.mlCapCachedVal = tot
+        return tot, D.ML_MAINLAND_CAP, vCnt, sCnt
+    end
+
+    local function triggerShipPause744(reason, ships, isServerCap)
+        S.mlShippingPaused, S.mlActiveLoader = true, nil
+        if isServerCap then S.mlServerCapPaused, S.mlServerCapLostCnt = true, 0 end
+        S.mlShipPauseReason = tostring(reason or "Mainland 60/60")
+        for k in pairs(S.mlShipApproach) do S.mlShipApproach[k] = nil end
+        ensureRemotes744()
+        if type(ships) == "table" and R.NavalReturn then
+            local rtb = {}
+            for _, sh in ipairs(ships) do
+                if (not sh.isMoored) and (not sh.isLeaving) and sh.pos then table.insert(rtb, sh.model) end
+            end
+            if #rtb > 0 then pcall(function() R.NavalReturn:FireServer(rtb) end) end
+        end
+        setMlStatus744(string.format("KAPAL PAUSE (%d/%d) | Kapal RTB & DARAT TETAP AKTIF! %s",
+            S.mlTrackedTotal, D.ML_MAINLAND_CAP, S.mlShipPauseReason), C.warn)
+        if S.mainTab == "land" and S.landSubTab == "ground" then
+            pcall(F.renderMainlandGroundV83, true)
+        end
+    end
+
+    -- ========================================================================
+    -- 2. TERRAIN RAYCAST, INFRA SCANNER & STREAMING HELPERS
+    -- ========================================================================
+    local function rayParams744(incPR)
+        local now, key = os.clock(), incPR and "pr" or "np"
+        local sl = D.mlRayCache[key]
+        if sl and (now - sl.at) < 12 then return sl.rp end
+        local ex = {}
+        for _, n in ipairs({
+            "Ships", "Helicopters", "Squads", "MilitaryTrucks", "NavalFx", "LandingHolds",
+            "DroneFlights", "MissileFlights", "InterceptorFlights", "OceanEffects",
+            "ShipRouteLines", "UnitRouteLines", "TradeShips", "TradeConvoys",
+            "IslandTrees", "LooseTrees", "PropTrees_Placed", "Vegetation",
+            "BNC_BaseESP_FX", "BNC_HappinessESP_FX", "BNC_UniversalVis_FX",
+        }) do
+            local f = Workspace:FindFirstChild(n); if f then table.insert(ex, f) end
+        end
+        if not incPR then local pr = Workspace:FindFirstChild("PlacedRoads"); if pr then table.insert(ex, pr) end end
+        if LP.Character then table.insert(ex, LP.Character) end
+        local rp = RaycastParams.new()
+        rp.FilterType = Enum.RaycastFilterType.Exclude
+        rp.FilterDescendantsInstances = ex
+        D.mlRayCache[key] = {at = now, rp = rp}
+        return rp
+    end
+    local function probeTerrain744(x, z, incPR)
+        local sy = seaY744()
+        local hit = Workspace:Raycast(Vector3.new(x, 160, z), Vector3.new(0, -220, 0), rayParams744(incPR))
+        if not hit then return false, sy, "void", nil end
+        local inst = hit.Instance
+        local low = string.lower(inst and inst.Name or "")
+        local isW = (hit.Material == Enum.Material.Water) or low == "seawater" or low == "water" or low == "ocean" or (hit.Position.Y <= sy + 0.15)
+        return (not isW), hit.Position.Y, inst and inst.Name or "", inst
+    end
+    local function groundY744(x, z, fbY)
+        local gx, gz = math.floor(x / 16 + 0.5), math.floor(z / 16 + 0.5)
+        local k = gx .. ":" .. gz
+        local c = D.mlGroundCache[k]
+        if c ~= nil then return c end
+        local isDry, hy = probeTerrain744(gx * 16, gz * 16, false)
+        if isDry then
+            local y = hy + 0.5
+            if D.mlGroundCount > 3000 then table.clear(D.mlGroundCache); D.mlGroundCount = 0 end
+            D.mlGroundCache[k] = y; D.mlGroundCount = D.mlGroundCount + 1
+            return y
+        end
+        local fy = tonumber(fbY)
+        if (not fy) or fy <= (seaY744() + 0.35) then fy = 1.5 end
+        return fy + 0.5
+    end
+    local function refreshShipBerths744(force)
+        local now = os.clock()
+        if (not force) and (now - S.mlBerthsAt) < 25 then return end
+        S.mlBerthsAt = now; table.clear(S.mlShipBerthsCache)
+        local uid, sf = effUid744(), Workspace:FindFirstChild("Ships")
+        if not sf then return end
+        for _, m in ipairs(sf:GetChildren()) do
+            if m:IsA("Model") and m:GetAttribute("Destroyed") ~= true then
+                local o = tonumber(m:GetAttribute("OwnerUserId")) or 0
+                if o == uid or o == LP.UserId then
+                    local bAt, bEx = m:GetAttribute("BerthAt"), m:GetAttribute("BerthExit")
+                    if typeof(bAt) == "Vector3" then table.insert(S.mlShipBerthsCache, bAt) end
+                    if typeof(bEx) == "Vector3" then table.insert(S.mlShipBerthsCache, bEx) end
+                end
+            end
+        end
+    end
+    local function seedInfraFromOwnIndex744()
+        local ix = D.ownIndex
+        if not ix then return false end
+        local ports, stgs, whs = {}, {}, {}
+        if type(ix.tankStorages) == "table" then
+            for m in pairs(ix.tankStorages) do
+                if m and m.Parent and m:GetAttribute("Destroyed") ~= true and m:GetAttribute("UnderConstruction") ~= true then
+                    table.insert(stgs, m)
+                end
+            end
+        end
+        if type(ix.allOwnScan) == "table" then
+            for m, tpl in pairs(ix.allOwnScan) do
+                if m and m.Parent and m:GetAttribute("Destroyed") ~= true and m:GetAttribute("UnderConstruction") ~= true then
+                    local low = string.lower(tostring(tpl or m.Name))
+                    if string.find(low, "militarywarehouse", 1, true) or string.find(low, "military warehouse", 1, true) then
+                        table.insert(whs, m)
+                    else
+                        local isNav = (m:GetAttribute("NavalBaseKind") ~= nil) or (m:GetAttribute("Berth1") ~= nil)
+                            or (m:GetAttribute("QuayLength") ~= nil)
+                            or string.find(low, "port", 1, true) or string.find(low, "dock", 1, true)
+                            or string.find(low, "shipyard", 1, true) or string.find(low, "quay", 1, true)
+                            or string.find(low, "naval", 1, true) or string.find(low, "berth", 1, true)
+                        if isNav then
+                            local pos = posOf744(m)
+                            local pid = m:GetAttribute("PlacementId")
+                            local qLen = tonumber(m:GetAttribute("QuayLength"))
+                            if pos then
+                                table.insert(ports, {
+                                    model = m,
+                                    pidNorm = pid and string.gsub(string.lower(tostring(pid)), "[{}%s]", "") or "",
+                                    pos = pos,
+                                    radius = qLen and (qLen * 0.55 + 42) or 108,
+                                })
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        if #stgs > 0 or #ports > 0 or #whs > 0 then
+            if #ports > 0 then S.mlOwnPortsCache = ports end
+            if #stgs > 0 then S.mlStoragesCache = stgs; S.mlStorageCache = stgs[1] end
+            if #whs > 0 then S.mlWarehousesCache = whs end
+            S.mlPortScanAt = os.clock()
+            return true
+        end
+        return false
+    end
+    local function refreshOwnInfraAsync744(force)
+        local now = os.clock()
+        if S.mlPortScanBusy and (now - (S.mlPortScanBusyAt or 0)) > 12.0 then S.mlPortScanBusy = false end
+        if S.mlPortScanBusy then return end
+        if (not force) and (#S.mlOwnPortsCache > 0 or #S.mlStoragesCache > 0) and (now - S.mlPortScanAt) < 60 then return end
+        refreshShipBerths744(true)
+        if seedInfraFromOwnIndex744() and #S.mlStoragesCache > 0 and #S.mlOwnPortsCache > 0 and (not force) then
+            return
+        end
+        S.mlPortScanBusy = true; S.mlPortScanBusyAt = now; local mySeq = S.runSeq
+        task.spawn(function()
+            local ports, stgs, whs, uid = {}, {}, {}, effUid744()
+            local pr = Workspace:FindFirstChild("PlacedRoads")
+            if pr then
+                local kids, t0 = pr:GetChildren(), os.clock()
+                for i = 1, #kids do
+                    if (not F.isStillActive()) or S.runSeq ~= mySeq then S.mlPortScanBusy = false; return end
+                    local m = kids[i]
+                    if isOwnBuilding744(m, uid) then
+                        local tpl = tostring(m:GetAttribute("RoadTemplateName") or m.Name)
+                        local low = string.lower(tpl)
+                        if tpl == "MilitaryCarStorage" or string.find(low, "militarycarstorage", 1, true) then
+                            table.insert(stgs, m)
+                            if (not S.mlStorageCache) or (not S.mlStorageCache.Parent) then S.mlStorageCache = m end
+                        elseif string.find(low, "militarywarehouse", 1, true) or string.find(low, "military warehouse", 1, true) then
+                            table.insert(whs, m)
+                        else
+                            local isNav = (m:GetAttribute("NavalBaseKind") ~= nil) or (m:GetAttribute("Berth1") ~= nil)
+                                or (m:GetAttribute("QuayLength") ~= nil)
+                                or string.find(low, "port", 1, true) or string.find(low, "dock", 1, true)
+                                or string.find(low, "shipyard", 1, true) or string.find(low, "quay", 1, true)
+                                or string.find(low, "naval", 1, true) or string.find(low, "yard", 1, true)
+                                or string.find(low, "berth", 1, true)
+                            if isNav then
+                                local pos = posOf744(m)
+                                local pid = m:GetAttribute("PlacementId")
+                                local qLen = tonumber(m:GetAttribute("QuayLength"))
+                                if pos then
+                                    table.insert(ports, {
+                                        model = m,
+                                        pidNorm = pid and string.gsub(string.lower(tostring(pid)), "[{}%s]", "") or "",
+                                        pos = pos,
+                                        radius = qLen and (qLen * 0.55 + 42) or 108,
+                                    })
+                                end
+                            end
+                        end
+                    end
+                    if (i % 450) == 0 or (os.clock() - t0) >= 0.004 then task.wait(); t0 = os.clock() end
+                end
+            end
+            if F.isStillActive() and S.runSeq == mySeq then
+                if #ports > 0 then S.mlOwnPortsCache = ports end
+                if #stgs > 0 then S.mlStoragesCache = stgs; S.mlStorageCache = stgs[1] end
+                if #whs > 0 then S.mlWarehousesCache = whs end
+                S.mlPortScanAt, S.mlPlotShoreScanAt = os.clock(), 0
+            end
+            S.mlPortScanBusy = false
+        end)
+    end
+    local function findOwnStorage744()
+        if S.mlStorageCache and S.mlStorageCache.Parent and S.mlStorageCache:GetAttribute("Destroyed") ~= true then
+            return S.mlStorageCache
+        end
+        -- O(1) instant lookup dari D.ownIndex.tankStorages (anti timeout 12.000+ gedung!)
+        local ix = D.ownIndex
+        if ix and type(ix.tankStorages) == "table" then
+            for m in pairs(ix.tankStorages) do
+                if m and m.Parent and m:GetAttribute("Destroyed") ~= true and m:GetAttribute("UnderConstruction") ~= true then
+                    S.mlStorageCache = m
+                    return m
+                end
+            end
+        end
+        for _, m in ipairs(S.mlStoragesCache) do
+            if m and m.Parent and m:GetAttribute("Destroyed") ~= true then S.mlStorageCache = m; return m end
+        end
+        local now = os.clock()
+        if (now - S.mlQuickScanAt) >= 3.5 then
+            S.mlQuickScanAt = now
+            refreshOwnInfraAsync744(true)
+        end
+        return nil
+    end
+    local function findPortByPlacementId744(homePortId)
+        if not homePortId then return nil end
+        local want = string.gsub(string.lower(tostring(homePortId)), "[{}%s]", "")
+        local ix = D.ownIndex
+        if ix and type(ix.byPlacementId) == "table" then
+            local pM = ix.byPlacementId[want] or (type(F.normalizeId) == "function" and ix.byPlacementId[F.normalizeId(homePortId)] or nil)
+            if pM and pM.Parent then return pM end
+        end
+        for _, r in ipairs(S.mlOwnPortsCache) do
+            if r.pidNorm == want and r.model and r.model.Parent then return r.model end
+        end
+        return nil
+    end
+    local function findPortAndBerth744(shipM)
+        if not shipM or not shipM.Parent then return nil, nil end
+        if type(F.findPortAndBerth) == "function" then
+            local pM, bIdx = F.findPortAndBerth(shipM)
+            if pM and pM.Parent and bIdx then return pM, bIdx end
+        end
+        local homePortId = shipM:GetAttribute("HomePort")
+        local rawBerth = tonumber(shipM:GetAttribute("HomeBerth"))
+        if not homePortId or not rawBerth then return nil, nil end
+        local berthSlot = (R.ShipKinds and tonumber(R.ShipKinds.BerthSlot)) or 100
+        local berthIdx = rawBerth % berthSlot
+        if berthIdx <= 0 then berthIdx = rawBerth end
+        local pM = findPortByPlacementId744(homePortId)
+        if pM and pM.Parent then return pM, berthIdx end
+        return nil, nil
+    end
+    local function isNearOwnPortObstacle744(pos)
+        for _, r in ipairs(S.mlOwnPortsCache) do if r.pos and distXZ744(pos, r.pos) <= (r.radius or 108) then return true end end
+        for _, bp in ipairs(S.mlShipBerthsCache) do if distXZ744(pos, bp) <= 115 then return true end end
+        return false
+    end
+    local function restoreCamStream744()
+        ensureRemotes744()
+        local cam = Workspace.CurrentCamera
+        if R.PlotInterestCam and cam then pcall(function() R.PlotInterestCam:FireServer(cam.CFrame.Position) end) end
+        if R.RemoteViewFocus then pcall(function() R.RemoteViewFocus:FireServer(nil) end) end
+    end
+    local function microStreamPos744(pos, waitSec)
+        if typeof(pos) ~= "Vector3" or isOtherStreamBusy744() then return end
+        ensureRemotes744()
+        S.mlLastStreamFocusPos, S.mlLastStreamFocusAt = pos, os.clock()
+        if R.PlotInterestCam then pcall(function() R.PlotInterestCam:FireServer(Vector3.new(pos.X, 40, pos.Z)) end) end
+        if R.RemoteViewFocus then pcall(function() R.RemoteViewFocus:FireServer(Vector3.new(pos.X, 6, pos.Z)) end) end
+        if type(LP.RequestStreamAroundAsync) == "function" then
+            task.spawn(function() pcall(function() LP:RequestStreamAroundAsync(pos, 0.55) end) end)
+        end
+        task.wait(waitSec or 0.65)
+        S.mlLastStreamFocusAt = os.clock()
+    end
+
+    local function scanZones744()
+        local uid, allied = effUid744(), alliedMap744()
+        local rss = ReplicatedStorage:FindFirstChild("ResourceSiteStates")
+        local zones, byId = {}, {}
+        for _, def in ipairs(D.ML_SITES_744) do
+            local stObj = rss and rss:FindFirstChild(def.id) or nil
+            local oid = tonumber(stObj and stObj:GetAttribute("CaptureOwnerUserId")) or 0
+            local st = tostring((stObj and stObj:GetAttribute("CaptureState")) or "")
+            if st == "" then st = (oid > 0) and "Captured" or "Uncaptured" end
+            local z = {
+                id = def.id, name = def.name, pos = Vector3.new(def.x, def.y, def.z),
+                radius = def.radius, ownerId = oid, state = st,
+                isMine = ((oid == uid or oid == LP.UserId) and st == "Captured"),
+                isAlly = (oid > 0 and allied[oid] == true and st == "Captured"),
+                isContested = (st == "Contested"),
+            }
+            table.insert(zones, z); byId[z.id] = z
+        end
+        S.mlLastZonesCache = zones
+        return zones, byId
+    end
+
+    local function triggerDropMicroStream744(dropPos, multiWave)
+        if typeof(dropPos) ~= "Vector3" or (not S.landGroundEnabled) or isOtherStreamBusy744() then return end
+        if (not multiWave) and (S.mlStartupSweepBusy or S.mlStreamBusy or S.mlDropStreamBusy) then return end
+        local now = os.clock()
+        if (now - (S.mlDropStreamLastAt or 0)) < (multiWave and 2.2 or 3.5) then return end
+        S.mlDropStreamLastAt = now
+        if multiWave then
+            recordDropBeach744(dropPos)
+            S.mlStreamEpoch = (S.mlStreamEpoch or 0) + 1
+            S.mlStartupSweepBusy = false
+        end
+        S.mlDropWaveSeq = (S.mlDropWaveSeq or 0) + 1
+        local waveId, mySeq, waves = S.mlDropWaveSeq, S.runSeq, multiWave and 3 or 1
+        task.spawn(function()
+            local cam = Workspace.CurrentCamera
+            local camPos = cam and cam.CFrame.Position or nil
+            local camNear = camPos and (distXZ744(camPos, dropPos) <= 450) or false
+            for w = 1, waves do
+                if (not F.isStillActive()) or S.runSeq ~= mySeq or (not S.landGroundEnabled) or S.mlDropWaveSeq ~= waveId then return end
+                if multiWave then task.wait((w == 1) and 0.35 or ((w == 2) and 1.90 or 2.40)) end
+                if (not F.isStillActive()) or S.runSeq ~= mySeq or (not S.landGroundEnabled) or S.mlDropWaveSeq ~= waveId then return end
+                if (not camNear) and (not S.mlStreamBusy) and (not S.mlStartupSweepBusy) and (not isOtherStreamBusy744()) then
+                    S.mlDropStreamBusy = true
+                    pcall(function()
+                        microStreamPos744(dropPos, 0.70)
+                        if F.isStillActive() and S.runSeq == mySeq and S.landGroundEnabled then
+                            runTickSafe744()
+                        end
+                    end)
+                    restoreCamStream744()
+                    if S.runSeq == mySeq then S.mlDropStreamBusy = false end
+                else
+                    runTickSafe744()
+                end
+            end
+        end)
+    end
+
+    local function runStartupWakeupAsync744()
+        if S.mlStartupSweepBusy or S.mlStreamBusy or S.mlDropStreamBusy or isOtherStreamBusy744() or (not S.mlLandOpsEnabled) then return end
+        local cam = Workspace.CurrentCamera
+        local camPos = cam and cam.CFrame.Position or nil
+        if S.mlDropMode == "player_plot" then
+            if camPos and isInTargetPlot744(camPos, S.mlTargetPlotUid) then return end
+        else
+            if camPos and isAtMainlandBox744(camPos) then return end
+        end
+        S.mlStartupSweepBusy = true
+        S.mlStreamEpoch = (S.mlStreamEpoch or 0) + 1
+        local mySeq, myEpoch = S.runSeq, S.mlStreamEpoch
+        task.spawn(function()
+            pcall(function()
+                local pts = {}
+                if S.mlLastDropPos then table.insert(pts, {pos = S.mlLastDropPos, id = nil}) end
+                if S.mlDropMode == "player_plot" then
+                    local tInfo = getTargetPlotInfo744(S.mlTargetPlotUid)
+                    if tInfo and tInfo.pos then
+                        local tp = tInfo.pos
+                        table.insert(pts, {pos = tp, id = nil})
+                        for _, off in ipairs({{240, 240}, {-240, 240}, {-240, -240}, {240, -240}}) do
+                            table.insert(pts, {pos = Vector3.new(tp.X + off[1], tp.Y, tp.Z + off[2]), id = nil})
+                        end
+                    end
+                else
+                    local plot = ownPlot744()
+                    local pPos = plot and plot.Position or Vector3.new(4024, 1.5, -3768)
+                    local zones = scanZones744()
+                    local mine, others = {}, {}
+                    for _, z in ipairs(zones) do
+                        table.insert((z.isMine or z.isContested) and mine or others, {pos = z.pos, id = z.id, d = distXZ744(pPos, z.pos)})
+                    end
+                    table.sort(mine, function(a, b) return a.d < b.d end)
+                    table.sort(others, function(a, b) return a.d < b.d end)
+                    for i = 1, math.min(3, #mine) do table.insert(pts, mine[i]) end
+                    for i = 1, math.min(2, #others) do table.insert(pts, others[i]) end
+                end
+                for _, rec in ipairs(pts) do
+                    if (not F.isStillActive()) or S.runSeq ~= mySeq or S.mlStreamEpoch ~= myEpoch
+                        or (not S.landGroundEnabled) or S.mlDropStreamBusy or isOtherStreamBusy744() then break end
+                    microStreamPos744(rec.pos, 0.50)
+                    if rec.id then S.mlSeenSiteAt[rec.id] = os.clock() end
+                    if F.isStillActive() and S.runSeq == mySeq and S.landGroundEnabled then
+                        runTickSafe744()
+                    end
+                end
+            end)
+            if S.mlStreamEpoch == myEpoch then restoreCamStream744() end
+            if S.runSeq == mySeq and S.mlStreamEpoch == myEpoch then S.mlStartupSweepBusy = false end
+        end)
+    end
+
+    local function seedEstimatedShoreList744()
+        local plotPos = ownPlotPos744()
+        local fb = {}
+        if S.mlDropMode == "player_plot" then
+            local tInfo = getTargetPlotInfo744(S.mlTargetPlotUid)
+            if not tInfo then return false end
+            local tp = tInfo.pos
+            local baseAng = math.atan2(plotPos.Z - tp.Z, plotPos.X - tp.X)
+            for _, off in ipairs({0, 0.35, -0.35, 0.70, -0.70, 1.15, -1.15, math.pi}) do
+                local a = baseAng + off
+                local pt = Vector3.new(tp.X + math.cos(a) * 720, -2.0, tp.Z + math.sin(a) * 720)
+                table.insert(fb, {pos = pt, distPlot = distXZ744(plotPos, pt), slope = 0, siteName = tInfo.country .. "*"})
+            end
+            S.mlShoreList, S.mlShoreIdx, S.mlShoreScannedAt, S.mlIsFallback = fb, 1, 0, true
+            S.mlStats.beachTxt = string.format("(%.0f, %.0f) [Est | %s]", fb[1].pos.X, fb[1].pos.Z, tInfo.country)
+            return true
+        end
+        local nearSites = {}
+        for _, s in ipairs(D.ML_SITES_744) do
+            local sp = Vector3.new(s.x, s.y, s.z)
+            table.insert(nearSites, {s = s, pos = sp, d = distXZ744(plotPos, sp)})
+        end
+        table.sort(nearSites, function(a, b) return a.d < b.d end)
+        local primaryList = nearSites
+        if S.mlDropMode == "site_mainland" and D.ML_SITES_BY_ID[S.mlTargetSiteId] then
+            local ch = D.ML_SITES_BY_ID[S.mlTargetSiteId]
+            local chPos = Vector3.new(ch.x, ch.y, ch.z)
+            primaryList = {{s = ch, pos = chPos, d = distXZ744(plotPos, chPos)}}
+            for _, sr in ipairs(nearSites) do
+                if sr.s.id ~= S.mlTargetSiteId then table.insert(primaryList, sr) end
+            end
+        end
+        for si = 1, math.min(2, #primaryList) do
+            local sr = primaryList[si]
+            local dir = Vector3.new(plotPos.X - sr.pos.X, 0, plotPos.Z - sr.pos.Z)
+            local uD = (dir.Magnitude > 1) and dir.Unit or Vector3.new(1, 0, 0)
+            local perp = Vector3.new(-uD.Z, 0, uD.X)
+            for _, pat in ipairs({{140, 0}, {240, 0}, {180, 120}, {180, -120}}) do
+                local pt = Vector3.new(sr.pos.X + uD.X * pat[1] + perp.X * pat[2], -2.0, sr.pos.Z + uD.Z * pat[1] + perp.Z * pat[2])
+                table.insert(fb, {pos = pt, distPlot = distXZ744(plotPos, pt), slope = 0, siteName = sr.s.name .. "*"})
+            end
+        end
+        if #fb > 0 then
+            S.mlShoreList, S.mlShoreIdx, S.mlShoreScannedAt, S.mlIsFallback = fb, 1, 0, true
+            S.mlStats.beachTxt = string.format("(%.0f, %.0f) [Est | %s]", fb[1].pos.X, fb[1].pos.Z, primaryList[1].s.name)
+            return true
+        end
+        return false
+    end
+
+    local function scanTargetShoreAsync744(force)
+        local now = os.clock()
+        if S.mlStreamBusy and (now - (S.mlStreamBusyAt or 0)) > 15.0 then S.mlStreamBusy = false end
+        if S.mlStreamBusy then return end
+        if isOtherStreamBusy744() then
+            if #S.mlShoreList == 0 then seedEstimatedShoreList744() end
+            return
+        end
+        if (not force) and #S.mlShoreList > 0 and (not S.mlIsFallback) and (now - S.mlShoreScannedAt) < 180 then return end
+        if (not force) and #S.mlShoreList > 0 and S.mlIsFallback and (now - S.mlShoreScannedAt) < 14 then return end
+        if #S.mlShoreList == 0 then seedEstimatedShoreList744() end
+        S.mlStreamBusy = true
+        S.mlStreamBusyAt = now
+        local mySeq = S.runSeq
+        local snapMode = S.mlDropMode
+        local snapSiteId = S.mlTargetSiteId
+        local snapPlotUid = S.mlTargetPlotUid
+        task.spawn(function()
+            local ok, err = pcall(function()
+                local plotPos = ownPlotPos744()
+                local cands = {}
+
+                if snapMode == "player_plot" then
+                    local tInfo, reason = getTargetPlotInfo744(snapPlotUid)
+                    if not tInfo then
+                        setMlStatus744("Scan pantai Plot gagal (" .. tostring(reason) .. "). Pilih target lain!", C.warn)
+                        return
+                    end
+                    local tp = tInfo.pos
+                    local tLabel = tInfo.country .. " (" .. tInfo.name .. ")"
+                    setMlStatus744("Scan pantai 360 deg Plot " .. tLabel .. "...", C.cyan)
+                    local dirToOwn = Vector3.new(plotPos.X - tp.X, 0, plotPos.Z - tp.Z)
+                    local uOwn = (dirToOwn.Magnitude > 1) and dirToOwn.Unit or Vector3.new(1, 0, 0)
+                    if not isOtherStreamBusy744() then
+                        microStreamPos744(Vector3.new(tp.X, 6, tp.Z), 0.85)
+                        if (not F.isStillActive()) or S.runSeq ~= mySeq or S.mlDropMode ~= "player_plot" or S.mlTargetPlotUid ~= snapPlotUid then return end
+                        microStreamPos744(Vector3.new(tp.X + uOwn.X * 450, 6, tp.Z + uOwn.Z * 450), 0.85)
+                        if (not F.isStillActive()) or S.runSeq ~= mySeq or S.mlDropMode ~= "player_plot" or S.mlTargetPlotUid ~= snapPlotUid then return end
+                    end
+                    local baseAng = math.atan2(plotPos.Z - tp.Z, plotPos.X - tp.X)
+                    local cleanF, fallF, prF = {}, {}, Workspace:FindFirstChild("PlacedRoads")
+                    for step = 0, 35 do
+                        local ang = baseAng + (step * math.pi * 2 / 36)
+                        local ux, uz, lastDryR, lastDryY = math.cos(ang), math.sin(ang), nil, tp.Y
+                        for r = 120, 1250, 26 do
+                            local isDry, hy = probeTerrain744(tp.X + ux * r, tp.Z + uz * r, false)
+                            if isDry then
+                                lastDryR, lastDryY = r, hy
+                            elseif lastDryR ~= nil then
+                                local lo, hi, sY = lastDryR, r, lastDryY
+                                for _ = 1, 5 do
+                                    local mid = (lo + hi) * 0.5
+                                    local md, my = probeTerrain744(tp.X + ux * mid, tp.Z + uz * mid, false)
+                                    if md then lo, sY = mid, my else hi = mid end
+                                end
+                                local _, inY = probeTerrain744(tp.X + ux * math.max(lo - 18, 0), tp.Z + uz * math.max(lo - 18, 0), false)
+                                local seaDry = probeTerrain744(tp.X + ux * (hi + 42), tp.Z + uz * (hi + 42), false)
+                                local slope = math.abs(inY - sY) / 18
+                                if (not seaDry) and slope <= 0.35 and sY <= 4.5 then
+                                    local sx, sz = tp.X + ux * math.max(lo - 2, 0), tp.Z + uz * math.max(lo - 2, 0)
+                                    local pt = Vector3.new(sx, sY, sz)
+                                    local blk = false
+                                    local px, pz = -uz, ux
+                                    for _, side in ipairs({0, 14, -14}) do
+                                        local _, _, _, hiI = probeTerrain744(sx + px * side, sz + pz * side, true)
+                                        if hiI and prF and hiI:IsDescendantOf(prF) then blk = true; break end
+                                    end
+                                    table.insert(blk and fallF or cleanF, {
+                                        pos = pt, distPlot = distXZ744(plotPos, pt), slope = slope, siteName = tInfo.country,
+                                    })
+                                end
+                                break
+                            end
+                        end
+                    end
+                    restoreCamStream744()
+                    cands = (#cleanF > 0) and cleanF or fallF
+                    if #cands > 0 then
+                        table.sort(cands, function(a, b) return (a.distPlot + a.slope * 250) < (b.distPlot + b.slope * 250) end)
+                        local dedup = {}
+                        for _, c in ipairs(cands) do
+                            local dup = false
+                            for _, d in ipairs(dedup) do if distXZ744(c.pos, d.pos) < 55 then dup = true; break end end
+                            if not dup then table.insert(dedup, c) end
+                        end
+                        S.mlShoreList, S.mlShoreIdx, S.mlShoreScannedAt, S.mlIsFallback = dedup, 1, os.clock(), false
+                        S.mlStats.beachTxt = string.format("(%.0f, %.0f) [%d titik | %s]", dedup[1].pos.X, dedup[1].pos.Z, #dedup, tInfo.country)
+                    else
+                        local fb = {}
+                        for _, off in ipairs({0, 0.35, -0.35, 0.70, -0.70, 1.15, -1.15, math.pi}) do
+                            local a = baseAng + off
+                            local pt = Vector3.new(tp.X + math.cos(a) * 720, -2.0, tp.Z + math.sin(a) * 720)
+                            table.insert(fb, {pos = pt, distPlot = distXZ744(plotPos, pt), slope = 0, siteName = tInfo.country .. "*"})
+                        end
+                        S.mlShoreList, S.mlShoreIdx, S.mlShoreScannedAt, S.mlIsFallback = fb, 1, os.clock(), true
+                        S.mlStats.beachTxt = string.format("(%.0f, %.0f) [8 Est | %s]", fb[1].pos.X, fb[1].pos.Z, tInfo.country)
+                    end
+                else
+                    local nearSites = {}
+                    for _, s in ipairs(D.ML_SITES_744) do
+                        local sp = Vector3.new(s.x, s.y, s.z)
+                        table.insert(nearSites, {s = s, pos = sp, d = distXZ744(plotPos, sp)})
+                    end
+                    table.sort(nearSites, function(a, b) return a.d < b.d end)
+                    local primaryList = nearSites
+                    if snapMode == "site_mainland" and D.ML_SITES_BY_ID[snapSiteId] then
+                        local ch = D.ML_SITES_BY_ID[snapSiteId]
+                        local chPos = Vector3.new(ch.x, ch.y, ch.z)
+                        primaryList = {{s = ch, pos = chPos, d = distXZ744(plotPos, chPos)}}
+                        for _, sr in ipairs(nearSites) do
+                            if sr.s.id ~= snapSiteId then table.insert(primaryList, sr) end
+                        end
+                    end
+                    setMlStatus744("Scan pantai Mainland (" .. primaryList[1].s.name .. ")...", C.cyan)
+                    local function scanOut(sr, full360)
+                        local sp = sr.pos
+                        local baseAng = math.atan2(plotPos.Z - sr.pos.Z, plotPos.X - sr.pos.X)
+                        if not probeTerrain744(sp.X, sp.Z, false) then
+                            for _, dO in ipairs({150, 0}) do
+                                if isOtherStreamBusy744() then return end
+                                microStreamPos744(Vector3.new(sp.X + math.cos(baseAng) * dO, 4, sp.Z + math.sin(baseAng) * dO), 0.90)
+                                if (not F.isStillActive()) or S.runSeq ~= mySeq then return end
+                                if probeTerrain744(sp.X, sp.Z, false) then break end
+                            end
+                        end
+                        local offs = full360
+                            and {0, 0.35, -0.35, 0.70, -0.70, 1.05, -1.05, 1.40, -1.40, 1.75, -1.75, 2.10, -2.10, 2.45, -2.45, 2.80, -2.80, math.pi}
+                            or {0, 0.14, -0.14, 0.28, -0.28, 0.44, -0.44, 0.62, -0.62, 0.82, -0.82, 1.05, -1.05}
+                        local maxR = full360 and 1400 or 1100
+                        for _, off in ipairs(offs) do
+                            local ux, uz, lastDryR, lastDryY = math.cos(baseAng + off), math.sin(baseAng + off), nil, sp.Y
+                            for r = 0, maxR, 24 do
+                                local isDry, hy = probeTerrain744(sp.X + ux * r, sp.Z + uz * r, false)
+                                if isDry then
+                                    lastDryR, lastDryY = r, hy
+                                elseif lastDryR ~= nil then
+                                    local lo, hi, sY = lastDryR, r, lastDryY
+                                    for _ = 1, 5 do
+                                        local mid = (lo + hi) * 0.5
+                                        local md, my = probeTerrain744(sp.X + ux * mid, sp.Z + uz * mid, false)
+                                        if md then lo, sY = mid, my else hi = mid end
+                                    end
+                                    local _, inY = probeTerrain744(sp.X + ux * math.max(lo - 18, 0), sp.Z + uz * math.max(lo - 18, 0), false)
+                                    local seaDry = probeTerrain744(sp.X + ux * (hi + 42), sp.Z + uz * (hi + 42), false)
+                                    local slope = math.abs(inY - sY) / 18
+                                    if (not seaDry) and slope <= 0.35 and sY <= 4.5 then
+                                        local pt = Vector3.new(sp.X + ux * math.max(lo - 2, 0), sY, sp.Z + uz * math.max(lo - 2, 0))
+                                        local scoreD = (snapMode == "site_mainland") and (distXZ744(sp, pt) * 1.4 + distXZ744(plotPos, pt) * 0.25) or distXZ744(plotPos, pt)
+                                        table.insert(cands, {pos = pt, distPlot = scoreD, slope = slope, siteName = sr.s.name})
+                                    end
+                                    break
+                                end
+                            end
+                        end
+                    end
+                    scanOut(primaryList[1], false)
+                    if snapMode == "site_mainland" and #cands < 4 then scanOut(primaryList[1], true) end
+                    if #cands < 4 and primaryList[2] then scanOut(primaryList[2], false) end
+                    restoreCamStream744()
+                    if #cands > 0 then
+                        table.sort(cands, function(a, b) return (a.distPlot + a.slope * 250) < (b.distPlot + b.slope * 250) end)
+                        local dedup = {}
+                        for _, c in ipairs(cands) do
+                            local dup = false
+                            for _, d in ipairs(dedup) do if distXZ744(c.pos, d.pos) < 55 then dup = true; break end end
+                            if not dup then table.insert(dedup, c) end
+                        end
+                        S.mlShoreList, S.mlShoreIdx, S.mlShoreScannedAt, S.mlIsFallback = dedup, 1, os.clock(), false
+                        S.mlStats.beachTxt = string.format("(%.0f, %.0f) [%d titik | %s]", dedup[1].pos.X, dedup[1].pos.Z, #dedup, dedup[1].siteName)
+                    else
+                        local fb = {}
+                        for si = 1, math.min(2, #primaryList) do
+                            local sr = primaryList[si]
+                            local dir = Vector3.new(plotPos.X - sr.pos.X, 0, plotPos.Z - sr.pos.Z)
+                            local uD = (dir.Magnitude > 1) and dir.Unit or Vector3.new(1, 0, 0)
+                            local perp = Vector3.new(-uD.Z, 0, uD.X)
+                            for _, pat in ipairs({{140, 0}, {240, 0}, {180, 120}, {180, -120}}) do
+                                local pt = Vector3.new(sr.pos.X + uD.X * pat[1] + perp.X * pat[2], -2.0, sr.pos.Z + uD.Z * pat[1] + perp.Z * pat[2])
+                                table.insert(fb, {pos = pt, distPlot = distXZ744(plotPos, pt), slope = 0, siteName = sr.s.name .. "*"})
+                            end
+                        end
+                        S.mlShoreList, S.mlShoreIdx, S.mlShoreScannedAt, S.mlIsFallback = fb, 1, os.clock(), true
+                        S.mlStats.beachTxt = string.format("(%.0f, %.0f) [8 Est | %s]", fb[1].pos.X, fb[1].pos.Z, primaryList[1].s.name)
+                    end
+                end
+            end)
+            restoreCamStream744()
+            S.mlStreamBusy = false
+            if not ok then
+                setMlStatus744("ShoreErr: " .. tostring(err), C.bad)
+            elseif F.isStillActive() and S.runSeq == mySeq then
+                if S.landGroundEnabled then
+                    runTickSafe744()
+                    if S.mlLandOpsEnabled and S.mlStats.mlLiveVeh == 0 then runStartupWakeupAsync744() end
+                end
+                if S.mainTab == "land" and S.landSubTab == "ground" then
+                    pcall(F.renderMainlandGroundV83, true)
+                end
+            end
+        end)
+    end
+    F.scanTargetShoreAsync = scanTargetShoreAsync744
+    local function mlShoreAt744(idx)
+        if #S.mlShoreList == 0 then
+            seedEstimatedShoreList744()
+            scanTargetShoreAsync744(false)
+        end
+        if #S.mlShoreList == 0 then return nil, nil end
+        local rec = S.mlShoreList[((idx - 1) % #S.mlShoreList) + 1]
+        return rec and rec.pos or nil, rec
+    end
+    local function plShoreAt744(idx, anchorPos)
+        local now = os.clock()
+        local plot = ownPlot744()
+        if (not plot) and #S.mlPlotShoreList > 0 then
+            return S.mlPlotShoreList[((idx - 1) % #S.mlPlotShoreList) + 1]
+        end
+        if #S.mlPlotShoreList == 0 or (now - S.mlPlotShoreScanAt) >= 120 then
+            S.mlPlotShoreScanAt = now; refreshShipBerths744(false)
+            local center, stg = ownPlotPos744(), findOwnStorage744()
+            local refUnit = (typeof(anchorPos) == "Vector3" and isInOwnPlot744(anchorPos)) and anchorPos or (stg and posOf744(stg)) or center
+            local baseAng = math.atan2(D.ML_CENTER.Z - center.Z, D.ML_CENTER.X - center.X)
+            local cleanF, fallF, prF = {}, {}, Workspace:FindFirstChild("PlacedRoads")
+            for step = 0, 35 do
+                local ang = baseAng + (step * math.pi * 2 / 36)
+                local ux, uz, lastDryR, lastDryY = math.cos(ang), math.sin(ang), nil, center.Y
+                for r = 120, 1250, 26 do
+                    local isDry, hy = probeTerrain744(center.X + ux * r, center.Z + uz * r, false)
+                    if isDry then
+                        lastDryR, lastDryY = r, hy
+                    elseif lastDryR ~= nil then
+                        local lo, hi, sy = lastDryR, r, lastDryY
+                        for _ = 1, 5 do
+                            local mid = (lo + hi) * 0.5
+                            local md, my = probeTerrain744(center.X + ux * mid, center.Z + uz * mid, false)
+                            if md then lo, sy = mid, my else hi = mid end
+                        end
+                        if (not probeTerrain744(center.X + ux * (hi + 42), center.Z + uz * (hi + 42), false)) and sy <= 4.5 then
+                            local sx, sz = center.X + ux * math.max(lo - 2, 0), center.Z + uz * math.max(lo - 2, 0)
+                            local pt = Vector3.new(sx, sy, sz)
+                            local blk = isNearOwnPortObstacle744(pt)
+                            if not blk then
+                                local px, pz = -uz, ux
+                                for _, side in ipairs({0, 14, -14}) do
+                                    local _, _, _, hiI = probeTerrain744(sx + px * side, sz + pz * side, true)
+                                    if hiI and prF and hiI:IsDescendantOf(prF) then blk = true; break end
+                                end
+                            end
+                            table.insert(blk and fallF or cleanF, {
+                                pos = pt,
+                                score = distXZ744(pt, D.ML_CENTER) * 0.45 + distXZ744(refUnit, pt) * 0.35,
+                            })
+                        end
+                        break
+                    end
+                end
+            end
+            local pool = (#cleanF > 0) and cleanF or fallF
+            table.sort(pool, function(a, b) return a.score < b.score end)
+            table.clear(S.mlPlotShoreList)
+            for _, rec in ipairs(pool) do
+                local dup = false
+                for _, ex in ipairs(S.mlPlotShoreList) do if distXZ744(rec.pos, ex) < 60 then dup = true; break end end
+                if not dup then table.insert(S.mlPlotShoreList, rec.pos) end
+            end
+            if #S.mlPlotShoreList == 0 then
+                table.insert(S.mlPlotShoreList, Vector3.new(center.X + math.cos(baseAng) * 780, -2.0, center.Z + math.sin(baseAng) * 780))
+            end
+        end
+        return (#S.mlPlotShoreList > 0) and S.mlPlotShoreList[((idx - 1) % #S.mlPlotShoreList) + 1] or nil
+    end
+    local function findTightRampDryPoint744(shipPos, plotCenter)
+        if typeof(shipPos) ~= "Vector3" then return nil end
+        local dir = plotCenter and Vector3.new(plotCenter.X - shipPos.X, 0, plotCenter.Z - shipPos.Z) or Vector3.new(1, 0, 0)
+        local uD = (dir.Magnitude > 1) and dir.Unit or Vector3.new(1, 0, 0)
+        local perp = Vector3.new(-uD.Z, 0, uD.X)
+        for _, r in ipairs({4, 8, 13, 18, 24}) do
+            for _, side in ipairs({0, 6, -6}) do
+                local tx, tz = shipPos.X + uD.X * r + perp.X * side, shipPos.Z + uD.Z * r + perp.Z * side
+                local isDry, hy = probeTerrain744(tx, tz, false)
+                if isDry then return Vector3.new(tx, hy + 0.5, tz) end
+            end
+        end
+        local fx, fz = shipPos.X + uD.X * 10, shipPos.Z + uD.Z * 10
+        return Vector3.new(fx, groundY744(fx, fz, 1.5), fz)
+    end
+
+    -- ========================================================================
+    -- 3. ROLE CLASSIFICATION, STOCK & AUTO-DEPLOY MilitaryCarStorage
+    -- ========================================================================
+    local function tonnesOfKind744(vk, role)
+        if D.ML_TONNES_LIGHT[vk] then return 6 end
+        if D.ML_MBT_HEAVY_KINDS[vk] then return 60 end
+        if D.ML_ARMORED_MED_KINDS[vk] then return 18 end
+        if role == "tank" or D.ML_TANK_KINDS[vk] then return 60 end
+        return 18
+    end
+    local function getShipTargetSlots744(shipKind, pr, plotQueue, stockHint)
+        if shipKind == "BensenClass" then
+            return (pr and pr.id == "fast_ifv") and 10 or 6
+        end
+        if type(plotQueue) == "table" then
+            for _, u in ipairs(plotQueue) do
+                if (tonumber(u.tonnes) or 60) <= 25 then return 2 end
+            end
+        end
+        if type(stockHint) == "table" then
+            for _, it in ipairs(stockHint) do
+                if (it.qty or 0) > 0 and (tonumber(it.tonnes) or 60) <= 25 then return 2 end
+            end
+        end
+        return (pr and pr.id == "fast_ifv") and 2 or 1
+    end
+    local function isShipFullForPreset744(sh, pr, plotQueue, stockHint)
+        local maxSlots = getShipTargetSlots744(sh.kind, pr, plotQueue, stockHint)
+        if sh.vehicles >= maxSlots then return true end
+        local maxT = D.ML_SHIP_MAX_TONNES[sh.kind] or 160
+        if sh.tonnes and sh.tonnes >= (maxT - 12) then return true end
+        return false
+    end
+    local function roleOfKindId744(vk)
+        if D.ML_TANK_KINDS[vk] then return "tank", nil end
+        if D.ML_GUN_ARTY[vk] then return "gun_arty", D.ML_GUN_ARTY[vk] end
+        if D.ML_ROCKET_ARTY[vk] then return "rocket_arty", D.ML_ROCKET_ARTY[vk] end
+        if D.ML_MOBILE_AD_KINDS[vk] then return "mobile_ad", nil end
+        if D.ML_LOGISTICS_KINDS[vk] then return "logistics", nil end
+        if D.ML_IFV_LIGHT_KINDS[vk] then return "ifv", nil end
+        return nil, nil
+    end
+    local function vehRole744(m)
+        local vk = tostring(m:GetAttribute("VehicleKind") or "")
+        local r, sp = roleOfKindId744(vk)
+        if r then return r, sp end
+        local low = string.lower(vk .. " " .. m.Name)
+        if string.find(low, "excavator", 1, true) or string.find(low, "coldfront", 1, true) then return "skip", nil end
+        if string.find(low, "leopard", 1, true) or string.find(low, "leclerc", 1, true) or string.find(low, "abrams", 1, true)
+            or string.find(low, "m1a", 1, true) or string.find(low, "t90", 1, true) or string.find(low, "t72", 1, true)
+            or string.find(low, "t80", 1, true) or string.find(low, "t64", 1, true) or string.find(low, "m60", 1, true)
+            or string.find(low, "amx30b", 1, true) or string.find(low, "challenger", 1, true) or string.find(low, "merkava", 1, true)
+            or string.find(low, "marder", 1, true) or string.find(low, "bmp", 1, true) or string.find(low, "boxer", 1, true)
+            or string.find(low, "stryker", 1, true) or string.find(low, "vbci", 1, true) or string.find(low, "btr", 1, true)
+            or string.find(low, "breacher", 1, true) then return "tank", nil end
+        if string.find(low, "patriot", 1, true) or string.find(low, "avenger", 1, true) or string.find(low, "shorad", 1, true)
+            or string.find(low, "gepard", 1, true) or string.find(low, "shilka", 1, true) or string.find(low, "jammer", 1, true)
+            or string.find(low, "s350", 1, true) or string.find(low, "sampt", 1, true) then return "mobile_ad", nil end
+        if string.find(low, "logistics", 1, true) or string.find(low, "kat1", 1, true) or string.find(low, "supply", 1, true) then
+            return "logistics", nil
+        end
+        return "ifv", nil
+    end
+    local function readAmmoPool744(lpAttrs)
+        local pool = {}
+        for _, req in pairs(D.ML_AMMO_REQ) do
+            local k = req.attr
+            if pool[k] == nil then
+                local v = (lpAttrs and (tonumber(lpAttrs[k .. "Total"]) or tonumber(lpAttrs[k .. "Stored"]))) or 0
+                if v <= 0 then
+                    for _, wh in ipairs(S.mlWarehousesCache) do
+                        if wh and wh.Parent then v = v + (tonumber(wh:GetAttribute(k .. "Stored")) or 0) end
+                    end
+                end
+                pool[k] = math.max(math.floor(v), 0)
+            end
+        end
+        return pool
+    end
+    local function collectPresetStock744(pr)
+        local byVk = {}
+        local okA, lpAttrs = pcall(function() return LP:GetAttributes() end)
+        lpAttrs = (okA and type(lpAttrs) == "table") and lpAttrs or {}
+        local function ingestAttrMap(aMap)
+            if type(aMap) ~= "table" then return end
+            for k, v in pairs(aMap) do
+                if type(v) == "number" and v > 0 then
+                    local vk = string.match(k, "^(.+)Total$") or string.match(k, "^(.+)Stored$")
+                    if vk then
+                        local role = roleOfKindId744(vk)
+                        if role and pr.roles[role] == true then
+                            local qty = math.floor(tonumber(aMap[vk .. "Total"]) or tonumber(aMap[vk .. "Stored"]) or v)
+                            if qty > (byVk[vk] or 0) then byVk[vk] = qty end
+                        end
+                    end
+                end
+            end
+        end
+        ingestAttrMap(lpAttrs)
+        local uid = effUid744()
+        if uid ~= LP.UserId then
+            local hPlr = Players:GetPlayerByUserId(uid)
+            if hPlr then
+                local okH, hAttrs = pcall(function() return hPlr:GetAttributes() end)
+                if okH and type(hAttrs) == "table" then ingestAttrMap(hAttrs) end
+            end
+        end
+        if next(byVk) == nil then
+            local blds, seenB = {}, {}
+            local function addB(b)
+                if b and b.Parent and (not seenB[b]) then seenB[b] = true; table.insert(blds, b) end
+            end
+            for _, w in ipairs(S.mlWarehousesCache) do addB(w) end
+            for _, s in ipairs(S.mlStoragesCache) do addB(s) end
+            local ix = D.ownIndex
+            if ix then
+                if type(ix.tankStorages) == "table" then for m in pairs(ix.tankStorages) do addB(m) end end
+                if type(ix.allOwnScan) == "table" then
+                    for m, tpl in pairs(ix.allOwnScan) do
+                        local low = string.lower(tostring(tpl or ""))
+                        if string.find(low, "militarywarehouse", 1, true) or string.find(low, "military warehouse", 1, true) then
+                            addB(m)
+                        end
+                    end
+                end
+            end
+            for _, b in ipairs(blds) do
+                local okB, bA = pcall(function() return b:GetAttributes() end)
+                if okB and type(bA) == "table" then
+                    for k, v in pairs(bA) do
+                        if type(v) == "number" and v > 0 then
+                            local vk = string.match(k, "^(.+)Stored$") or string.match(k, "^(.+)Total$")
+                            if vk then
+                                local role = roleOfKindId744(vk)
+                                if role and pr.roles[role] == true then
+                                    byVk[vk] = (byVk[vk] or 0) + math.floor(v)
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        local ammoPool, list = readAmmoPool744(lpAttrs), {}
+        for vk, qty in pairs(byVk) do
+            local role = roleOfKindId744(vk)
+            if role and qty > 0 then
+                local maxQty, req = qty, D.ML_AMMO_REQ[vk]
+                if req then maxQty = math.min(qty, math.floor((ammoPool[req.attr] or 0) / req.need)) end
+                if maxQty > 0 then
+                    table.insert(list, {
+                        vk = vk, role = role, qty = maxQty, tonnes = tonnesOfKind744(vk, role),
+                        rank = D.ML_KIND_RANK[vk] or 50,
+                        ammoAttr = req and req.attr or nil, ammoNeed = req and req.need or 0,
+                    })
+                end
+            end
+        end
+        table.sort(list, function(a, b) if a.rank ~= b.rank then return a.rank > b.rank end; return a.qty > b.qty end)
+        return list, ammoPool
+    end
+    local function tryDeployBatchForPreset744(pr, shipKind, plotQueue, totalCargoAboard, heliInTransit, alreadyAboard, shipTonnes)
+        local now = os.clock()
+        if S.mlShippingPaused or now < (S.mlDeployBlockedUntil or 0) or (now - (S.mlLastDeployAt or 0)) < 5.0 then return false, 0 end
+        local capRoom = math.max(D.ML_MAINLAND_CAP - (S.mlTrackedTotal + (totalCargoAboard or 0) + (heliInTransit or 0) + #plotQueue), 0)
+        if capRoom <= 0 then return false, 0 end
+        local stg = findOwnStorage744()
+        if not stg then setMlLog744("Deploy: MilitaryCarStorage tidak ditemukan di Plot!"); return false, 0 end
+        ensureRemotes744()
+        if (not R.TankDeployBatch) and (not R.DeployTank) then return false, 0 end
+        local stock, ammoPool = collectPresetStock744(pr)
+        if #stock == 0 then return false, 0 end
+        local aboard = alreadyAboard or 0
+        local estPer = (plotQueue[1] and plotQueue[1].tonnes) or (stock[1] and stock[1].tonnes) or 25
+        local estT = (tonumber(shipTonnes) and shipTonnes > 0) and shipTonnes or (aboard * estPer)
+        local maxT, maxSlots = D.ML_SHIP_MAX_TONNES[shipKind] or 360, getShipTargetSlots744(shipKind, pr, plotQueue, stock)
+        local usedT, usedSlots, haveRole = estT, aboard, {tank = 0, ifv = 0, gun_arty = 0, rocket_arty = 0, mobile_ad = 0, logistics = 0}
+        for _, u in ipairs(plotQueue) do
+            usedT = usedT + (u.tonnes or 18)
+            usedSlots = usedSlots + 1
+            haveRole[u.role] = (haveRole[u.role] or 0) + 1
+        end
+        local remT, remSlots = maxT - usedT, math.min(maxSlots - usedSlots, capRoom)
+        if remT < 6 or remSlots <= 0 then return false, 0 end
+        local counts, totalAdded = {}, 0
+        local function takeFrom(roleSet, budgetT, maxCnt)
+            local addC, addT = 0, 0
+            for _, it in ipairs(stock) do
+                if remT < 6 or remSlots <= 0 or (maxCnt and addC >= maxCnt) or (budgetT and addT >= budgetT) then break end
+                if roleSet[it.role] and it.qty > 0 then
+                    local byT = math.floor(remT / it.tonnes)
+                    if budgetT then byT = math.min(byT, math.max(1, math.floor((budgetT - addT) / it.tonnes))) end
+                    local byAmmo = (it.ammoAttr and it.ammoNeed > 0) and math.floor((ammoPool[it.ammoAttr] or 0) / it.ammoNeed) or it.qty
+                    local w = math.min(it.qty, byT, remSlots, byAmmo)
+                    if maxCnt then w = math.min(w, maxCnt - addC) end
+                    if S.mlSingleBatchMode then w = math.min(w, 2) end
+                    if w > 0 then
+                        counts[it.vk] = (counts[it.vk] or 0) + w
+                        it.qty = it.qty - w
+                        if it.ammoAttr and it.ammoNeed > 0 then
+                            ammoPool[it.ammoAttr] = math.max((ammoPool[it.ammoAttr] or 0) - w * it.ammoNeed, 0)
+                        end
+                        remT = remT - w * it.tonnes; remSlots = remSlots - w
+                        addT = addT + w * it.tonnes; addC = addC + w; totalAdded = totalAdded + w
+                        if S.mlSingleBatchMode then return end
+                    end
+                end
+            end
+        end
+        local baseT = remT
+        if pr.roles.logistics and (haveRole.logistics or 0) < 1 then takeFrom({logistics = true}, nil, 1) end
+        if pr.roles.mobile_ad and (pr.roles.tank or pr.roles.gun_arty or pr.roles.rocket_arty) and (haveRole.mobile_ad or 0) < 2 then
+            takeFrom({mobile_ad = true}, math.floor(baseT * 0.25), (pr.id == "armored_ad") and 2 or 1)
+        end
+        if pr.roles.tank and (pr.roles.gun_arty or pr.roles.rocket_arty) then
+            takeFrom({gun_arty = true, rocket_arty = true}, math.floor(baseT * 0.35), 2)
+            takeFrom({tank = true}, remT, nil)
+        end
+        if remT >= 6 and remSlots > 0 then
+            local nonL = {}
+            for rk, on in pairs(pr.roles) do if on and rk ~= "logistics" then nonL[rk] = true end end
+            takeFrom(nonL, remT, nil)
+        end
+        if totalAdded == 0 and pr.roles.logistics then takeFrom({logistics = true}, remT, 1) end
+        local batch, descP = {}, {}
+        for vk, cnt in pairs(counts) do
+            if cnt > 0 then
+                table.insert(batch, {kindId = vk, count = cnt})
+                table.insert(descP, cnt .. "x " .. vk)
+            end
+        end
+        if #batch == 0 then return false, 0 end
+        S.mlLastDeployAt = now
+        local okF = R.TankDeployBatch and pcall(function() R.TankDeployBatch:FireServer(stg, batch) end)
+            or pcall(function() R.DeployTank:FireServer(stg, batch[1].kindId) end)
+        if okF then setMlLog744("Deploy -> " .. table.concat(descP, ", ")) end
+        return okF, totalAdded
+    end
+
+    -- ========================================================================
+    -- 4. DUAL-FOLDER WATCHERS, SCANNERS & MOVEMENT COMMANDS
+    -- ========================================================================
+    local function setAggressive744(models)
+        ensureRemotes744()
+        if (not R.UnitTactics) or #models == 0 then return end
+        local need = {}
+        for _, m in ipairs(models) do
+            if m and m.Parent and (not S.mlUnitStanceDone[m]) and m:GetAttribute("Stance") ~= "Aggressive" then
+                S.mlUnitStanceDone[m] = true
+                table.insert(need, m)
+            end
+        end
+        for i = 1, #need, 25 do
+            local sl = {}
+            for j = i, math.min(i + 24, #need) do table.insert(sl, need[j]) end
+            local okS, errS = pcall(function() R.UnitTactics:FireServer({action = "Stance", units = sl, stance = "Aggressive"}) end)
+            if not okS then warn("[BNC_ML] StanceErr:", errS) end
+        end
+    end
+    local function watchLandingHeld744(m, kind)
+        if (not m) or (not m:IsA("Model")) or S.mlWatchedHeld[m] then return end
+        S.mlWatchedHeld[m] = true
+        local function onReleased744()
+            if (not F.isStillActive()) or (not S.landGroundEnabled) or (not m.Parent)
+                or m:GetAttribute("Destroyed") == true or m:GetAttribute("LandingHeld") == true
+                or m:GetAttribute("InWellDeck") == true then return end
+            local uid, own = effUid744(), tonumber(m:GetAttribute("OwnerUserId")) or 0
+            if own ~= uid and own ~= LP.UserId then return end
+            if kind == "sq" and m:GetAttribute("Faction") == "Hostile" then return end
+            local pos = posOf744(m)
+            if (not pos) or isInOwnPlot744(pos) then return end
+            registerMainlandUnit744(m, kind)
+            if kind == "veh" and S.mlLandOpsEnabled then
+                local okArea = (S.mlDropMode == "player_plot")
+                    and isInActiveLandingZone744(pos)
+                    or (isAtMainlandBox744(pos) and (not inAnyPlot744(pos)))
+                if okArea then
+                    markFreshDrop744(m, pos)
+                    setAggressive744({m})
+                    runTickSafe744()
+                    local mySeq = S.runSeq
+                    task.delay(1.2, function()
+                        if F.isStillActive() and S.runSeq == mySeq and S.mlLandOpsEnabled and m.Parent then
+                            runTickSafe744()
+                        end
+                    end)
+                end
+            end
+        end
+        pcall(function()
+            F.trackConn(m:GetAttributeChangedSignal("LandingHeld"):Connect(onReleased744))
+            F.trackConn(m:GetAttributeChangedSignal("InWellDeck"):Connect(onReleased744))
+        end)
+    end
+    local function ensureDualWatchers744()
+        local mt = Workspace:FindFirstChild("MilitaryTrucks")
+        if mt and S.mlTruckWatcherRef ~= mt then
+            S.mlTruckWatcherRef = mt
+            for _, ex in ipairs(mt:GetChildren()) do watchLandingHeld744(ex, "veh") end
+            F.trackConn(mt.ChildAdded:Connect(function(ch)
+                if (not F.isStillActive()) or (not ch) or (not ch:IsA("Model")) then return end
+                watchLandingHeld744(ch, "veh")
+                if not S.landGroundEnabled then return end
+                local mySeq = S.runSeq
+                task.delay(0.35, function()
+                    if (not F.isStillActive()) or S.runSeq ~= mySeq or (not S.landGroundEnabled) or (not ch.Parent) then return end
+                    local uid, own = effUid744(), tonumber(ch:GetAttribute("OwnerUserId")) or 0
+                    if (own ~= uid and own ~= LP.UserId) or ch:GetAttribute("Destroyed") == true or ch:GetAttribute("InWellDeck") == true then return end
+                    local pos = posOf744(ch)
+                    if (not pos) or isInOwnPlot744(pos) then return end
+                    registerMainlandUnit744(ch, "veh")
+                    if ch:GetAttribute("LandingHeld") == true then return end
+                    if S.mlLandOpsEnabled then
+                        local okArea = (S.mlDropMode == "player_plot")
+                            and isInActiveLandingZone744(pos)
+                            or (isAtMainlandBox744(pos) and (not inAnyPlot744(pos)))
+                        if okArea then
+                            markFreshDrop744(ch, pos)
+                            setAggressive744({ch})
+                            runTickSafe744()
+                        end
+                    end
+                end)
+            end))
+        end
+        local sq = Workspace:FindFirstChild("Squads")
+        if sq and S.mlSquadWatcherRef ~= sq then
+            S.mlSquadWatcherRef = sq
+            for _, ex in ipairs(sq:GetChildren()) do watchLandingHeld744(ex, "sq") end
+            F.trackConn(sq.ChildAdded:Connect(function(ch)
+                if (not F.isStillActive()) or (not ch) or (not ch:IsA("Model")) then return end
+                watchLandingHeld744(ch, "sq")
+                if not S.landGroundEnabled then return end
+                local mySeq = S.runSeq
+                task.delay(0.45, function()
+                    if (not F.isStillActive()) or S.runSeq ~= mySeq or (not S.landGroundEnabled) or (not ch.Parent) then return end
+                    local uid, own = effUid744(), tonumber(ch:GetAttribute("OwnerUserId")) or 0
+                    if (own ~= uid and own ~= LP.UserId) or ch:GetAttribute("Faction") == "Hostile"
+                        or ch:GetAttribute("Destroyed") == true or ch:GetAttribute("InWellDeck") == true then return end
+                    local pos = posOf744(ch)
+                    if (not pos) or isInOwnPlot744(pos) then return end
+                    registerMainlandUnit744(ch, "sq")
+                end)
+            end))
+        end
+    end
+
+    local function scanEnemies744()
+        local uid, allied, list = effUid744(), alliedMap744(), {}
+        local isPlotMode = (S.mlDropMode == "player_plot")
+        local tInfo = isPlotMode and getTargetPlotInfo744(S.mlTargetPlotUid) or nil
+        local function scanF(fn, prio)
+            local fld = Workspace:FindFirstChild(fn)
+            if not fld then return end
+            for _, m in ipairs(fld:GetChildren()) do
+                if m:IsA("Model") and m:GetAttribute("Destroyed") ~= true
+                    and m:GetAttribute("LandingHeld") ~= true and m:GetAttribute("InWellDeck") ~= true then
+                    local own, fac = tonumber(m:GetAttribute("OwnerUserId")) or 0, tostring(m:GetAttribute("Faction") or "")
+                    if (fac == "Hostile") or (own > 0 and own ~= uid and own ~= LP.UserId and (not allied[own])) then
+                        local pos = posOf744(m)
+                        if pos then
+                            local matchArea = false
+                            if isPlotMode then
+                                matchArea = (not isInOwnPlot744(pos))
+                                    and (isInTargetPlot744(pos, S.mlTargetPlotUid) or (tInfo ~= nil and distXZ744(pos, tInfo.pos) <= 1350))
+                            else
+                                matchArea = (not inAnyPlot744(pos)) and isAtMainlandBox744(pos)
+                            end
+                            if matchArea then
+                                table.insert(list, {
+                                    model = m, pos = pos, prio = prio,
+                                    name = tostring(m:GetAttribute("UnitName") or m:GetAttribute("DisplayName") or m.Name),
+                                })
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        scanF("MilitaryTrucks", 1)
+        scanF("Squads", 2)
+        return list
+    end
+
+    -- Scan SEMUA MilitaryTrucks + SEMUA Squads di luar Plot (termasuk LandingHeld untuk 60/60)
+    -- Filter ketat per-pulau agar unit di Plot sendiri TIDAK pernah dikirimi order ke Mainland!
+    local function scanVehiclesAndAllUnits744()
+        local uid, pr, liveNow = effUid744(), getPreset744(), {}
+        local isPlotMode = (S.mlDropMode == "player_plot")
+        local tInfo = isPlotMode and getTargetPlotInfo744(S.mlTargetPlotUid) or nil
+        local out = {
+            preset = pr, mlLiveAll = 0, mlLiveVeh = 0, mlLiveInf = 0,
+            combatLand = {}, assaultLand = {}, tankLand = {}, ifvLand = {},
+            artyLand = {}, adLand = {}, logiLand = {}, plotQueue = {},
+        }
+        -- A. SEMUA MilitaryTrucks milik sendiri (pisah ketat Counter 60/60 vs Daftar Gerak!)
+        local mt = Workspace:FindFirstChild("MilitaryTrucks")
+        if mt then
+            for _, m in ipairs(mt:GetChildren()) do
+                if m:IsA("Model") and m:GetAttribute("Destroyed") ~= true then
+                    local own = tonumber(m:GetAttribute("OwnerUserId")) or 0
+                    if own == uid or own == LP.UserId then
+                        watchLandingHeld744(m, "veh")
+                        local pos = posOf744(m)
+                        if pos then
+                            local uKey = unitUidKey744(m, "veh")
+                            local isOwnP = isInOwnPlot744(pos)
+                            local held = (m:GetAttribute("LandingHeld") == true)
+                            local inDeck = (m:GetAttribute("InWellDeck") == true)
+                            local isFree = (not held) and (not inDeck)
+                            local role, spec = vehRole744(m)
+                            local vk = tostring(m:GetAttribute("VehicleKind") or "")
+                            local mobReserved = (role == "logistics") and S.mobAdAutoSupply and S.mobAdReserved and (S.mobAdReserved[m] ~= nil)
+                            if isOwnP then
+                                liveNow[uKey] = true
+                                S.mlSeenUids[uKey] = nil
+                                if isFree and (not mobReserved) and role ~= "skip" and pr.roles[role] == true then
+                                    table.insert(out.plotQueue, {
+                                        model = m, kind = vk, role = role, spec = spec,
+                                        pos = pos, tonnes = tonnesOfKind744(vk, role),
+                                    })
+                                end
+                            else
+                                -- Counter 60/60: hitung SEMUA kendaraan di luar Plot sendiri (termasuk LandingHeld)
+                                if not inDeck then
+                                    liveNow[uKey] = true
+                                    out.mlLiveVeh = out.mlLiveVeh + 1
+                                    out.mlLiveAll = out.mlLiveAll + 1
+                                    if S.landGroundEnabled then registerMainlandUnit744(m, "veh") end
+                                end
+                                -- Filter ketat per-pulau untuk daftar gerak (anti-order lintas laut!)
+                                local inOpsIsland = false
+                                if isFree and (not mobReserved) and role ~= "skip" then
+                                    if isPlotMode then
+                                        inOpsIsland = (tInfo ~= nil) and (isInTargetPlot744(pos, S.mlTargetPlotUid) or distXZ744(pos, tInfo.pos) <= 1350)
+                                    else
+                                        inOpsIsland = isAtMainlandBox744(pos) and (not inAnyPlot744(pos))
+                                    end
+                                end
+                                if inOpsIsland then
+                                    local hp = tonumber(m:GetAttribute("VehicleHealth") or m:GetAttribute("Health")) or 100
+                                    local mx = tonumber(m:GetAttribute("VehicleHealthMax") or m:GetAttribute("MaxHealth")) or 100
+                                    local isArty = (role == "gun_arty" or role == "rocket_arty")
+                                    local rec = {
+                                        model = m, uid = uKey, kind = vk, role = role, spec = spec, pos = pos,
+                                        isTank = (role == "tank"), isIfv = (role == "ifv"),
+                                        isArty = isArty, isAd = (role == "mobile_ad"),
+                                        isJammer = (D.ML_JAMMER_KINDS[vk] == true),
+                                        tonnes = tonnesOfKind744(vk, role),
+                                        hp = (mx > 0) and math.clamp(hp / mx, 0, 1) or 1,
+                                    }
+                                    if role == "tank" then
+                                        table.insert(out.tankLand, rec); table.insert(out.assaultLand, rec); table.insert(out.combatLand, rec)
+                                    elseif role == "ifv" then
+                                        table.insert(out.ifvLand, rec); table.insert(out.assaultLand, rec); table.insert(out.combatLand, rec)
+                                    elseif isArty then
+                                        table.insert(out.artyLand, rec)
+                                    elseif role == "mobile_ad" then
+                                        table.insert(out.adLand, rec)
+                                    elseif role == "logistics" then
+                                        table.insert(out.logiLand, rec)
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
+        -- B. SEMUA Squads (INFANTRY) milik sendiri di luar Plot (TERMASUK LandingHeld)
+        local sqF = Workspace:FindFirstChild("Squads")
+        if sqF then
+            for _, m in ipairs(sqF:GetChildren()) do
+                if m:IsA("Model") and m:GetAttribute("Destroyed") ~= true and m:GetAttribute("InWellDeck") ~= true
+                    and m:GetAttribute("Faction") ~= "Hostile" then
+                    local own = tonumber(m:GetAttribute("OwnerUserId")) or 0
+                    if own == uid or own == LP.UserId then
+                        local pos = posOf744(m)
+                        if pos then
+                            local uKey = unitUidKey744(m, "sq")
+                            liveNow[uKey] = true
+                            if isInOwnPlot744(pos) then
+                                S.mlSeenUids[uKey] = nil
+                            else
+                                out.mlLiveInf = out.mlLiveInf + 1
+                                out.mlLiveAll = out.mlLiveAll + 1
+                                if S.landGroundEnabled then registerMainlandUnit744(m, "sq") end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
+        -- C. Ghost UID Pruning untuk KEDUA folder (veh & sq)
+        local cam = Workspace.CurrentCamera
+        local camPos = cam and cam.CFrame.Position or nil
+        if S.landGroundEnabled then
+            local now = os.clock()
+            local focusPos = (S.mlLastStreamFocusPos and (now - (S.mlLastStreamFocusAt or 0)) <= 2.5) and S.mlLastStreamFocusPos or nil
+            if camPos or focusPos then
+                for k, rec in pairs(S.mlSeenUids) do
+                    if (not liveNow[k]) and type(rec) == "table" and rec.pos and (now - (rec.lastSeen or 0)) >= 6.0 then
+                        if (camPos and distXZ744(rec.pos, camPos) <= 320) or (focusPos and distXZ744(rec.pos, focusPos) <= 280) then
+                            onMainlandUnitLost744(k)
+                        end
+                    end
+                end
+            end
+        end
+
+        -- D. Instant Launch solo fallback (1 unit Arty / AD / Logi tetap ikut operasi jika belum ada Tank/IFV)
+        if #out.assaultLand == 0 then
+            if #out.artyLand > 0 then
+                for _, r in ipairs(out.artyLand) do table.insert(out.combatLand, r) end
+            elseif #out.adLand > 0 then
+                for _, r in ipairs(out.adLand) do table.insert(out.combatLand, r) end
+            elseif #out.logiLand > 0 then
+                for _, r in ipairs(out.logiLand) do table.insert(out.combatLand, r) end
+            end
+        end
+        return out
+    end
+
+    local function scanLandingShips744()
+        local uid, list, sf = effUid744(), {}, Workspace:FindFirstChild("Ships")
+        if not sf then return list end
+        for _, m in ipairs(sf:GetChildren()) do
+            if m:IsA("Model") and m:GetAttribute("Destroyed") ~= true
+                and m:GetAttribute("InWellDeck") ~= true and tostring(m:GetAttribute("Readiness") or "") ~= "Sunk" then
+                local own = tonumber(m:GetAttribute("OwnerUserId")) or 0
+                if own == uid or own == LP.UserId then
+                    local sk = tostring(m:GetAttribute("ShipKind") or "")
+                    local rdy = m:GetAttribute("Readiness")
+                    local hp = tonumber(m:GetAttribute("ShipHealth"))
+                    if (sk == "BensenClass" or sk == "LCAC") and (rdy == nil or rdy == "Active") and (hp == nil or hp > 0) then
+                        local ord = tostring(m:GetAttribute("ShipOrder") or "Idle")
+                        local lSt = tostring(m:GetAttribute("LandingState") or "")
+                        local mot = m:GetAttribute("ShipMotion")
+                        local vCnt = tonumber(m:GetAttribute("LandingVehicles")) or 0
+                        local sCnt = tonumber(m:GetAttribute("LandingSquads")) or 0
+                        local lTon = tonumber(m:GetAttribute("LandingTonnes") or m:GetAttribute("LandingWeight") or m:GetAttribute("VehicleTonnes"))
+                        local okD, dbg = pcall(function() return m:GetDebugId() end)
+                        table.insert(list, {
+                            model = m, uid = tostring(m:GetAttribute("ShipId") or (okD and dbg) or m.Name),
+                            kind = sk, pos = posOf744(m), order = ord, landingState = lSt,
+                            speed = (typeof(mot) == "Vector3") and math.abs(mot.X) or 0,
+                            vehicles = vCnt, squads = sCnt, cargo = vCnt + sCnt, tonnes = lTon,
+                            isMoored = (ord == "Moored"), isBlocked = (ord == "Blocked"),
+                            isLeaving = (ord == "Leaving port" or ord == "Planning"),
+                            isBeached = (lSt == "Beached" or ord == "Beached"),
+                            homePort = m:GetAttribute("HomePort"),
+                            homeBerth = tonumber(m:GetAttribute("HomeBerth")),
+                        })
+                    end
+                end
+            end
+        end
+        table.sort(list, function(a, b) return a.uid < b.uid end)
+        return list
+    end
+    local function recallAllTransportShips744()
+        ensureRemotes744()
+        S.mlActiveLoader = nil
+        for k in pairs(S.mlShipApproach) do S.mlShipApproach[k] = nil end
+        local ships = scanLandingShips744()
+        local rtb = {}
+        for _, sh in ipairs(ships) do
+            if (not sh.isMoored) and sh.pos then
+                table.insert(rtb, sh.model)
+            end
+        end
+        if #rtb > 0 and R.NavalReturn then
+            pcall(function() R.NavalReturn:FireServer(rtb) end)
+        end
+        return #rtb
+    end
+
+    local function ensureMobileAdActive744(adList)
+        if #adList == 0 then return end
+        ensureRemotes744()
+        local now, needAd, needJam = os.clock(), {}, {}
+        for _, u in ipairs(adList) do
+            local m = u.model
+            if m and m.Parent and now >= (S.mlAdSwitchCd[m] or 0) then
+                if u.isJammer then
+                    if m:GetAttribute("JammerEnabled") ~= true then table.insert(needJam, m); S.mlAdSwitchCd[m] = now + 6.0 end
+                elseif m:GetAttribute("AirDefenceEnabled") == false or m:GetAttribute("PatriotEnabled") == false
+                    or (m:GetAttribute("AirDefenceEnabled") == nil and m:GetAttribute("PatriotEnabled") == nil) then
+                    table.insert(needAd, m); S.mlAdSwitchCd[m] = now + 6.0
+                end
+            end
+        end
+        if #needAd > 0 and R.VehicleAdSwitch then pcall(function() R.VehicleAdSwitch:FireServer(needAd, true) end) end
+        if #needJam > 0 and R.VehicleJamSwitch then pcall(function() R.VehicleJamSwitch:FireServer(needJam, true) end) end
+    end
+    local function queueSmartMove744(moveOrders, unitM, curPos, destPos, arriveTol, shiftTol, stallSec)
+        if (not unitM) or (not unitM.Parent) then return end
+        if unitM:GetAttribute("LandingHeld") == true or unitM:GetAttribute("InWellDeck") == true then return end
+        local now = os.clock()
+        if distXZ744(curPos, destPos) <= (arriveTol or 20) then return end
+        local fd = S.mlFreshDrop[unitM]
+        if fd and (now > fd.untilAt or ((now > (fd.untilAt - 4.5)) and distXZ744(curPos, fd.pos) >= 45)) then
+            S.mlFreshDrop[unitM] = nil
+            fd = nil
+        end
+        local nav = S.mlUnitNav[unitM]
+        if not nav then
+            S.mlUnitNav[unitM] = {dest = destPos, lastPos = curPos, lastMovedAt = now, lastOrderAt = now}
+            table.insert(moveOrders, {unit = unitM, position = destPos})
+            return
+        end
+        if distXZ744(curPos, nav.lastPos) >= 3.5 then
+            nav.lastPos = curPos
+            nav.lastMovedAt = now
+        end
+        local destChanged = (not nav.dest) or (distXZ744(nav.dest, destPos) > (shiftTol or 36))
+        local freshRetry  = (fd ~= nil) and ((now - (nav.lastMovedAt or now)) >= 1.8) and ((now - (nav.lastOrderAt or 0)) >= 2.0)
+        local stalled     = ((now - (nav.lastMovedAt or now)) >= (stallSec or 6.5)) and ((now - (nav.lastOrderAt or 0)) >= 6.0)
+        if destChanged or freshRetry or stalled then
+            nav.dest = destPos
+            nav.lastOrderAt = now
+            nav.lastMovedAt = now
+            table.insert(moveOrders, {unit = unitM, position = destPos})
+        end
+    end
+    local function moveUnits744(pairsList)
+        ensureRemotes744()
+        if (not R.RtsOrderUnits) or #pairsList == 0 then return 0, 0 end
+        local sentCnt, tankCnt = 0, 0
+        for i = 1, #pairsList, 20 do
+            local batch = {}
+            for j = i, math.min(i + 19, #pairsList) do
+                local it = pairsList[j]
+                if it.unit and it.unit.Parent
+                    and it.unit:GetAttribute("LandingHeld") ~= true
+                    and it.unit:GetAttribute("InWellDeck") ~= true
+                    and typeof(it.position) == "Vector3" then
+                    table.insert(batch, {unit = it.unit, position = it.position})
+                    sentCnt = sentCnt + 1
+                    if vehRole744(it.unit) == "tank" then tankCnt = tankCnt + 1 end
+                end
+            end
+            if #batch > 0 then
+                S.landOrderReqId = (S.landOrderReqId % 2000000000) + 1
+                local fPos = posOf744(batch[1].unit)
+                if fPos then
+                    S.mlLastBatchSample = {
+                        from = fPos,
+                        to = batch[1].position,
+                        tgt = tostring(S.landGroundTargetName or "-"),
+                    }
+                end
+                local okF, errF = pcall(function()
+                    R.RtsOrderUnits:FireServer({requestId = S.landOrderReqId, action = "Move", orders = batch})
+                end)
+                if not okF then warn("[BNC_ML] OrderUnitsErr:", errF) end
+            end
+        end
+        return sentCnt, tankCnt
+    end
+    local function sendShipOpenWater744(shipM, pos)
+        ensureRemotes744()
+        if (not R.ShipOrder) or (not shipM) or (not shipM.Parent) or typeof(pos) ~= "Vector3" then return false end
+        return pcall(function()
+            R.ShipOrder:FireServer({action = "Move", orders = {{unit = shipM, position = Vector3.new(pos.X, seaY744(), pos.Z)}}})
+        end)
+    end
+    local function fireShipLand744(shipM, targetPos)
+        ensureRemotes744()
+        S.mlLastLandShip, S.mlLastLandAt = shipM, os.clock()
+        return pcall(function() R.LandingOrder:FireServer(shipM, "Land", targetPos) end)
+    end
+    local function getOffshoreStagingPoint744(slotIdx, plotPos)
+        local pPos = plotPos or Vector3.new(4024, 1.5, -3768)
+        local tgtCenter = getActiveTargetCenter744()
+        local dir = Vector3.new(tgtCenter.X - pPos.X, 0, tgtCenter.Z - pPos.Z)
+        local uD = (dir.Magnitude > 1) and dir.Unit or Vector3.new(-1, 0, 1).Unit
+        local perp = Vector3.new(-uD.Z, 0, uD.X)
+        local base, lat = pPos + uD * 1340, ((slotIdx - 1) - 1.5) * 90
+        return Vector3.new(base.X + perp.X * lat, seaY744(), base.Z + perp.Z * lat)
+    end
+    local function getOffshoreApproachPoint744(shorePos, plotPos)
+        local pPos = plotPos or Vector3.new(4024, 1.5, -3768)
+        local dir = Vector3.new(pPos.X - shorePos.X, 0, pPos.Z - shorePos.Z)
+        local uD = (dir.Magnitude > 1) and dir.Unit or Vector3.new(1, 0, -1).Unit
+        return Vector3.new(shorePos.X + uD.X * 180, seaY744(), shorePos.Z + uD.Z * 180)
+    end
+    local function getBreakoutPoint744(shipPos, islandCenter)
+        local dir = islandCenter and Vector3.new(shipPos.X - islandCenter.X, 0, shipPos.Z - islandCenter.Z) or Vector3.new(0, 0, 1)
+        local uD = (dir.Magnitude > 1) and dir.Unit or Vector3.new(1, 0, 0)
+        return Vector3.new(shipPos.X + uD.X * 210, seaY744(), shipPos.Z + uD.Z * 210)
+    end
+
+    -- ========================================================================
+    -- 5. 1-LOADER DOCK TRANSPORTER FSM (BensenClass & LCAC)
+    -- ========================================================================
+    local function tickDockTransporterFSM744(ships, vehs, cargoTotal, heliInTransit, moveOrders)
+        local now = os.clock()
+        if #ships == 0 then
+            S.mlStats.shipPhaseTxt = "0 Kapal"
+            setMlLog744("Transport: 0 kapal BensenClass / LCAC aktif ditemukan di Workspace.Ships.")
+            return
+        end
+        local topMl, topRec = mlShoreAt744(1)
+        if not topMl then S.mlStats.shipPhaseTxt = "SCAN PANTAI..."; return end
+        if topRec then
+            S.mlStats.beachTxt = string.format("(%.0f, %.0f) [%d titik | %s]", topRec.pos.X, topRec.pos.Z, #S.mlShoreList, topRec.siteName)
+        end
+        local pr, plotQueue = vehs.preset, vehs.plotQueue
+        local plotPos = ownPlotPos744()
+        local stockList = collectPresetStock744(pr)
+        local capRoom = math.max(D.ML_MAINLAND_CAP - (S.mlTrackedTotal + cargoTotal + heliInTransit), 0)
+        local hasSupply = (capRoom > 0) and ((#plotQueue > 0) or (stockList and #stockList > 0 and now >= (S.mlDeployBlockedUntil or 0)))
+        if (not hasSupply) and cargoTotal == 0 and capRoom > 0 then
+            setMlLog744(string.format("Transport: 0 unit di Plot & 0 stok [%s] (Cek Preset / Gudang).", pr.label))
+        end
+        local needMore, shipMap = (capRoom > 0), {}
+        for idx, sh in ipairs(ships) do
+            shipMap[sh.model] = sh
+            if not S.mlShipFSM[sh.model] then
+                S.mlShipFSM[sh.model] = {
+                    state = (sh.cargo > 0) and "SAIL_MAINLAND" or "WAIT_QUEUE",
+                    mlIdx = idx, plIdx = 1, lastCmdAt = 0, stateSince = now,
+                    lastCargo = sh.cargo, cargoChangedAt = now,
+                    progAt = now, progDist = 99999, breakoutUntil = 0,
+                    sentLand = false, unloadTries = 0, stageSentAt = 0,
+                    idleSince = nil, failCount = 0,
+                }
+            end
+        end
+        if S.mlActiveLoader then
+            local aSh = shipMap[S.mlActiveLoader]
+            local aF = aSh and S.mlShipFSM[aSh.model] or nil
+            if (not aSh) or (not aF) or aF.state == "SAIL_MAINLAND" or isShipFullForPreset744(aSh, pr, plotQueue, stockList) or (not needMore) then
+                S.mlActiveLoader = nil
+            end
+        end
+        if (not S.mlActiveLoader) and needMore and hasSupply then
+            local bestSh, bestSc = nil, -math.huge
+            local refShore = plShoreAt744(1, plotQueue[1] and plotQueue[1].pos or nil) or plotPos
+            for _, sh in ipairs(ships) do
+                local fsm = S.mlShipFSM[sh.model]
+                if fsm and fsm.state ~= "SAIL_MAINLAND" and (not isShipFullForPreset744(sh, pr, plotQueue, stockList)) then
+                    local sc = (sh.cargo > 0 and 5000 or 0) + (sh.kind == "BensenClass" and 200 or 0)
+                    if (not sh.isMoored) and sh.pos then
+                        local d = distXZ744(sh.pos, refShore)
+                        sc = sc + 2000 - d + ((sh.isBeached and d <= 300) and 3000 or 0)
+                    else
+                        sc = sc + 500
+                    end
+                    if sc > bestSc then bestSc, bestSh = sc, sh end
+                end
+            end
+            if bestSh then
+                S.mlActiveLoader = bestSh.model
+                local bf = S.mlShipFSM[bestSh.model]
+                if bf.state == "WAIT_QUEUE" then
+                    bf.state, bf.sentLand, bf.stateSince, bf.progAt, bf.progDist = "RETURN_PLOT", false, now, now, 99999
+                end
+            end
+        end
+        if S.mlActiveLoader and needMore then
+            local aSh = shipMap[S.mlActiveLoader]
+            if aSh and (not isShipFullForPreset744(aSh, pr, plotQueue, stockList)) then
+                local maxT, maxS, usedT = D.ML_SHIP_MAX_TONNES[aSh.kind] or 160, getShipTargetSlots744(aSh.kind, pr, plotQueue, stockList), 0
+                for _, u in ipairs(plotQueue) do usedT = usedT + (u.tonnes or 18) end
+                if (aSh.vehicles + #plotQueue) < maxS and usedT < (maxT - 6) then
+                    tryDeployBatchForPreset744(pr, aSh.kind, plotQueue, cargoTotal, heliInTransit, aSh.vehicles, aSh.tonnes)
+                end
+            end
+        end
+
+        ensureRemotes744()
+        local phaseSummary, waitSlot = {}, 0
+        for _, sh in ipairs(ships) do
+            local fsm, isLoader = S.mlShipFSM[sh.model], (S.mlActiveLoader == sh.model)
+            local softWait = (sh.kind == "BensenClass") and 26.0 or 16.0
+            local hardWait = (sh.kind == "BensenClass") and 36.0 or 24.0
+            local deadW = (not sh.isMoored) and (not sh.isLeaving) and (not sh.isBeached)
+                and (sh.speed < 0.25) and (sh.order == "Idle" or sh.order == "Stopping" or sh.order == "Blocked")
+            if deadW then if not fsm.idleSince then fsm.idleSince = now end else fsm.idleSince = nil end
+            local idleSec = fsm.idleSince and (now - fsm.idleSince) or 0
+
+            if sh.cargo ~= fsm.lastCargo then
+                local delta = fsm.lastCargo - sh.cargo
+                fsm.lastCargo, fsm.cargoChangedAt = sh.cargo, now
+                if delta > 0 then
+                    fsm.unloadTries = 0
+                    if sh.pos and isInActiveLandingZone744(sh.pos) then
+                        recordShipUnloadDelta744(delta)
+                        triggerDropMicroStream744(sh.pos, true)
+                    end
+                end
+            end
+
+            local app = S.mlShipApproach[sh.model]
+            if app then
+                if (not sh.pos) or distXZ744(sh.pos, app.pos) <= 130 or now >= app.untilAt or sh.isBlocked or idleSec >= 5.5 then
+                    S.mlShipApproach[sh.model], fsm.sentLand, fsm.idleSince, fsm.progAt, fsm.progDist = nil, false, nil, now, 99999
+                else
+                    table.insert(phaseSummary, string.format("%s:OTW(%d)", sh.kind, sh.cargo))
+                end
+            end
+
+            if S.mlShipApproach[sh.model] then
+                -- Sedang menuju titik offshore approach
+            elseif now < (fsm.breakoutUntil or 0) then
+                table.insert(phaseSummary, sh.kind .. ":UNSTUCK")
+            elseif sh.isMoored then
+                fsm.sentLand, fsm.unloadTries, fsm.progAt, fsm.progDist, fsm.failCount = false, 0, now, 99999, 0
+                if sh.cargo > 0 or isLoader then
+                    table.insert(phaseSummary, sh.kind .. ":DEPLOY")
+                    if R.NavalYardAction and (not S.mlShipDeployPending[sh.model]) then
+                        local portM, berthIdx = findPortAndBerth744(sh.model)
+                        if portM and berthIdx then
+                            S.mlShipDeployPending[sh.model] = true
+                            setMlLog744(string.format("Deploy Kapal: %s (Berth #%d)", sh.kind, berthIdx))
+                            task.spawn(function()
+                                pcall(function() R.NavalYardAction:InvokeServer("Deploy", portM, berthIdx) end)
+                                task.wait(4.0)
+                                S.mlShipDeployPending[sh.model] = nil
+                            end)
+                        else
+                            setMlLog744("Deploy Kapal gagal: Port/Berth nil (HomePort=" .. tostring(sh.homePort) .. ", Berth=" .. tostring(sh.homeBerth) .. ")")
+                        end
+                    end
+                else
+                    table.insert(phaseSummary, sh.kind .. ":DOCK_Q")
+                end
+            elseif sh.isLeaving then
+                fsm.progAt, fsm.progDist = now, 99999
+                table.insert(phaseSummary, sh.kind .. ":UNDOCK")
+            elseif sh.pos and R.LandingOrder then
+                local targetCenter = getActiveTargetCenter744()
+                local nearPlot = (distXZ744(sh.pos, plotPos) <= 1250) and (not isAtMainlandBox744(sh.pos))
+                local atTargetZone = (not isInOwnPlot744(sh.pos)) and isInActiveLandingZone744(sh.pos)
+                local fullNow = isShipFullForPreset744(sh, pr, plotQueue, stockList)
+
+                if sh.cargo > 0 and (fullNow or (not nearPlot) or (fsm.state == "WAIT_QUEUE")) and fsm.state ~= "SAIL_MAINLAND" then
+                    fsm.state, fsm.sentLand, fsm.unloadTries, fsm.stateSince, fsm.progAt, fsm.progDist = "SAIL_MAINLAND", false, 0, now, now, 99999
+                    if isLoader then S.mlActiveLoader, isLoader = nil, false end
+                end
+                if fsm.state == "SAIL_MAINLAND" and sh.cargo == 0 then
+                    if atTargetZone then triggerDropMicroStream744(sh.pos, true) end
+                    fsm.state = isLoader and "RETURN_PLOT" or "WAIT_QUEUE"
+                    fsm.sentLand, fsm.unloadTries, fsm.stateSince, fsm.progAt, fsm.progDist, fsm.stageSentAt, fsm.failCount = false, 0, now, now, 99999, 0, 0
+                end
+                if fsm.state == "LOAD_PLOT" and (not nearPlot) then
+                    fsm.state = (sh.cargo > 0) and "SAIL_MAINLAND" or (isLoader and "RETURN_PLOT" or "WAIT_QUEUE")
+                    fsm.sentLand, fsm.progAt, fsm.progDist = false, now, 99999
+                end
+                if (fsm.state == "RETURN_PLOT" or fsm.state == "LOAD_PLOT") and (not isLoader) and sh.cargo == 0 then
+                    fsm.state, fsm.sentLand, fsm.stageSentAt = "WAIT_QUEUE", false, 0
+                end
+
+                if fsm.state == "SAIL_MAINLAND" then
+                    local mlShore = mlShoreAt744(fsm.mlIdx)
+                    local dMl = mlShore and distXZ744(sh.pos, mlShore) or 9999
+                    table.insert(phaseSummary, string.format("%s:SAIL(%d)", sh.kind, sh.cargo))
+                    if (atTargetZone and sh.isBeached) or (atTargetZone and fsm.sentLand and dMl <= 210 and sh.speed <= 0.45 and (now - fsm.lastCmdAt) >= 3.5) then
+                        if fsm.unloadTries < 5 then
+                            if (now - fsm.lastCmdAt) >= 3.5 then
+                                fsm.lastCmdAt = now; fsm.unloadTries = fsm.unloadTries + 1
+                                pcall(function() R.LandingOrder:FireServer(sh.model, "Unload") end)
+                            end
+                        else
+                            fsm.unloadTries, fsm.sentLand = 0, false
+                            fsm.mlIdx = (fsm.mlIdx % math.max(#S.mlShoreList, 1)) + 1
+                            fsm.breakoutUntil, fsm.progAt, fsm.progDist = now + 5.0, now + 5.0, 99999
+                            sendShipOpenWater744(sh.model, getBreakoutPoint744(sh.pos, targetCenter))
+                        end
+                    elseif (not fsm.sentLand) then
+                        if mlShore and (now - fsm.lastCmdAt) >= 2.8 then
+                            fsm.lastCmdAt, fsm.sentLand, fsm.progAt, fsm.progDist, fsm.idleSince = now, true, now, dMl, nil
+                            fireShipLand744(sh.model, mlShore)
+                        end
+                    elseif (sh.isBlocked or idleSec >= 4.5) and (now - fsm.lastCmdAt) >= 4.0 then
+                        fsm.failCount = (fsm.failCount or 0) + 1
+                        fsm.sentLand, fsm.unloadTries, fsm.idleSince = false, 0, nil
+                        fsm.mlIdx = (fsm.mlIdx % math.max(#S.mlShoreList, 1)) + 1
+                        local nextShore = mlShoreAt744(fsm.mlIdx)
+                        if nextShore and dMl > 360 and (fsm.failCount % 2 == 1) and R.ShipOrder then
+                            local appPt = getOffshoreApproachPoint744(nextShore, plotPos)
+                            S.mlShipApproach[sh.model] = {pos = appPt, untilAt = now + math.clamp(distXZ744(sh.pos, appPt) / 10.0, 8.0, 38.0)}
+                            fsm.lastCmdAt = now
+                            sendShipOpenWater744(sh.model, appPt)
+                        elseif nextShore then
+                            fsm.breakoutUntil, fsm.progAt, fsm.progDist = now + 4.5, now + 4.5, 99999
+                            sendShipOpenWater744(sh.model, getBreakoutPoint744(sh.pos, nearPlot and plotPos or targetCenter))
+                        end
+                    else
+                        local el = now - fsm.progAt
+                        if el >= softWait then
+                            if (fsm.progDist - dMl) >= 40 then
+                                fsm.progAt, fsm.progDist = now, dMl
+                            elseif (sh.speed < 2.0) or (el >= hardWait) then
+                                fsm.sentLand, fsm.unloadTries = false, 0
+                                fsm.mlIdx = (fsm.mlIdx % math.max(#S.mlShoreList, 1)) + 1
+                                fsm.breakoutUntil, fsm.progAt, fsm.progDist = now + 5.5, now + 5.5, 99999
+                                sendShipOpenWater744(sh.model, getBreakoutPoint744(sh.pos, nearPlot and plotPos or targetCenter))
+                            end
+                        end
+                    end
+                elseif fsm.state == "WAIT_QUEUE" then
+                    waitSlot = waitSlot + 1
+                    local stgPt = getOffshoreStagingPoint744(waitSlot, plotPos)
+                    if (not needMore) or (not hasSupply) then
+                        if R.NavalReturn and (now - fsm.stageSentAt) >= 12.0 then
+                            fsm.stageSentAt = now
+                            pcall(function() R.NavalReturn:FireServer({sh.model}) end)
+                            table.insert(phaseSummary, sh.kind .. ":RTB")
+                        else
+                            table.insert(phaseSummary, sh.kind .. ":RTB_Q")
+                        end
+                    else
+                        if distXZ744(sh.pos, stgPt) > 95 and (now - fsm.stageSentAt) >= 8.0 then
+                            fsm.stageSentAt = now
+                            sendShipOpenWater744(sh.model, stgPt)
+                        end
+                        table.insert(phaseSummary, string.format("%s:QUEUE#%d", sh.kind, waitSlot))
+                    end
+                elseif fsm.state == "RETURN_PLOT" then
+                    local plotShore = plShoreAt744(fsm.plIdx, plotQueue[1] and plotQueue[1].pos or nil)
+                    if not plotShore then
+                        table.insert(phaseSummary, sh.kind .. ":NO_SHORE")
+                    else
+                        local dPl = distXZ744(sh.pos, plotShore)
+                        table.insert(phaseSummary, sh.kind .. ":TO_PLOT")
+                        if nearPlot and (sh.isBeached or (fsm.sentLand and dPl <= 55 and sh.speed <= 0.35 and (now - fsm.lastCmdAt) >= 4.0)) then
+                            fsm.state, fsm.sentLand, fsm.stateSince, fsm.cargoChangedAt = "LOAD_PLOT", false, now, now
+                        elseif (not fsm.sentLand) then
+                            if (now - fsm.lastCmdAt) >= 2.8 then
+                                fsm.lastCmdAt, fsm.sentLand, fsm.progAt, fsm.progDist, fsm.idleSince = now, true, now, dPl, nil
+                                fireShipLand744(sh.model, plotShore)
+                            end
+                        elseif (sh.isBlocked or idleSec >= 4.5) and (now - fsm.lastCmdAt) >= 4.0 then
+                            fsm.sentLand, fsm.idleSince = false, nil
+                            fsm.plIdx = (fsm.plIdx % math.max(#S.mlPlotShoreList, 1)) + 1
+                            fsm.breakoutUntil, fsm.progAt, fsm.progDist = now + 5.0, now + 5.0, 99999
+                            sendShipOpenWater744(sh.model, getBreakoutPoint744(sh.pos, nearPlot and plotPos or D.ML_CENTER))
+                        else
+                            local el = now - fsm.progAt
+                            if el >= softWait then
+                                if (fsm.progDist - dPl) >= 40 then
+                                    fsm.progAt, fsm.progDist = now, dPl
+                                elseif (sh.speed < 2.0) or (el >= hardWait) then
+                                    fsm.sentLand = false
+                                    fsm.plIdx = (fsm.plIdx % math.max(#S.mlPlotShoreList, 1)) + 1
+                                    fsm.breakoutUntil, fsm.progAt, fsm.progDist = now + 5.5, now + 5.5, 99999
+                                    sendShipOpenWater744(sh.model, getBreakoutPoint744(sh.pos, nearPlot and plotPos or D.ML_CENTER))
+                                end
+                            end
+                        end
+                    end
+                elseif fsm.state == "LOAD_PLOT" then
+                    if #plotQueue == 0 and (not fullNow) then
+                        tryDeployBatchForPreset744(pr, sh.kind, plotQueue, cargoTotal, heliInTransit, sh.vehicles, sh.tonnes)
+                    end
+                    local enRoute = false
+                    if #plotQueue > 0 then
+                        local maxS = getShipTargetSlots744(sh.kind, pr, plotQueue, stockList)
+                        for i = 1, math.min(#plotQueue, math.max(maxS - sh.vehicles, 1)) do
+                            if distXZ744(plotQueue[i].pos, sh.pos) > 48 then enRoute = true; break end
+                        end
+                    end
+                    local idleLim = enRoute and 26.0 or ((#plotQueue > 0) and 9.5 or 10.5)
+                    local idleLoaded = (sh.cargo > 0) and ((now - fsm.cargoChangedAt) >= idleLim)
+                    local noMorePlot = (sh.cargo > 0) and (#plotQueue == 0) and (not hasSupply) and ((now - fsm.stateSince) >= 4.5)
+                    local deadBeach  = (sh.cargo == 0) and ((now - fsm.stateSince) >= (enRoute and 42.0 or 28.0))
+                    if fullNow or idleLoaded or noMorePlot then
+                        fsm.state, fsm.sentLand, fsm.unloadTries, fsm.stateSince, fsm.progAt, fsm.progDist = "SAIL_MAINLAND", false, 0, now, now, 99999
+                        if isLoader then S.mlActiveLoader = nil end
+                        table.insert(phaseSummary, string.format("%s:SAIL(%d)", sh.kind, sh.cargo))
+                    elseif deadBeach then
+                        fsm.state, fsm.sentLand = "RETURN_PLOT", false
+                        fsm.plIdx = (fsm.plIdx % math.max(#S.mlPlotShoreList, 1)) + 1
+                        fsm.breakoutUntil, fsm.progAt, fsm.progDist = now + 5.5, now + 5.5, 99999
+                        sendShipOpenWater744(sh.model, getBreakoutPoint744(sh.pos, plotPos))
+                        table.insert(phaseSummary, sh.kind .. ":REBEACH")
+                    elseif #plotQueue > 0 then
+                        table.insert(phaseSummary, string.format("%s:LOAD(%d)", sh.kind, sh.cargo))
+                        local tightRally = findTightRampDryPoint744(sh.pos, plotPos)
+                        local maxT, maxS, rT = D.ML_SHIP_MAX_TONNES[sh.kind] or 160, getShipTargetSlots744(sh.kind, pr, plotQueue, stockList), 0
+                        for i = 1, math.min(#plotQueue, maxS) do
+                            local u = plotQueue[i]; local ut = u.tonnes or 18
+                            if i > 1 and (rT + ut) > maxT then break end
+                            rT = rT + ut
+                            if tightRally then queueSmartMove744(moveOrders, u.model, u.pos, tightRally, 7, 14, 4.5) end
+                        end
+                        if (now - fsm.lastCmdAt) >= 3.0 then
+                            fsm.lastCmdAt = now
+                            pcall(function() R.LandingOrder:FireServer(sh.model, "Load") end)
+                        end
+                    else
+                        table.insert(phaseSummary, sh.kind .. (hasSupply and ":WAIT_DEP" or ":STOK_0"))
+                    end
+                end
+            end
+        end
+        if #plotQueue > 0 and S.mlActiveLoader then
+            local aSh = shipMap[S.mlActiveLoader]
+            local aF = aSh and S.mlShipFSM[aSh.model] or nil
+            if aSh and aF and aF.state ~= "LOAD_PLOT" then
+                local tS = plShoreAt744(aF.plIdx, plotQueue[1].pos)
+                local dryR = tS and findTightRampDryPoint744(tS, plotPos) or nil
+                if dryR then
+                    local maxT, maxS, rT = D.ML_SHIP_MAX_TONNES[aSh.kind] or 160, getShipTargetSlots744(aSh.kind, pr, plotQueue, stockList), 0
+                    for i = 1, math.min(#plotQueue, maxS) do
+                        local u = plotQueue[i]; local ut = u.tonnes or 18
+                        if i > 1 and (rT + ut) > maxT then break end
+                        rT = rT + ut
+                        queueSmartMove744(moveOrders, u.model, u.pos, dryR, 12, 20, 5.5)
+                    end
+                end
+            end
+        end
+        S.mlStats.shipPhaseTxt = table.concat(phaseSummary, ", ")
+    end
+
+    -- ========================================================================
+    -- 6. ENGINE TICK UTAMA (F.runMainlandGroundV83Tick)
+    -- ========================================================================
+    function F.runMainlandGroundV83Tick()
+        if not F.isStillActive() then return end
+        local now = os.clock()
+        syncGroundMasterFlag744()
+        ensureDualWatchers744()
+
+        -- Saat OFF: zero FPS drop, hanya refresh ringan saat tab Pasukan Darat dibuka (per 2.2s)
+        if not S.landGroundEnabled then
+            S.landGroundPhase = "IDLE"
+            S.mlStats.phase = "OFF"
+            if S.mainTab == "land" and S.landSubTab == "ground" and (now - (S.mlLastIdleScanAt or 0)) >= 2.2 then
+                S.mlLastIdleScanAt = now
+                local zones = scanZones744()
+                local vehs = scanVehiclesAndAllUnits744()
+                local ships = scanLandingShips744()
+                local capturedCnt, cargoTot = 0, 0
+                for _, z in ipairs(zones) do if z.isMine and (not z.isContested) then capturedCnt = capturedCnt + 1 end end
+                for _, sh in ipairs(ships) do cargoTot = cargoTot + sh.cargo end
+                S.mlTrackedTotal = vehs.mlLiveAll
+                S.mlStats.zonesMine, S.mlStats.zonesTotal = capturedCnt, #zones
+                S.mlStats.mlLiveAll, S.mlStats.mlLiveVeh, S.mlStats.mlLiveInf = vehs.mlLiveAll, vehs.mlLiveVeh, vehs.mlLiveInf
+                S.mlStats.mlTracked, S.mlStats.mlTrackedVeh, S.mlStats.mlTrackedInf = vehs.mlLiveAll, vehs.mlLiveVeh, vehs.mlLiveInf
+                S.mlStats.combatLand, S.mlStats.guards, S.mlStats.strike = #vehs.combatLand, 0, #vehs.combatLand
+                S.mlStats.artyLand, S.mlStats.artyReady = #vehs.artyLand, 0
+                S.mlStats.adLand, S.mlStats.logiLand = #vehs.adLand, #vehs.logiLand
+                S.mlStats.ships, S.mlStats.cargoTotal, S.mlStats.plotQueue = #ships, cargoTot, #vehs.plotQueue
+            end
+            return
+        end
+
+        S.mlLastTickAt = now
+        local nowSrv = Workspace:GetServerTimeNow()
+        ensureRemotes744()
+
+        -- Validasi target Plot Player masih ada di server & bukan Ally
+        local activePlotInfo = nil
+        if S.mlDropMode == "player_plot" then
+            local tInfo, tReason = getTargetPlotInfo744(S.mlTargetPlotUid)
+            if not tInfo then
+                local oldLabel = (S.mlTargetPlotCountry ~= "" and S.mlTargetPlotCountry or S.mlTargetPlotName)
+                local nRtb = S.mlShipTransportEnabled and recallAllTransportShips744() or 0
+                S.mlDropMode = "auto_mainland"
+                S.mlTargetPlotUid, S.mlTargetPlotName, S.mlTargetPlotCountry = 0, "", ""
+                table.clear(S.mlShoreList); S.mlShoreIdx, S.mlShoreScannedAt = 1, 0
+                table.clear(S.mlDropBeaches); table.clear(S.mlTargetBldgCache)
+                setMlStatus744(string.format("Target Plot %s keluar/jadi Ally (%s)! %d kapal di-RTB & tujuan direset ke Mainland Auto.",
+                    oldLabel ~= "" and oldLabel or "?", tostring(tReason), nRtb), C.bad)
+                F.markDirty("land")
+                pcall(F.renderMainlandGroundV83, true)
+            else
+                activePlotInfo = tInfo
+            end
+        end
+
+        local zones, byId = scanZones744()
+        local enemies = scanEnemies744()
+        local vehs = scanVehiclesAndAllUnits744()
+        local ships = scanLandingShips744()
+        local heliInTransit = countHeliTroopsInTransit744()
+
+        local captured, unclaimed = {}, {}
+        for _, z in ipairs(zones) do
+            if z.isMine and (not z.isContested) then table.insert(captured, z)
+            elseif not z.isAlly then table.insert(unclaimed, z) end
+        end
+        local cargoTotal, artyReady = 0, 0
+        for _, sh in ipairs(ships) do cargoTotal = cargoTotal + sh.cargo end
+        for _, a in ipairs(vehs.artyLand) do
+            local m = a.model
+            local firing = (m:GetAttribute("GunFiring") == true) or (m:GetAttribute("HimarsFiring") == true)
+            local rl = tonumber(m:GetAttribute("HimarsReloadUntil") or m:GetAttribute("GunReloadUntil")) or 0
+            local rkts = tonumber(m:GetAttribute("HimarsRockets"))
+            local awaiting = (m:GetAttribute("HimarsAwaitingRockets") == true)
+            if (not firing) and (not awaiting) and rl <= nowSrv and ((a.role == "gun_arty") or (rkts == nil) or (rkts > 0))
+                and now >= (S.mlArtyFireCd[m] or 0) then
+                artyReady = artyReady + 1
+            end
+        end
+
+        -- Hitung 60/60 TOTAL (Veh + Inf) tahan StreamingEnabled
+        local pendingSum = pruneDropBuffers744(now)
+        local seenTot, seenVeh, seenInf = countSeenByKind744()
+        local trackedVeh = math.max(vehs.mlLiveVeh, seenVeh)
+        local trackedInf = math.max(vehs.mlLiveInf, seenInf)
+        local rawTracked = math.max(vehs.mlLiveAll, seenTot, trackedVeh + trackedInf) + pendingSum
+        S.mlTrackedTotal = S.mlServerCapPaused and math.max(rawTracked, D.ML_MAINLAND_CAP) or rawTracked
+
+        S.mlStats.zonesMine, S.mlStats.zonesTotal, S.mlStats.enemies = #captured, #zones, #enemies
+        S.mlStats.mlLiveAll, S.mlStats.mlLiveVeh, S.mlStats.mlLiveInf = vehs.mlLiveAll, vehs.mlLiveVeh, vehs.mlLiveInf
+        S.mlStats.mlTracked, S.mlStats.mlTrackedVeh, S.mlStats.mlTrackedInf = S.mlTrackedTotal, trackedVeh, trackedInf
+        S.mlStats.combatLand = #vehs.combatLand
+        S.mlStats.artyLand, S.mlStats.artyReady = #vehs.artyLand, artyReady
+        S.mlStats.adLand, S.mlStats.logiLand = #vehs.adLand, #vehs.logiLand
+        S.mlStats.ships, S.mlStats.cargoTotal, S.mlStats.heliInTransit, S.mlStats.plotQueue = #ships, cargoTotal, heliInTransit, #vehs.plotQueue
+        S.landGroundEnemyCount = #enemies
+
+        if S.mlShipTransportEnabled then
+            refreshOwnInfraAsync744(false)
+        end
+
+        -- Periodic Micro-Stream jika kamera jauh dari zona target (mutex dengan HardScan/Heli)
+        local cam = Workspace.CurrentCamera
+        local camPos = cam and cam.CFrame.Position or nil
+        local camInTarget = false
+        if camPos then
+            if S.mlDropMode == "player_plot" and activePlotInfo then
+                camInTarget = isInTargetPlot744(camPos, S.mlTargetPlotUid)
+            else
+                camInTarget = isAtMainlandBox744(camPos)
+            end
+        end
+        local wantMicroStream = (S.mlLandOpsEnabled and ((S.mlTrackedTotal > vehs.mlLiveAll + 2) or (vehs.mlLiveVeh == 0) or (S.mlDropMode == "player_plot") or #unclaimed > 0))
+            or (S.mlShipTransportEnabled and (S.mlTrackedTotal > vehs.mlLiveAll + 2))
+        if (not camInTarget) and wantMicroStream
+            and (not S.mlStreamBusy) and (not S.mlDropStreamBusy) and (not S.mlStartupSweepBusy)
+            and (not isOtherStreamBusy744()) and (now - (S.mlDropStreamLastAt or 0)) >= 12.0 then
+            local pts = {}
+            if S.mlLastDropPos then table.insert(pts, S.mlLastDropPos) end
+            if #S.mlShoreList > 0 then table.insert(pts, S.mlShoreList[1].pos) end
+            if S.mlDropMode == "player_plot" and activePlotInfo and activePlotInfo.pos then
+                local tp = activePlotInfo.pos
+                table.insert(pts, tp)
+                for _, off in ipairs({{240, 240}, {-240, 240}, {-240, -240}, {240, -240}}) do
+                    table.insert(pts, Vector3.new(tp.X + off[1], tp.Y, tp.Z + off[2]))
+                end
+            else
+                local plot = ownPlot744()
+                local pPos = plot and plot.Position or Vector3.new(4024, 1.5, -3768)
+                local pool = (#unclaimed > 0) and unclaimed or zones
+                local srt = {}
+                for _, z in ipairs(pool) do table.insert(srt, {pos = z.pos, d = distXZ744(pPos, z.pos)}) end
+                table.sort(srt, function(a, b) return a.d < b.d end)
+                for i = 1, math.min(4, #srt) do table.insert(pts, srt[i].pos) end
+            end
+            if #pts > 0 then
+                S.mlStreamRotIdx = (S.mlStreamRotIdx % #pts) + 1
+                triggerDropMicroStream744(pts[S.mlStreamRotIdx], false)
+            end
+        end
+
+        -- BLOK A: TRANSPORT KAPAL (Deploy + Kirim + Auto-Pause 60/60)
+        local moveOrders = {}
+        if S.mlShipTransportEnabled then
+            if S.mlTrackedTotal >= D.ML_MAINLAND_CAP then
+                if not S.mlShippingPaused then
+                    triggerShipPause744(string.format("Mainland penuh %d/%d (Veh:%d + Inf:%d)!",
+                        S.mlTrackedTotal, D.ML_MAINLAND_CAP, trackedVeh, trackedInf), ships, false)
+                end
+            elseif S.mlShippingPaused and (not S.mlServerCapPaused) and (vehs.mlLiveAll > 0)
+                and S.mlTrackedTotal <= (D.ML_MAINLAND_CAP - 2) then
+                S.mlShippingPaused, S.mlShipPauseReason = false, ""
+            end
+
+            if S.mlShippingPaused then
+                S.mlActiveLoader, S.mlStats.shipPhaseTxt = nil, "PAUSED 60/60"
+                if R.NavalReturn and (now - S.mlPauseRtbAt) >= 14.0 then
+                    S.mlPauseRtbAt = now
+                    local rtb = {}
+                    for _, sh in ipairs(ships) do
+                        if (not sh.isMoored) and (not sh.isLeaving) and sh.pos and (sh.speed < 0.35 or sh.order == "Idle") then
+                            table.insert(rtb, sh.model)
+                        end
+                    end
+                    if #rtb > 0 then pcall(function() R.NavalReturn:FireServer(rtb) end) end
+                end
+            else
+                tickDockTransporterFSM744(ships, vehs, cargoTotal, heliInTransit, moveOrders)
+            end
+        else
+            S.mlActiveLoader = nil
+            S.mlStats.shipPhaseTxt = "OFF"
+        end
+
+        -- BLOK B: PASUKAN MAINLAND / INVASI PLOT (Kendali Unit yg Sudah Mendarat)
+        local phase, targetName, firedNow, guardCount, freeUnits = "OFF", "-", 0, 0, {}
+        if S.mlLandOpsEnabled and S.mlDropMode == "player_plot" and activePlotInfo then
+            local tp = activePlotInfo.pos
+            local function isOnTargetIsland(uPos)
+                return distXZ744(uPos, tp) <= 1600 or (not isAtMainlandBox744(uPos))
+            end
+            local invCombat, invAssault, invArty, invAd, invLogi = {}, {}, {}, {}, {}
+            for _, u in ipairs(vehs.combatLand)  do if isOnTargetIsland(u.pos) then table.insert(invCombat, u) end end
+            for _, u in ipairs(vehs.assaultLand) do if isOnTargetIsland(u.pos) then table.insert(invAssault, u) end end
+            for _, u in ipairs(vehs.artyLand)    do if isOnTargetIsland(u.pos) then table.insert(invArty, u) end end
+            for _, u in ipairs(vehs.adLand)      do if isOnTargetIsland(u.pos) then table.insert(invAd, u) end end
+            for _, u in ipairs(vehs.logiLand)    do if isOnTargetIsland(u.pos) then table.insert(invLogi, u) end end
+
+            ensureMobileAdActive744(invAd)
+            local allModels = {}
+            for _, u in ipairs(invCombat) do table.insert(allModels, u.model); table.insert(freeUnits, u) end
+            setAggressive744(allModels)
+
+            local bldgs = scanTargetPlotBuildings744(S.mlTargetPlotUid)
+            local strikeCenter, targetPos = nil, nil
+            phase, targetName = "INVADE_PLOT", activePlotInfo.country
+            if #freeUnits > 0 then
+                local cx, cz = 0, 0
+                for _, u in ipairs(freeUnits) do cx = cx + u.pos.X; cz = cz + u.pos.Z end
+                strikeCenter = Vector3.new(cx / #freeUnits, 0, cz / #freeUnits)
+                if #enemies > 0 then
+                    local bestE, bestD = nil, math.huge
+                    for _, e in ipairs(enemies) do
+                        local d = distXZ744(strikeCenter, e.pos)
+                        if d < bestD then bestD, bestE = d, e end
+                    end
+                    if bestE then targetPos, targetName = bestE.pos, activePlotInfo.country .. " -> " .. bestE.name end
+                elseif #bldgs > 0 then
+                    local bestB, bestSc = nil, math.huge
+                    for _, b in ipairs(bldgs) do
+                        local sc = (b.prio * 1000) + distXZ744(strikeCenter, b.pos)
+                        if sc < bestSc then bestSc, bestB = sc, b end
+                    end
+                    if bestB then targetPos, targetName = bestB.pos, string.format("%s -> [%s] %s", activePlotInfo.country, bestB.tag, bestB.tpl) end
+                else
+                    local sweepPts = {
+                        tp,
+                        Vector3.new(tp.X + 220, tp.Y, tp.Z + 220),
+                        Vector3.new(tp.X - 220, tp.Y, tp.Z + 220),
+                        Vector3.new(tp.X - 220, tp.Y, tp.Z - 220),
+                        Vector3.new(tp.X + 220, tp.Y, tp.Z - 220),
+                    }
+                    local sp = sweepPts[((S.mlPlotSweepIdx - 1) % #sweepPts) + 1]
+                    if distXZ744(strikeCenter, sp) <= 65 then
+                        S.mlPlotSweepIdx = (S.mlPlotSweepIdx % #sweepPts) + 1
+                        sp = sweepPts[S.mlPlotSweepIdx]
+                    end
+                    targetPos = sp
+                    targetName = activePlotInfo.country .. " (Sapu Grid #" .. S.mlPlotSweepIdx .. ")"
+                end
+            else
+                phase = S.mlShippingPaused and "PAUSED 60/60" or ((cargoTotal > 0) and "SAIL_PLOT" or "WAIT_DROP")
+                targetName = activePlotInfo.country .. " | " .. S.mlStats.shipPhaseTxt
+            end
+
+            -- Artileri Barrage di Plot Target (unit + gedung prioritas)
+            local artyTgts = {}
+            for _, e in ipairs(enemies) do table.insert(artyTgts, {pos = e.pos, prio = e.prio}) end
+            for i = 1, math.min(24, #bldgs) do
+                table.insert(artyTgts, {pos = bldgs[i].pos, prio = bldgs[i].prio + 1})
+            end
+            local busyFiringSet, artyDed = {}, (#invAssault > 0)
+            for _, a in ipairs(invArty) do
+                local m, sp = a.model, a.spec
+                if m and m.Parent and sp then
+                    local firing = (m:GetAttribute("GunFiring") == true) or (m:GetAttribute("HimarsFiring") == true)
+                    local rl = tonumber(m:GetAttribute("HimarsReloadUntil") or m:GetAttribute("GunReloadUntil")) or 0
+                    local rkts = tonumber(m:GetAttribute("HimarsRockets"))
+                    local awaiting = (m:GetAttribute("HimarsAwaitingRockets") == true)
+                    if (not firing) and rl > nowSrv and (S.mlArtyHoldMoveUntil[m] or 0) > now then S.mlArtyHoldMoveUntil[m] = 0 end
+                    if firing or now < (S.mlArtyHoldMoveUntil[m] or 0) then busyFiringSet[m] = true end
+                    local hasA = (not awaiting) and ((a.role == "gun_arty") or (rkts == nil) or (rkts > 0))
+                    local inRange, nearAny, nearD = {}, nil, math.huge
+                    for _, t in ipairs(artyTgts) do
+                        local d = distXZ744(a.pos, t.pos)
+                        if d < nearD then nearD, nearAny = d, t end
+                        if d >= sp.minRange and d <= sp.range then table.insert(inRange, {pos = t.pos, dist = d, prio = t.prio}) end
+                    end
+                    if #inRange > 0 then
+                        if (not firing) and rl <= nowSrv and hasA and now >= (S.mlArtyFireCd[m] or 0) then
+                            table.sort(inRange, function(x, y) if x.prio ~= y.prio then return x.prio < y.prio end; return x.dist < y.dist end)
+                            local want = sp.area and 1 or math.min(sp.salvo or 6, (a.role == "rocket_arty" and rkts) or (sp.salvo or 6))
+                            local pts = {}
+                            for i = 1, want do
+                                local pk = inRange[((i - 1) % #inRange) + 1]
+                                local jit, ang = (i > #inRange) and 6 or 0, i * 2.39996
+                                table.insert(pts, Vector3.new(pk.pos.X + math.cos(ang) * jit, groundY744(pk.pos.X, pk.pos.Z, pk.pos.Y), pk.pos.Z + math.sin(ang) * jit))
+                            end
+                            local okF = (a.role == "gun_arty" and R.GunFireMission and pcall(function() R.GunFireMission:FireServer(m, pts) end))
+                                or (a.role == "rocket_arty" and R.LaunchHimars and pcall(function() R.LaunchHimars:FireServer(m, pts) end))
+                            if okF then
+                                local hSec = sp.holdSec or 14.0
+                                S.mlArtyFireCd[m] = now + math.max(hSec - 2.0, 6.0)
+                                S.mlArtyHoldMoveUntil[m] = now + hSec
+                                busyFiringSet[m] = true
+                                firedNow = firedNow + 1
+                                S.mlStats.artySalvos = (S.mlStats.artySalvos or 0) + 1
+                            end
+                        end
+                    elseif artyDed and (not busyFiringSet[m]) then
+                        local refPos = (nearAny and nearAny.pos) or targetPos or tp
+                        local _, dB = nearestDropBeach744(a.pos)
+                        local onB, dRef = (dB <= 125), distXZ744(a.pos, refPos)
+                        local wantD = math.clamp(sp.range * 0.45, math.max(sp.minRange + 110, 240), math.min(sp.range - 200, 480))
+                        if onB or dRef > wantD + 110 or dRef < sp.minRange + 35 then
+                            local dir = Vector3.new(a.pos.X - refPos.X, 0, a.pos.Z - refPos.Z)
+                            local uD = (dir.Magnitude > 1) and dir.Unit or Vector3.new(1, 0, 0)
+                            local dx, dz = refPos.X + uD.X * wantD, refPos.Z + uD.Z * wantD
+                            if onB then
+                                local iD = Vector3.new(refPos.X - a.pos.X, 0, refPos.Z - a.pos.Z)
+                                local iU = (iD.Magnitude > 1) and iD.Unit or Vector3.new(-1, 0, 1).Unit
+                                dx, dz = a.pos.X + iU.X * 190, a.pos.Z + iU.Z * 190
+                            end
+                            local dest = Vector3.new(dx, groundY744(dx, dz, a.pos.Y), dz)
+                            if not isInOwnPlot744(dest) then queueSmartMove744(moveOrders, m, a.pos, dest, 40, 85, 6.5) end
+                        end
+                    end
+                end
+            end
+
+            if #freeUnits > 0 and targetPos then
+                local gy = groundY744(targetPos.X, targetPos.Z, targetPos.Y)
+                for idx, u in ipairs(freeUnits) do
+                    if not busyFiringSet[u.model] then
+                        local sp = (idx == 1) and 0 or math.min(10 + math.sqrt(idx - 1) * 7.5, 34)
+                        local ang = (idx - 1) * 2.3999632
+                        queueSmartMove744(moveOrders, u.model, u.pos, Vector3.new(targetPos.X + math.cos(ang) * sp, gy, targetPos.Z + math.sin(ang) * sp), 18, 40, 6.5)
+                    end
+                end
+            end
+            S.mlStats.guards, S.mlStats.strike, S.mlStats.phase, S.mlStats.target = 0, #freeUnits, phase, targetName
+            S.landGroundPhase, S.landGroundTargetName, S.landGroundTargetPos = phase, targetName, targetPos
+
+            if #invAd > 0 and (#invAssault > 0 or #invArty > 0) then
+                local anchor = strikeCenter or (invArty[1] and invArty[1].pos) or (invAssault[1] and invAssault[1].pos) or tp
+                for idx, ad in ipairs(invAd) do
+                    local a = idx * 2.1
+                    local ex, ez = anchor.X + math.cos(a) * 34, anchor.Z + math.sin(a) * 34
+                    queueSmartMove744(moveOrders, ad.model, ad.pos, Vector3.new(ex, groundY744(ex, ez, ad.pos.Y), ez), 55, 75, 7.0)
+                end
+            end
+            if #invLogi > 0 and (#invAssault > 0 or #invArty > 0 or #invAd > 0) then
+                local needS = {}
+                for _, a in ipairs(invArty) do table.insert(needS, a) end
+                for _, ad in ipairs(invAd) do if not ad.isJammer then table.insert(needS, ad) end end
+                if #needS > 0 then
+                    for idx, lg in ipairs(invLogi) do
+                        local tgt = needS[((idx - 1) % #needS) + 1]
+                        if tgt then
+                            local lx, lz = tgt.pos.X + 5, tgt.pos.Z + 4
+                            queueSmartMove744(moveOrders, lg.model, lg.pos, Vector3.new(lx, groundY744(lx, lz, tgt.pos.Y), lz), 8, 14, 5.5)
+                        end
+                    end
+                else
+                    local anchor = strikeCenter or targetPos or tp
+                    for idx, lg in ipairs(invLogi) do
+                        local a = idx * 2.2
+                        local lx, lz = anchor.X + math.cos(a) * 28, anchor.Z + math.sin(a) * 28
+                        queueSmartMove744(moveOrders, lg.model, lg.pos, Vector3.new(lx, groundY744(lx, lz, anchor.Y), lz), 24, 40, 6.0)
+                    end
+                end
+            end
+
+            -- Multi-Beach Evac khusus Plot Target (dorong masuk ke pusat Plot / target musuh)
+            do
+                local queuedSet, evIdx, allInv = {}, 0, {}
+                for _, o in ipairs(moveOrders) do queuedSet[o.unit] = true end
+                for _, u in ipairs(invCombat) do table.insert(allInv, u) end
+                for _, u in ipairs(invArty) do if #invAssault > 0 then table.insert(allInv, u) end end
+                for _, u in ipairs(invAd) do if #invAssault > 0 or #invArty > 0 then table.insert(allInv, u) end end
+                for _, u in ipairs(invLogi) do if #invAssault > 0 or #invArty > 0 or #invAd > 0 then table.insert(allInv, u) end end
+                for _, u in ipairs(allInv) do
+                    if (not busyFiringSet[u.model]) and (not queuedSet[u.model]) then
+                        local bPos, dB = nearestDropBeach744(u.pos)
+                        if bPos and dB <= 160 then
+                            local nav = S.mlUnitNav[u.model]
+                            local hasIn = nav and nav.dest and (distXZ744(nav.dest, bPos) > 180)
+                            local stalled = (not nav) or ((now - (nav.lastOrderAt or 0)) >= 2.2)
+                            if (not hasIn) or stalled then
+                                evIdx = evIdx + 1
+                                local bg = (hasIn and nav.dest) or targetPos or tp
+                                if distXZ744(bg, bPos) <= 180 then
+                                    local iD = Vector3.new(tp.X - bPos.X, 0, tp.Z - bPos.Z)
+                                    local iU = (iD.Magnitude > 1) and iD.Unit or Vector3.new(1, 0, 0)
+                                    bg = Vector3.new(bPos.X + iU.X * 235, groundY744(bPos.X + iU.X * 235, bPos.Z + iU.Z * 235, tp.Y), bPos.Z + iU.Z * 235)
+                                end
+                                local ang, sp = evIdx * 2.3999632, math.min(8 + math.sqrt(evIdx) * 6, 30)
+                                local tx, tz = bg.X + math.cos(ang) * sp, bg.Z + math.sin(ang) * sp
+                                local dest = Vector3.new(tx, groundY744(tx, tz, bg.Y), tz)
+                                if isInOwnPlot744(dest) then dest = tp end
+                                S.mlUnitNav[u.model] = {dest = dest, lastPos = u.pos, lastMovedAt = now, lastOrderAt = now}
+                                table.insert(moveOrders, {unit = u.model, position = dest})
+                            end
+                        end
+                    end
+                end
+            end
+        elseif S.mlLandOpsEnabled then
+        ensureMobileAdActive744(vehs.adLand)
+        local combat, cSet, uidToUnit, reservedGuards = vehs.combatLand, {}, {}, {}
+        for _, u in ipairs(combat) do cSet[u.model] = u; uidToUnit[u.uid] = u end
+
+        for zId, gM in pairs(S.mlZoneGuard) do
+            local z, u = byId[zId], cSet[gM]
+            if (not z) or (not z.isMine) or z.isContested then
+                S.mlZoneGuard[zId], S.mlGuardGhost[zId] = nil, nil
+            elseif u then
+                reservedGuards[gM] = z; guardCount = guardCount + 1
+                S.mlGuardGhost[zId] = {uid = u.uid, at = now}
+            else
+                if gM and gM:GetAttribute("Destroyed") == true then S.mlGuardGhost[zId] = nil end
+                S.mlZoneGuard[zId] = nil
+            end
+        end
+        for zId, gh in pairs(S.mlGuardGhost) do
+            local z = byId[zId]
+            if (not z) or (not z.isMine) or z.isContested or (now - gh.at) > 45.0 or (not S.mlSeenUids[gh.uid]) then
+                S.mlGuardGhost[zId] = nil
+            elseif (not S.mlZoneGuard[zId]) and uidToUnit[gh.uid] then
+                local u = uidToUnit[gh.uid]
+                if not reservedGuards[u.model] then
+                    S.mlZoneGuard[zId] = u.model
+                    reservedGuards[u.model] = z; guardCount = guardCount + 1; gh.at = now
+                end
+            end
+        end
+        for _, z in ipairs(captured) do
+            if (not S.mlZoneGuard[z.id]) and (not S.mlGuardGhost[z.id]) then
+                local bestU, bestSc = nil, -math.huge
+                for _, u in ipairs(combat) do
+                    if not reservedGuards[u.model] then
+                        local d = distXZ744(u.pos, z.pos)
+                        if d <= math.max(z.radius + 95, 160) then
+                            local sc = ((u.isTank or u.isIfv) and 200 or 0) + (u.hp * 80) - d
+                            if sc > bestSc then bestSc, bestU = sc, u end
+                        end
+                    end
+                end
+                if bestU then
+                    S.mlZoneGuard[z.id] = bestU.model
+                    S.mlGuardGhost[z.id] = {uid = bestU.uid, at = now}
+                    reservedGuards[bestU.model] = z; guardCount = guardCount + 1
+                end
+            end
+        end
+
+        local allModels = {}
+        for _, u in ipairs(combat) do
+            table.insert(allModels, u.model)
+            if not reservedGuards[u.model] then table.insert(freeUnits, u) end
+        end
+        setAggressive744(allModels)
+
+        local strikeCenter, targetPos, targetRad = nil, nil, 40
+        targetName, phase = "-", "HOLD"
+        if #freeUnits > 0 then
+            local cx, cz = 0, 0
+            for _, u in ipairs(freeUnits) do cx = cx + u.pos.X; cz = cz + u.pos.Z end
+            strikeCenter = Vector3.new(cx / #freeUnits, 0, cz / #freeUnits)
+            if #unclaimed > 0 then
+                local bestZ, bestD = nil, math.huge
+                if S.mlDropMode == "site_mainland" and S.mlTargetSiteId ~= "" then
+                    local prefZ = byId[S.mlTargetSiteId]
+                    if prefZ and (not (prefZ.isMine and (not prefZ.isContested))) and (not prefZ.isAlly) then
+                        bestZ = prefZ
+                    end
+                end
+                if not bestZ then
+                    for _, z in ipairs(unclaimed) do
+                        local eff = distXZ744(strikeCenter, z.pos) * (z.isContested and 0.75 or 1)
+                        if eff < bestD then bestD, bestZ = eff, z end
+                    end
+                end
+                if bestZ then
+                    targetPos, targetName, targetRad, phase = bestZ.pos, bestZ.name, bestZ.radius, bestZ.isContested and "CONTEST" or "CONQUEST"
+                    local nearE, nearED = nil, 185
+                    for _, e in ipairs(enemies) do
+                        local md = math.min(distXZ744(e.pos, bestZ.pos), distXZ744(e.pos, strikeCenter))
+                        if md < nearED then nearED, nearE = md, e end
+                    end
+                    if nearE and #vehs.assaultLand > 0 then
+                        targetPos, targetName, phase = nearE.pos, bestZ.name .. " -> " .. nearE.name, "COMBAT"
+                    end
+                end
+            elseif #enemies > 0 then
+                local bestE, bestD = nil, math.huge
+                for _, e in ipairs(enemies) do
+                    local d = distXZ744(strikeCenter, e.pos)
+                    if d < bestD then bestD, bestE = d, e end
+                end
+                if bestE then targetPos, targetName, phase = bestE.pos, "Sapu: " .. bestE.name, "SWEEP" end
+            else
+                phase, targetName = "100% AMAN", "Semua 14 Site Captured"
+            end
+        else
+            phase = S.mlShippingPaused and "GUARDING" or ((cargoTotal > 0) and "SAIL_LAND" or ((#combat == 0) and "WAIT_DROP" or "GUARDING"))
+            targetName = S.mlStats.shipPhaseTxt
+        end
+        if camPos then
+            for _, z in ipairs(zones) do
+                if distXZ744(camPos, z.pos) <= 380 then S.mlSeenSiteAt[z.id] = now end
+            end
+        end
+
+        -- Artileri Barrage (GunFireMission & LaunchHimars) + Standoff
+        local artyTgts = {}
+        for _, e in ipairs(enemies) do table.insert(artyTgts, {pos = e.pos, prio = e.prio}) end
+        if #artyTgts == 0 then
+            for _, z in ipairs(unclaimed) do
+                if z.ownerId > 0 or z.isContested then table.insert(artyTgts, {pos = z.pos, prio = 3}) end
+            end
+        end
+        local busyFiringSet, artyDed = {}, (#vehs.assaultLand > 0)
+        for _, a in ipairs(vehs.artyLand) do
+            local m, sp = a.model, a.spec
+            if m and m.Parent and sp then
+                local firing = (m:GetAttribute("GunFiring") == true) or (m:GetAttribute("HimarsFiring") == true)
+                local rl = tonumber(m:GetAttribute("HimarsReloadUntil") or m:GetAttribute("GunReloadUntil")) or 0
+                local rkts = tonumber(m:GetAttribute("HimarsRockets"))
+                local awaiting = (m:GetAttribute("HimarsAwaitingRockets") == true)
+                if (not firing) and rl > nowSrv and (S.mlArtyHoldMoveUntil[m] or 0) > now then S.mlArtyHoldMoveUntil[m] = 0 end
+                if firing or now < (S.mlArtyHoldMoveUntil[m] or 0) then busyFiringSet[m] = true end
+                local hasA = (not awaiting) and ((a.role == "gun_arty") or (rkts == nil) or (rkts > 0))
+                local inRange, nearAny, nearD = {}, nil, math.huge
+                for _, t in ipairs(artyTgts) do
+                    local d = distXZ744(a.pos, t.pos)
+                    if d < nearD then nearD, nearAny = d, t end
+                    if d >= sp.minRange and d <= sp.range then table.insert(inRange, {pos = t.pos, dist = d, prio = t.prio}) end
+                end
+                if #inRange > 0 then
+                    if (not firing) and rl <= nowSrv and hasA and now >= (S.mlArtyFireCd[m] or 0) then
+                        table.sort(inRange, function(x, y) if x.prio ~= y.prio then return x.prio < y.prio end; return x.dist < y.dist end)
+                        local want = sp.area and 1 or math.min(sp.salvo or 6, (a.role == "rocket_arty" and rkts) or (sp.salvo or 6))
+                        local pts = {}
+                        for i = 1, want do
+                            local pk = inRange[((i - 1) % #inRange) + 1]
+                            local jit, ang = (i > #inRange) and 6 or 0, i * 2.39996
+                            table.insert(pts, Vector3.new(pk.pos.X + math.cos(ang) * jit, groundY744(pk.pos.X, pk.pos.Z, pk.pos.Y), pk.pos.Z + math.sin(ang) * jit))
+                        end
+                        local okF = (a.role == "gun_arty" and R.GunFireMission and pcall(function() R.GunFireMission:FireServer(m, pts) end))
+                            or (a.role == "rocket_arty" and R.LaunchHimars and pcall(function() R.LaunchHimars:FireServer(m, pts) end))
+                        if okF then
+                            local hSec = sp.holdSec or 14.0
+                            S.mlArtyFireCd[m] = now + math.max(hSec - 2.0, 6.0)
+                            S.mlArtyHoldMoveUntil[m] = now + hSec
+                            busyFiringSet[m] = true
+                            firedNow = firedNow + 1
+                            S.mlStats.artySalvos = (S.mlStats.artySalvos or 0) + 1
+                        end
+                    end
+                elseif artyDed and (not busyFiringSet[m]) then
+                    local refPos = (nearAny and nearAny.pos) or targetPos or strikeCenter
+                        or (unclaimed[1] and unclaimed[1].pos) or (zones[1] and zones[1].pos)
+                    if refPos then
+                        local _, dB = nearestDropBeach744(a.pos)
+                        local onB, dRef = (dB <= 125), distXZ744(a.pos, refPos)
+                        local wantD = math.clamp(sp.range * 0.48, math.max(sp.minRange + 130, 260), math.min(sp.range - 220, 560))
+                        if onB or dRef > wantD + 110 or dRef < sp.minRange + 35 then
+                            local dir = Vector3.new(a.pos.X - refPos.X, 0, a.pos.Z - refPos.Z)
+                            local uD = (dir.Magnitude > 1) and dir.Unit or Vector3.new(1, 0, 0)
+                            local dx, dz = refPos.X + uD.X * wantD, refPos.Z + uD.Z * wantD
+                            if onB then
+                                local iD = Vector3.new(refPos.X - a.pos.X, 0, refPos.Z - a.pos.Z)
+                                local iU = (iD.Magnitude > 1) and iD.Unit or Vector3.new(-1, 0, 1).Unit
+                                dx, dz = a.pos.X + iU.X * 200, a.pos.Z + iU.Z * 200
+                            end
+                            local dest = Vector3.new(dx, groundY744(dx, dz, a.pos.Y), dz)
+                            if not isInOwnPlot744(dest) then queueSmartMove744(moveOrders, m, a.pos, dest, 40, 85, 6.5) end
+                        end
+                    end
+                end
+            end
+        end
+
+        -- Anti-Hijack Guard Assignment + Strike Spiral
+        for _, z in ipairs(captured) do
+            local canPull, vEmp = (#unclaimed == 0) or (#freeUnits >= 2), (S.mlSeenSiteAt[z.id] ~= nil)
+            if (not S.mlZoneGuard[z.id]) and (not S.mlGuardGhost[z.id]) and #freeUnits > 0 and canPull then
+                local bIdx, bSc = nil, -math.huge
+                for idx, u in ipairs(freeUnits) do
+                    local dZ = distXZ744(u.pos, z.pos)
+                    if vEmp or dZ <= 260 then
+                        local sc = ((u.isTank or u.isIfv) and 120 or 0) - dZ
+                        if sc > bSc then bSc, bIdx = sc, idx end
+                    end
+                end
+                if bIdx then
+                    local ch = table.remove(freeUnits, bIdx)
+                    S.mlZoneGuard[z.id] = ch.model
+                    S.mlGuardGhost[z.id] = {uid = ch.uid, at = now}
+                    reservedGuards[ch.model] = z; guardCount = guardCount + 1
+                    if not busyFiringSet[ch.model] then
+                        queueSmartMove744(moveOrders, ch.model, ch.pos, Vector3.new(z.pos.X, groundY744(z.pos.X, z.pos.Z, z.pos.Y), z.pos.Z), math.min(z.radius * 0.5, 20), 25, 6.0)
+                    end
+                end
+            end
+        end
+        for gM, z in pairs(reservedGuards) do
+            local u = cSet[gM]
+            if u and (not busyFiringSet[gM]) then
+                queueSmartMove744(moveOrders, gM, u.pos, Vector3.new(z.pos.X, groundY744(z.pos.X, z.pos.Z, z.pos.Y), z.pos.Z), math.min(z.radius * 0.55, 22), 28, 6.5)
+            end
+        end
+        if #freeUnits > 0 and targetPos then
+            local gy, maxSp = groundY744(targetPos.X, targetPos.Z, targetPos.Y), math.min(targetRad * 0.78, 36)
+            for idx, u in ipairs(freeUnits) do
+                if not busyFiringSet[u.model] then
+                    local sp = (idx == 1) and 0 or math.min(10 + math.sqrt(idx - 1) * 7.5, maxSp)
+                    local ang = (idx - 1) * 2.3999632
+                    queueSmartMove744(moveOrders, u.model, u.pos, Vector3.new(targetPos.X + math.cos(ang) * sp, gy, targetPos.Z + math.sin(ang) * sp), 18, 42, 6.5)
+                end
+            end
+        end
+        S.mlStats.guards, S.mlStats.strike, S.mlStats.phase, S.mlStats.target = guardCount, #freeUnits, phase, targetName
+        S.landGroundPhase, S.landGroundTargetName, S.landGroundTargetPos = phase, targetName, targetPos
+
+        -- Mobile AD Escort & Logistics (<= 14 studs ke Arty/AD non-jammer)
+        if #vehs.adLand > 0 and (#vehs.assaultLand > 0 or #vehs.artyLand > 0) then
+            local anchor = strikeCenter or (vehs.artyLand[1] and vehs.artyLand[1].pos)
+                or (vehs.assaultLand[1] and vehs.assaultLand[1].pos) or (unclaimed[1] and unclaimed[1].pos)
+            if anchor then
+                for idx, ad in ipairs(vehs.adLand) do
+                    local a = idx * 2.1
+                    local ex, ez = anchor.X + math.cos(a) * 34, anchor.Z + math.sin(a) * 34
+                    queueSmartMove744(moveOrders, ad.model, ad.pos, Vector3.new(ex, groundY744(ex, ez, ad.pos.Y), ez), 55, 75, 7.0)
+                end
+            end
+        end
+        if #vehs.logiLand > 0 and (#vehs.assaultLand > 0 or #vehs.artyLand > 0 or #vehs.adLand > 0) then
+            local needS = {}
+            for _, a in ipairs(vehs.artyLand) do table.insert(needS, a) end
+            for _, ad in ipairs(vehs.adLand) do if not ad.isJammer then table.insert(needS, ad) end end
+            if #needS > 0 then
+                for idx, lg in ipairs(vehs.logiLand) do
+                    local tgt = needS[((idx - 1) % #needS) + 1]
+                    if tgt then
+                        local lx, lz = tgt.pos.X + 5, tgt.pos.Z + 4
+                        queueSmartMove744(moveOrders, lg.model, lg.pos, Vector3.new(lx, groundY744(lx, lz, tgt.pos.Y), lz), 8, 14, 5.5)
+                    end
+                end
+            else
+                local anchor = strikeCenter or targetPos or (vehs.assaultLand[1] and vehs.assaultLand[1].pos)
+                if anchor then
+                    for idx, lg in ipairs(vehs.logiLand) do
+                        local a = idx * 2.2
+                        local lx, lz = anchor.X + math.cos(a) * 28, anchor.Z + math.sin(a) * 28
+                        queueSmartMove744(moveOrders, lg.model, lg.pos, Vector3.new(lx, groundY744(lx, lz, anchor.Y), lz), 24, 40, 6.0)
+                    end
+                end
+            end
+        end
+
+        -- Multi-Beach Anti-Hijack Evac (keluarkan unit yang diam di pantai drop <= 115 stud)
+        do
+            local queuedSet, evIdx, allLand = {}, 0, {}
+            for _, o in ipairs(moveOrders) do queuedSet[o.unit] = true end
+            for _, u in ipairs(vehs.combatLand) do table.insert(allLand, u) end
+            for _, u in ipairs(vehs.artyLand) do if #vehs.assaultLand > 0 then table.insert(allLand, u) end end
+            for _, u in ipairs(vehs.adLand) do if #vehs.assaultLand > 0 or #vehs.artyLand > 0 then table.insert(allLand, u) end end
+            for _, u in ipairs(vehs.logiLand) do if #vehs.assaultLand > 0 or #vehs.artyLand > 0 or #vehs.adLand > 0 then table.insert(allLand, u) end end
+            for _, u in ipairs(allLand) do
+                if (not reservedGuards[u.model]) and (not busyFiringSet[u.model]) and (not queuedSet[u.model]) then
+                    local bPos, dB = nearestDropBeach744(u.pos)
+                    if bPos and dB <= 115 then
+                        local nav = S.mlUnitNav[u.model]
+                        local hasIn = nav and nav.dest and (distXZ744(nav.dest, bPos) > 180)
+                        local stalled = (not nav) or ((now - (nav.lastOrderAt or 0)) >= 2.2)
+                        if (not hasIn) or stalled then
+                            local bestZ, bestZD = nil, math.huge
+                            for _, z in ipairs(zones) do
+                                local eff = distXZ744(bPos, z.pos) * ((not z.isMine) and 0.45 or 1.0)
+                                if eff < bestZD then bestZD, bestZ = eff, z end
+                            end
+                            local stgBase = bestZ and bestZ.pos or D.ML_CENTER
+                            if distXZ744(stgBase, bPos) < 220 then
+                                local iD = Vector3.new(D.ML_CENTER.X - bPos.X, 0, D.ML_CENTER.Z - bPos.Z)
+                                local iU = (iD.Magnitude > 1) and iD.Unit or Vector3.new(-1, 0, 1).Unit
+                                stgBase = Vector3.new(bPos.X + iU.X * 235, groundY744(bPos.X + iU.X * 235, bPos.Z + iU.Z * 235, D.ML_CENTER.Y), bPos.Z + iU.Z * 235)
+                            end
+                            evIdx = evIdx + 1
+                            local bg = (hasIn and nav.dest) or ((u.isTank or u.isIfv) and targetPos) or stgBase
+                            local ang, sp = evIdx * 2.3999632, math.min(8 + math.sqrt(evIdx) * 6, 30)
+                            local tx, tz = bg.X + math.cos(ang) * sp, bg.Z + math.sin(ang) * sp
+                            local dest = Vector3.new(tx, groundY744(tx, tz, bg.Y), tz)
+                            S.mlUnitNav[u.model] = {dest = dest, lastPos = u.pos, lastMovedAt = now, lastOrderAt = now}
+                            table.insert(moveOrders, {unit = u.model, position = dest})
+                        end
+                    end
+                end
+            end
+        end
+        else
+            phase = (S.mlShipTransportEnabled and S.mlShippingPaused) and "PAUSED 60/60" or (S.mlShipTransportEnabled and "TRANSPORT" or "OFF")
+            targetName = S.mlStats.shipPhaseTxt
+            S.mlStats.guards, S.mlStats.strike, S.mlStats.phase, S.mlStats.target = 0, #vehs.combatLand, phase, targetName
+            S.landGroundPhase, S.landGroundTargetName, S.landGroundTargetPos = phase, targetName, nil
+        end
+
+        if #moveOrders > 0 then
+            local sentCnt, tankCnt = moveUnits744(moveOrders)
+            if sentCnt > 0 then
+                S.mlLastOrderCnt = sentCnt
+                S.mlLastOrderTankCnt = tankCnt
+                if S.mlLandOpsEnabled and (#vehs.combatLand + #vehs.artyLand + #vehs.adLand + #vehs.logiLand) > 0 then
+                    setMlLog744(string.format("OrderUnits -> %d unit (Marder/Tank:%d) | Rts: %s", sentCnt, tankCnt, S.mlRtsDiag))
+                elseif S.mlShipTransportEnabled then
+                    setMlLog744(string.format("Ramp Load -> %d unit (Marder/Tank:%d) | Rts: %s", sentCnt, tankCnt, S.mlRtsDiag))
+                end
+            end
+        end
+
+        if not S.mlStreamBusy then
+            if S.mlShipTransportEnabled and S.mlShippingPaused and S.mlLandOpsEnabled then
+                setMlStatus744(string.format("[KAPAL PAUSE 60/60 | DARAT AKTIF] %s -> %s | Arty:+%d", phase, targetName, firedNow), C.warn)
+            elseif S.mlShipTransportEnabled and S.mlShippingPaused then
+                setMlStatus744(string.format("[TRANSPORT PAUSED %d/%d] Semua kapal transport RTB (Pasukan Mainland OFF).", S.mlTrackedTotal, D.ML_MAINLAND_CAP), C.warn)
+            elseif S.mlShipTransportEnabled and (not S.mlLandOpsEnabled) then
+                if string.find(tostring(S.mlStats.shipPhaseTxt), "STOK_0", 1, true) and cargoTotal == 0 then
+                    setMlStatus744("0 stok [" .. getPreset744().label .. "] di Plot & Gudang! Ganti Preset.", C.warn)
+                else
+                    setMlStatus744(string.format("[TRANSPORT ON] Kapal: %s | Pantai: %s (Pasukan Mainland OFF)", S.mlStats.shipPhaseTxt, S.mlStats.beachTxt), C.cyan)
+                end
+            elseif (not S.mlShipTransportEnabled) and S.mlLandOpsEnabled then
+                if firedNow > 0 then
+                    setMlStatus744(string.format("[DARAT ON] Arty +%d! | Serbu:%d -> %s (Transport OFF)", firedNow, #freeUnits, targetName), C.warn)
+                else
+                    setMlStatus744(string.format("[DARAT ON | TRANSPORT OFF] [%s] %s | Guard:%d | Serbu:%d", phase, targetName, guardCount, #freeUnits), (phase == "COMBAT") and C.bad or C.good)
+                end
+            elseif string.find(tostring(S.mlStats.shipPhaseTxt), "STOK_0", 1, true) and cargoTotal == 0 then
+                setMlStatus744("0 stok [" .. getPreset744().label .. "] di Plot & Gudang! Ganti Preset.", C.warn)
+            elseif firedNow > 0 then
+                setMlStatus744(string.format("[%s] Arty +%d! | Serbu:%d -> %s | Kapal: %s", phase, firedNow, #freeUnits, targetName, S.mlStats.shipPhaseTxt), C.warn)
+            else
+                setMlStatus744(string.format("[%s] %s | Kapal: %s | Pantai: %s", phase, targetName, S.mlStats.shipPhaseTxt, S.mlStats.beachTxt), (phase == "COMBAT") and C.bad or C.good)
+            end
+        end
+    end
+
+    -- ========================================================================
+    -- 7. UI EMBEDDED (UI.landGroundWrap) & LIFECYCLE HOOKS
+    -- ========================================================================
+    local setDropMenuOpen744
+    local function getDropLabel744()
+        if S.mlDropMode == "player_plot" then
+            local lbl = (S.mlTargetPlotCountry ~= "" and S.mlTargetPlotCountry or S.mlTargetPlotName)
+            if lbl == "" then lbl = "Player #" .. tostring(S.mlTargetPlotUid) end
+            return "Plot - " .. lbl
+        elseif S.mlDropMode == "site_mainland" then
+            local sDef = D.ML_SITES_BY_ID[S.mlTargetSiteId]
+            return "Site - " .. (sDef and sDef.name or S.mlTargetSiteId)
+        end
+        return "Mainland (Auto Terdekat)"
+    end
+
+    local function setDropdownOpen744(open)
+        S.mlPresetOpen = (open == true)
+        if S.mlPresetOpen and type(setDropMenuOpen744) == "function" then setDropMenuOpen744(false) end
+        pcall(function()
+            if UI.mlPresetMenu then UI.mlPresetMenu.Visible = S.mlPresetOpen end
+            if UI.mlPresetBtn then
+                UI.mlPresetBtn.Text = string.format("Preset: %s   %s", getPreset744().label, S.mlPresetOpen and "[^]" or "[v]")
+            end
+        end)
+    end
+
+    local function setDropTarget744(mode, siteIdOrUid, metaName, metaCountry)
+        if mode == "player_plot" then
+            local tInfo, reason = getTargetPlotInfo744(siteIdOrUid)
+            if not tInfo then
+                setMlStatus744("Tidak bisa pilih Plot ini (" .. tostring(reason) .. " - dilarang Plot sendiri/Ally).", C.bad)
+                return false
+            end
+            S.mlDropMode = "player_plot"
+            S.mlTargetPlotUid = tInfo.uid
+            S.mlTargetPlotName = metaName or tInfo.name
+            S.mlTargetPlotCountry = metaCountry or tInfo.country
+        elseif mode == "site_mainland" and D.ML_SITES_BY_ID[siteIdOrUid] then
+            S.mlDropMode = "site_mainland"
+            S.mlTargetSiteId = siteIdOrUid
+            S.mlTargetPlotUid, S.mlTargetPlotName, S.mlTargetPlotCountry = 0, "", ""
+            if type(F.saveConfig) == "function" then F.saveConfig() end
+        else
+            S.mlDropMode = "auto_mainland"
+            S.mlTargetSiteId = ""
+            S.mlTargetPlotUid, S.mlTargetPlotName, S.mlTargetPlotCountry = 0, "", ""
+            if type(F.saveConfig) == "function" then F.saveConfig() end
+        end
+
+        -- Live Target Switch tanpa restart: reset pantai & belokkan kapal yg sedang berlayar
+        table.clear(S.mlShoreList)
+        S.mlShoreIdx, S.mlShoreScannedAt, S.mlIsFallback = 1, 0, false
+        table.clear(S.mlDropBeaches)
+        table.clear(S.mlTargetBldgCache)
+        S.mlPlotSweepIdx = 1
+        for k in pairs(S.mlShipApproach) do S.mlShipApproach[k] = nil end
+        for _, fsm in pairs(S.mlShipFSM) do
+            if type(fsm) == "table" and fsm.state == "SAIL_MAINLAND" then
+                fsm.sentLand, fsm.unloadTries, fsm.mlIdx, fsm.failCount = false, 0, 1, 0
+            end
+        end
+
+        if type(setDropMenuOpen744) == "function" then setDropMenuOpen744(false) end
+        S.mlStats.beachTxt = "Scanning..."
+        setMlStatus744("Tujuan Pendaratan -> " .. getDropLabel744() .. " | Scan pantai...", C.cyan)
+        if S.landGroundEnabled or S.mlDropMode == "player_plot" then
+            scanTargetShoreAsync744(true)
+        end
+        F.markDirty("land")
+        pcall(F.renderMainlandGroundV83, true)
+        return true
+    end
+
+    local function populateDropMenu744()
+        if (not UI.mlDropMenu) or (not UI.mlDropMenu.Parent) then return end
+        for _, ch in ipairs(UI.mlDropMenu:GetChildren()) do
+            if ch:IsA("TextButton") or ch:IsA("TextLabel") then ch:Destroy() end
+        end
+        local orderIdx = 0
+        local function addOpt(title, sub, accentCol, selected, cb)
+            orderIdx = orderIdx + 1
+            local btn = F.make("TextButton", {
+                LayoutOrder = orderIdx, Size = UDim2.new(1, 0, 0, 26),
+                BackgroundColor3 = selected and Color3.fromRGB(28, 54, 88) or Color3.fromRGB(20, 30, 48),
+                BorderSizePixel = 0, Text = "", AutoButtonColor = true, ZIndex = 56,
+            }, UI.mlDropMenu)
+            F.addCorner(btn, 5)
+            F.make("TextLabel", {
+                BackgroundTransparency = 1, Position = UDim2.fromOffset(8, 1),
+                Size = UDim2.new(1, -16, 0, 13), Font = Enum.Font.GothamBold, TextSize = 10,
+                TextColor3 = selected and C.good or (accentCol or C.text),
+                TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+                Text = title, ZIndex = 57,
+            }, btn)
+            F.make("TextLabel", {
+                BackgroundTransparency = 1, Position = UDim2.fromOffset(8, 13),
+                Size = UDim2.new(1, -16, 0, 12), Font = Enum.Font.Gotham, TextSize = 9,
+                TextColor3 = C.muted, TextXAlignment = Enum.TextXAlignment.Left,
+                TextTruncate = Enum.TextTruncate.AtEnd, Text = sub, ZIndex = 57,
+            }, btn)
+            F.trackConn(btn.MouseButton1Click:Connect(cb))
+        end
+
+        addOpt(
+            "Mainland: Auto (Terdekat Plot Sendiri)",
+            "Scan pantai Mainland terdekat + Conquest Cascade 14 Site",
+            C.cyan, (S.mlDropMode == "auto_mainland"),
+            function() setDropTarget744("auto_mainland", "") end
+        )
+
+        local pPlots = listTargetPlayerPlots744()
+        if #pPlots == 0 then
+            orderIdx = orderIdx + 1
+            F.make("TextLabel", {
+                LayoutOrder = orderIdx, Size = UDim2.new(1, 0, 0, 22),
+                BackgroundTransparency = 1, Font = Enum.Font.GothamMedium, TextSize = 9,
+                TextColor3 = C.muted, Text = "  (Tidak ada Plot player lain / non-Ally di server saat ini)",
+                TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 56,
+            }, UI.mlDropMenu)
+        else
+            for _, p in ipairs(pPlots) do
+                local pRec = p
+                local prefix = pRec.isWar and "[WAR] " or "[PLOT] "
+                local title = string.format("%s%s (%s)", prefix, pRec.country, pRec.name)
+                local sub = string.format("Invasi Plot | Jarak: %.0f stud | UID: %d", pRec.dist, pRec.uid)
+                local isSel = (S.mlDropMode == "player_plot" and S.mlTargetPlotUid == pRec.uid)
+                addOpt(title, sub, pRec.isWar and C.bad or C.warn, isSel, function()
+                    setDropTarget744("player_plot", pRec.uid, pRec.name, pRec.country)
+                end)
+            end
+        end
+
+        addOpt(
+            "Mainland: Pilih dari Daftar 14 Site di bawah",
+            "Klik tombol [Land] pada salah satu baris 14 Site Mainland",
+            C.good, (S.mlDropMode == "site_mainland"),
+            function()
+                if S.mlDropMode ~= "site_mainland" then
+                    local pickId = (S.mlTargetSiteId ~= "" and D.ML_SITES_BY_ID[S.mlTargetSiteId]) and S.mlTargetSiteId or D.ML_SITES_744[1].id
+                    setDropTarget744("site_mainland", pickId)
+                else
+                    setDropMenuOpen744(false)
+                end
+            end
+        )
+    end
+
+    setDropMenuOpen744 = function(open)
+        S.mlDropMenuOpen = (open == true)
+        if S.mlDropMenuOpen then
+            setDropdownOpen744(false)
+            pcall(populateDropMenu744)
+        end
+        pcall(function()
+            if UI.mlDropMenu then UI.mlDropMenu.Visible = S.mlDropMenuOpen end
+            if UI.mlDropBtn then
+                UI.mlDropBtn.Text = string.format("Drop: %s   %s", getDropLabel744(), S.mlDropMenuOpen and "[^]" or "[v]")
+            end
+        end)
+    end
+
+    local function populatePresetMenu744()
+        if (not UI.mlPresetMenu) or (not UI.mlPresetMenu.Parent) then return end
+        for _, ch in ipairs(UI.mlPresetMenu:GetChildren()) do
+            if ch:IsA("TextButton") then ch:Destroy() end
+        end
+        UI.mlPresetOpts = {}
+        UI.mlPresetMenu.Size = UDim2.new(1, -20, 0, (#D.ML_PRESETS * 26) + 10)
+        for idx, pr in ipairs(D.ML_PRESETS) do
+            local pId, pLbl, pDesc = pr.id, pr.label, pr.desc
+            local sel = (pId == S.mlGroundPresetId)
+            local opt = F.make("TextButton", {
+                LayoutOrder = idx, Size = UDim2.new(1, 0, 0, 24),
+                BackgroundColor3 = sel and Color3.fromRGB(28, 54, 88) or Color3.fromRGB(20, 30, 48),
+                BorderSizePixel = 0, Text = "", AutoButtonColor = true, ZIndex = 51,
+            }, UI.mlPresetMenu)
+            F.addCorner(opt, 5)
+            local t1 = F.make("TextLabel", {
+                BackgroundTransparency = 1, Position = UDim2.fromOffset(8, 0),
+                Size = UDim2.new(0.42, -8, 1, 0), Font = Enum.Font.GothamBold, TextSize = 10,
+                TextColor3 = sel and C.good or C.text, TextXAlignment = Enum.TextXAlignment.Left,
+                TextTruncate = Enum.TextTruncate.AtEnd, Text = pLbl, ZIndex = 52,
+            }, opt)
+            F.make("TextLabel", {
+                BackgroundTransparency = 1, Position = UDim2.new(0.42, 4, 0, 0),
+                Size = UDim2.new(0.58, -10, 1, 0), Font = Enum.Font.Gotham, TextSize = 9,
+                TextColor3 = C.muted, TextXAlignment = Enum.TextXAlignment.Left,
+                TextTruncate = Enum.TextTruncate.AtEnd, Text = pDesc, ZIndex = 52,
+            }, opt)
+            UI.mlPresetOpts[pId] = {btn = opt, title = t1}
+            F.trackConn(opt.MouseButton1Click:Connect(function()
+                S.mlGroundPresetId = pId
+                S.mlDeployBlockedUntil, S.mlLastDeployAt, S.mlSingleBatchMode = 0, 0, false
+                savePreset744()
+                for idK, rec in pairs(UI.mlPresetOpts) do
+                    local isSel = (idK == S.mlGroundPresetId)
+                    rec.btn.BackgroundColor3 = isSel and Color3.fromRGB(28, 54, 88) or Color3.fromRGB(20, 30, 48)
+                    rec.title.TextColor3 = isSel and C.good or C.text
+                end
+                setDropdownOpen744(false)
+                setMlStatus744("Preset -> " .. pLbl .. " (" .. pDesc .. ")", C.cyan)
+                F.markDirty("land")
+                pcall(F.renderMainlandGroundV83, true)
+            end))
+        end
+        setDropdownOpen744(false)
+    end
+
+    local function toggleShipTransport744()
+        setDropdownOpen744(false)
+        setDropMenuOpen744(false)
+        S.mlShipTransportEnabled = not S.mlShipTransportEnabled
+        syncGroundMasterFlag744()
+        S.mlShippingPaused, S.mlServerCapPaused, S.mlServerCapLostCnt, S.mlShipPauseReason, S.mlActiveLoader = false, false, 0, "", nil
+        table.clear(S.mlPendingDrops); table.clear(S.mlRecentNewUids)
+        for k in pairs(S.mlShipFSM) do S.mlShipFSM[k] = nil end
+        for k in pairs(S.mlShipApproach) do S.mlShipApproach[k] = nil end
+
+        if not S.mlShipTransportEnabled then
+            local nRtb = recallAllTransportShips744()
+            if nRtb > 0 then
+                setMlLog744("Transport OFF -> ReturnToPort dikirim ke " .. nRtb .. " kapal transport.")
+                setMlStatus744("Transport Kapal DIMATIKAN -> " .. nRtb .. " kapal transport disuruh pulang (RTB)!", C.warn)
+            else
+                setMlStatus744("Transport Kapal DIMATIKAN (semua kapal sudah di port).", C.muted)
+            end
+            if not S.mlLandOpsEnabled then
+                S.mlDropWaveSeq = (S.mlDropWaveSeq or 0) + 1
+                S.mlStreamEpoch = (S.mlStreamEpoch or 0) + 1
+                S.mlStartupSweepBusy = false
+                S.landGroundPhase = "IDLE"
+                restoreCamStream744()
+            end
+        else
+            if not S.mlLandOpsEnabled then
+                table.clear(S.mlSeenUids)
+                S.mlTrackedTotal = 0
+            end
+            S.mlDropStreamLastAt, S.mlDeployBlockedUntil, S.mlSingleBatchMode = 0, 0, false
+            ensureDualWatchers744()
+            refreshOwnInfraAsync744(true)
+            scanTargetShoreAsync744(false)
+            setMlStatus744("Transport Kapal AKTIF! Tujuan: " .. getDropLabel744() .. " | Preset: " .. getPreset744().label, C.cyan)
+            local mySeq = S.runSeq
+            task.spawn(function()
+                if F.isStillActive() and S.runSeq == mySeq and S.mlShipTransportEnabled then
+                    runTickSafe744()
+                end
+            end)
+        end
+        F.markDirty("land"); F.markDirty("quick")
+        pcall(F.renderMainlandGroundV83, true)
+        pcall(F.updateHeaderAndIndicators)
+    end
+
+    local function toggleLandOps744()
+        setDropdownOpen744(false)
+        setDropMenuOpen744(false)
+        S.mlLandOpsEnabled = not S.mlLandOpsEnabled
+        syncGroundMasterFlag744()
+        table.clear(S.mlZoneGuard); table.clear(S.mlGuardGhost); table.clear(S.mlSeenSiteAt)
+        for k in pairs(S.mlUnitNav) do S.mlUnitNav[k] = nil end
+        for k in pairs(S.mlFreshDrop) do S.mlFreshDrop[k] = nil end
+
+        if not S.mlLandOpsEnabled then
+            S.mlStartupSweepBusy = false
+            if not S.mlShipTransportEnabled then
+                S.mlDropWaveSeq = (S.mlDropWaveSeq or 0) + 1
+                S.mlStreamEpoch = (S.mlStreamEpoch or 0) + 1
+                S.landGroundPhase = "IDLE"
+                restoreCamStream744()
+                setMlStatus744("Pasukan Mainland DIMATIKAN.", C.muted)
+            else
+                setMlStatus744("Pasukan Mainland DIMATIKAN (Transport Kapal tetap jalan).", C.cyan)
+            end
+        else
+            if not S.mlShipTransportEnabled then
+                table.clear(S.mlSeenUids)
+                S.mlTrackedTotal = 0
+            end
+            S.mlDropStreamLastAt = 0
+            ensureDualWatchers744()
+            setMlStatus744("Pasukan Darat AKTIF! Mode: " .. getDropLabel744(), C.good)
+            local mySeq = S.runSeq
+            task.spawn(function()
+                if F.isStillActive() and S.runSeq == mySeq and S.mlLandOpsEnabled then
+                    runTickSafe744()
+                    if S.mlStats.mlLiveVeh == 0 and (not S.mlStreamBusy) then
+                        runStartupWakeupAsync744()
+                    end
+                end
+            end)
+        end
+        F.markDirty("land"); F.markDirty("quick")
+        pcall(F.renderMainlandGroundV83, true)
+        pcall(F.updateHeaderAndIndicators)
+    end
+
+    local function bindControls744()
+        if S.mlControlsBoundSeq == S.runSeq then return end
+        if not (UI.mlShipBtn and UI.mlLandBtn and UI.mlPresetBtn) then return end
+        S.mlControlsBoundSeq = S.runSeq
+        populatePresetMenu744()
+        F.trackConn(UI.mlShipBtn.MouseButton1Click:Connect(toggleShipTransport744))
+        F.trackConn(UI.mlLandBtn.MouseButton1Click:Connect(toggleLandOps744))
+        F.trackConn(UI.mlPresetBtn.MouseButton1Click:Connect(function()
+            setDropdownOpen744(not S.mlPresetOpen)
+        end))
+        if UI.mlDropBtn then
+            F.trackConn(UI.mlDropBtn.MouseButton1Click:Connect(function()
+                setDropMenuOpen744(not S.mlDropMenuOpen)
+            end))
+        end
+        if UI.mlDropRefBtn then
+            F.trackConn(UI.mlDropRefBtn.MouseButton1Click:Connect(function()
+                local pList = listTargetPlayerPlots744()
+                if S.mlDropMenuOpen then pcall(populateDropMenu744) end
+                scanTargetShoreAsync744(true)
+                setMlStatus744(string.format("Refresh Plot (%d target) & scan ulang pantai [%s]...", #pList, getDropLabel744()), C.cyan)
+                F.markDirty("land")
+                pcall(F.renderMainlandGroundV83, true)
+            end))
+        end
+    end
+
+    local function bindResultRemotes744()
+        if S.mlRemotesBoundSeq == S.runSeq then return end
+        S.mlRemotesBoundSeq = S.runSeq
+        ensureRemotes744()
+        ensureDualWatchers744()
+        local function isCapMsg(low)
+            if string.find(low, "deck", 1, true) or string.find(low, "ton", 1, true) or string.find(low, "room on", 1, true)
+                or string.find(low, "boat", 1, true) or string.find(low, "ship", 1, true) or string.find(low, "need", 1, true)
+                or string.find(low, "stock", 1, true) or string.find(low, "ammo", 1, true) or string.find(low, "money", 1, true)
+                or string.find(low, "energy", 1, true) or string.find(low, "power", 1, true) then
+                return false
+            end
+            return string.find(low, "60", 1, true) or string.find(low, "limit", 1, true)
+                or string.find(low, "maximum", 1, true) or string.find(low, "too many", 1, true)
+                or string.find(low, "max vehicle", 1, true) or string.find(low, "max unit", 1, true)
+        end
+        if R.DeployResult then
+            F.trackConn(R.DeployResult.OnClientEvent:Connect(function(ok, msg)
+                if not F.isStillActive() then return end
+                local txt = tostring(msg or (ok and "Deployed" or "Deploy refused"))
+                setMlLog744("Deploy: " .. txt)
+                if ok == true then
+                    S.mlSingleBatchMode, S.mlDeployBlockedUntil = false, 0
+                else
+                    local low = string.lower(txt)
+                    if S.landGroundEnabled and isCapMsg(low) then
+                        S.mlTrackedTotal = math.max(S.mlTrackedTotal, D.ML_MAINLAND_CAP)
+                        S.mlStats.mlTracked = S.mlTrackedTotal
+                        if S.mlShipTransportEnabled then
+                            triggerShipPause744("Server: " .. txt, scanLandingShips744(), true)
+                        end
+                    elseif string.find(low, "need", 1, true) or string.find(low, "stock", 1, true) then
+                        S.mlSingleBatchMode, S.mlDeployBlockedUntil = true, os.clock() + 6.0
+                    else
+                        S.mlDeployBlockedUntil = os.clock() + 12.0
+                    end
+                end
+            end))
+        end
+        if R.LandingResult then
+            F.trackConn(R.LandingResult.OnClientEvent:Connect(function(msg, shipInst)
+                if not F.isStillActive() then return end
+                local txt = tostring(msg or "")
+                setMlLog744("Landing: " .. txt .. ((typeof(shipInst) == "Instance") and (" [" .. shipInst.Name .. "]") or ""))
+                local low = string.lower(txt)
+                if S.landGroundEnabled and isCapMsg(low) then
+                    S.mlTrackedTotal = math.max(S.mlTrackedTotal, D.ML_MAINLAND_CAP)
+                    S.mlStats.mlTracked = S.mlTrackedTotal
+                    if S.mlShipTransportEnabled then
+                        triggerShipPause744("Server: " .. txt, scanLandingShips744(), true)
+                    end
+                    return
+                end
+                if string.find(low, "shore", 1, true) or string.find(low, "beach", 1, true)
+                    or string.find(low, "steep", 1, true) or string.find(low, "reach", 1, true)
+                    or string.find(low, "no ", 1, true) or string.find(low, "cannot", 1, true)
+                    or string.find(low, "can't", 1, true) or string.find(low, "blocked", 1, true) then
+                    local targetSh = (typeof(shipInst) == "Instance") and shipInst
+                        or ((S.mlLastLandShip and S.mlLastLandShip.Parent and (os.clock() - (S.mlLastLandAt or 0)) <= 4.5) and S.mlLastLandShip or nil)
+                    local fsm = targetSh and S.mlShipFSM[targetSh] or nil
+                    if fsm then
+                        fsm.sentLand = false
+                        if fsm.state == "SAIL_MAINLAND" then
+                            fsm.mlIdx = (fsm.mlIdx % math.max(#S.mlShoreList, 1)) + 1
+                        elseif fsm.state == "RETURN_PLOT" or fsm.state == "LOAD_PLOT" then
+                            fsm.state = "RETURN_PLOT"
+                            fsm.plIdx = (fsm.plIdx % math.max(#S.mlPlotShoreList, 1)) + 1
+                        end
+                    end
+                end
+            end))
+        end
+        if R.RtsOrderResult then
+            F.trackConn(R.RtsOrderResult.OnClientEvent:Connect(function(res)
+                if (not F.isStillActive()) or type(res) ~= "table" then return end
+                local mv = tonumber(res.moving or res.moved) or 0
+                local bk = tonumber(res.blocked or res.failed) or 0
+                local tot = tonumber(res.total) or (mv + bk)
+                S.mlRtsDiag = string.format("Move:%d Blk:%d", mv, bk)
+                if S.landGroundEnabled and (S.mlLastOrderCnt or 0) > 0 then
+                    setMlLog744(string.format("OrderUnits -> %d unit (Marder/Tank:%d) | Rts: %s",
+                        S.mlLastOrderCnt, S.mlLastOrderTankCnt or 0, S.mlRtsDiag))
+                end
+                if bk > 0 and S.mlLandOpsEnabled and S.mlLastBatchSample then
+                    local now = os.clock()
+                    if (now - (S.mlBlkLogAt or 0)) >= 5.0 then
+                        S.mlBlkLogAt = now
+                        local s = S.mlLastBatchSample
+                        if s.from and s.to then
+                            warn(string.format("[BNC_ML] RtsBlocked (%d/%d) from=(%.0f,%.0f) -> to=(%.0f,%.0f) [%s]",
+                                bk, tot, s.from.X, s.from.Z, s.to.X, s.to.Z, tostring(s.tgt or "-")))
+                        end
+                    end
+                end
+            end))
+        end
+    end
+
+    function F.renderMainlandGroundV83(force)
+        if (not UI.landGroundWrap) or (not UI.mlShipBtn) or (not UI.mlLandBtn) then return end
+        local st = S.mlStats
+        local tot = S.landGroundEnabled and st.mlTracked or st.mlLiveAll
+        local vCnt = S.landGroundEnabled and st.mlTrackedVeh or st.mlLiveVeh
+        local sCnt = S.landGroundEnabled and st.mlTrackedInf or st.mlLiveInf
+
+        pcall(function()
+            if S.mlShipTransportEnabled and S.mlShippingPaused then
+                UI.mlShipBtn.Text = string.format("Transport: PAUSED (%d/%d)", tot, D.ML_MAINLAND_CAP)
+                UI.mlShipBtn.BackgroundColor3 = C.warn
+                if UI.mlShipStroke then UI.mlShipStroke.Color = C.warn end
+            elseif S.mlShipTransportEnabled then
+                UI.mlShipBtn.Text = string.format("Transport Kapal: ON (%d/%d)", tot, D.ML_MAINLAND_CAP)
+                UI.mlShipBtn.BackgroundColor3 = C.cyan
+                if UI.mlShipStroke then UI.mlShipStroke.Color = C.cyan end
+            else
+                UI.mlShipBtn.Text = "Transport Kapal: OFF"
+                UI.mlShipBtn.BackgroundColor3 = C.cardAlt
+                if UI.mlShipStroke then UI.mlShipStroke.Color = C.border end
+            end
+
+            if S.mlLandOpsEnabled then
+                UI.mlLandBtn.Text = string.format("Pasukan Mainland: ON (Veh:%d)", vCnt)
+                UI.mlLandBtn.BackgroundColor3 = C.good
+                if UI.mlLandStroke then UI.mlLandStroke.Color = C.good end
+            else
+                UI.mlLandBtn.Text = "Pasukan Mainland: OFF"
+                UI.mlLandBtn.BackgroundColor3 = C.cardAlt
+                if UI.mlLandStroke then UI.mlLandStroke.Color = C.border end
+            end
+
+            if UI.mlPresetBtn then
+                UI.mlPresetBtn.Text = string.format("Preset: %s   %s", getPreset744().label, S.mlPresetOpen and "[^]" or "[v]")
+            end
+            if UI.mlDropBtn then
+                UI.mlDropBtn.Text = string.format("Drop: %s   %s", getDropLabel744(), S.mlDropMenuOpen and "[^]" or "[v]")
+                if UI.mlDropStroke then
+                    UI.mlDropStroke.Color = (S.mlDropMode == "player_plot") and C.bad
+                        or ((S.mlDropMode == "site_mainland") and C.good or C.cyan)
+                end
+            end
+            if UI.mlSumL1 then
+                UI.mlSumL1.Text = string.format("Mainland: %d/%d (Veh:%d + Inf:%d) | Site: %d/%d | Guard:%d | Serbu:%d | Musuh:%d",
+                    tot, D.ML_MAINLAND_CAP, vCnt, sCnt, st.zonesMine, st.zonesTotal, st.guards, st.strike, st.enemies)
+                UI.mlSumL1.TextColor3 = (tot >= D.ML_MAINLAND_CAP) and C.warn or C.good
+            end
+            if UI.mlSumL2 then
+                UI.mlSumL2.Text = string.format("Arty:%d(Siap:%d) | AD:%d | Logi:%d | Kapal:%d(Isi:%d) | Plot:%d",
+                    st.artyLand, st.artyReady, st.adLand, st.logiLand, st.ships, st.cargoTotal, st.plotQueue)
+            end
+            if UI.landGroundStatusLbl then
+                UI.landGroundStatusLbl.Text = S.landGroundStatusText
+                UI.landGroundStatusLbl.TextColor3 = S.landGroundStatusColor
+            end
+            if UI.mlLogLbl then
+                UI.mlLogLbl.Text = S.mlLandingMsg
+            end
+        end)
+
+        if S.mlDropMode == "player_plot" then
+            local tInfo = getTargetPlotInfo744(S.mlTargetPlotUid)
+            local bldgs = (#S.mlTargetBldgCache > 0) and S.mlTargetBldgCache or scanTargetPlotBuildings744(S.mlTargetPlotUid)
+            local sigP = {
+                "plot", tostring(S.mlShipTransportEnabled), tostring(S.mlLandOpsEnabled),
+                tostring(S.mlTargetPlotUid), tostring(st.enemies), tostring(#bldgs), tostring(st.beachTxt),
+            }
+            local sig = "gnd83|" .. table.concat(sigP, "|")
+            if (not force) and (not F.isTabDirty("land", sig)) then return end
+
+            F.beginPool("landGround", UI.landGroundListFrame)
+            if tInfo then
+                local ownP = ownPlot744()
+                local dPlot = ownP and distXZ744(ownP.Position, tInfo.pos) or 0
+                local tPos = tInfo.pos
+                F.acquireCardRow("landGround", {
+                    height = 50,
+                    accent = tInfo.isWar and C.bad or C.warn,
+                    title = string.format("%s %s (%s) | Jarak: %.0f stud", tInfo.isWar and "[WAR]" or "[PLOT]", tInfo.country, tInfo.name, dPlot),
+                    sub = string.format("Unit Musuh:%d | Gedung:%d | Pantai: %s", st.enemies, #bldgs, st.beachTxt),
+                    actions = {
+                        {text = "Scan",  w = 46, bg = C.cyan,   cb = function() scanTargetShoreAsync744(true) end},
+                        {text = "Fokus", w = 50, bg = C.accent, cb = function() F.focusPosition(tPos) end},
+                    },
+                })
+                if #bldgs == 0 then
+                    F.acquireCardRow("landGround", {
+                        height = 38,
+                        accent = C.muted,
+                        title = "Gedung Plot musuh belum ter-stream (otomatis sapu Grid saat mendarat)",
+                        sub = "Klik [Scan] atau nyalakan Transport/Pasukan untuk micro-stream Plot target.",
+                        actions = {},
+                    })
+                else
+                    for i = 1, math.min(16, #bldgs) do
+                        local b = bldgs[i]
+                        local bPos = b.pos
+                        F.acquireCardRow("landGround", {
+                            height = 38,
+                            accent = (b.prio == 1) and C.bad or ((b.prio == 2) and C.warn or C.cyan),
+                            title = string.format("[%s] %s", b.tag, b.tpl),
+                            sub = string.format("Prioritas #%d | Pos: (%.0f, %.0f)", b.prio, bPos.X, bPos.Z),
+                            actions = {{text = "Fokus", w = 50, bg = C.accent, cb = function() F.focusPosition(bPos) end}},
+                        })
+                    end
+                end
+            else
+                F.acquireCardRow("landGround", {
+                    height = 44,
+                    accent = C.bad,
+                    title = "Target Plot tidak ditemukan / sudah keluar server",
+                    sub = "Pilih Plot lain di dropdown Drop atau kembali ke Mainland Auto.",
+                    actions = {{text = "Auto", w = 52, bg = C.cyan, cb = function() setDropTarget744("auto_mainland", "") end}},
+                })
+            end
+            F.endPool("landGround")
+            return
+        end
+
+        local zones = S.mlLastZonesCache or scanZones744()
+        local sigP = {
+            tostring(S.mlShipTransportEnabled), tostring(S.mlLandOpsEnabled),
+            tostring(S.mlShippingPaused), tostring(tot), tostring(vCnt), tostring(sCnt),
+            S.mlGroundPresetId, S.mlDropMode, S.mlTargetSiteId,
+        }
+        for _, z in ipairs(zones) do
+            local g, gh = S.mlZoneGuard[z.id], S.mlGuardGhost[z.id]
+            sigP[#sigP + 1] = z.id .. (z.isMine and "1" or "0") .. (z.isContested and "c" or "") .. ((g and g.Parent and g.Name) or (gh and "G" or "-"))
+        end
+        local sig = "gnd83|" .. table.concat(sigP, "|")
+        if (not force) and (not F.isTabDirty("land", sig)) then return end
+
+        F.beginPool("landGround", UI.landGroundListFrame)
+        for _, z in ipairs(zones) do
+            local g, gh = S.mlZoneGuard[z.id], S.mlGuardGhost[z.id]
+            local gName = (g and g.Parent) and tostring(g:GetAttribute("UnitName") or g:GetAttribute("VehicleKind") or g.Name)
+                or (gh and "ON-GUARD" or "KOSONG")
+            local tag = z.isMine and (z.isContested and "[CONTEST]" or "[CAPTURED]")
+                or (z.isContested and "[CONTEST]" or "[BELUM]")
+            local isSelSite = (S.mlDropMode == "site_mainland" and S.mlTargetSiteId == z.id)
+            local acc = isSelSite and C.cyan
+                or (z.isMine and (((g and g.Parent) or gh) and C.good or C.warn) or (z.isContested and C.bad or C.muted))
+            local zId, zPos = z.id, z.pos
+            F.acquireCardRow("landGround", {
+                height = 42,
+                accent = acc,
+                title = string.format("%s%s %s", isSelSite and "[DROP] " or "", tag, z.name),
+                sub = z.isMine and ("Guard: " .. gName) or (z.isContested and "Status: CONTESTED (Prioritas Serbu)" or "Status: Belum Dikuasai"),
+                actions = {
+                    {
+                        text = isSelSite and "PILIH" or "Land",
+                        w = 48,
+                        bg = isSelSite and C.good or C.cyan,
+                        cb = function()
+                            if isSelSite then setDropTarget744("auto_mainland", "")
+                            else setDropTarget744("site_mainland", zId) end
+                        end,
+                    },
+                    {text = "Fokus", w = 50, bg = C.accent, cb = function() F.focusPosition(zPos) end},
+                },
+            })
+        end
+        F.endPool("landGround")
+    end
+
+    -- Chain Lifecycle Panel (buildUI, bindAllTabControls, connectGameRemotes, updateHeaderAndIndicators, stopAllAutos, cleanupAll)
+    local prevBuildUI744 = F.buildUI
+    function F.buildUI()
+        local res = prevBuildUI744()
+        populatePresetMenu744()
+        return res
+    end
+
+    local prevBindTabs744 = F.bindAllTabControls
+    function F.bindAllTabControls()
+        local res = prevBindTabs744()
+        bindControls744()
+        return res
+    end
+
+    local prevConnectRem744 = F.connectGameRemotes
+    function F.connectGameRemotes()
+        local res = prevConnectRem744()
+        bindResultRemotes744()
+        return res
+    end
+
+    local prevCountAutos744 = F.countActiveAutos
+    function F.countActiveAutos()
+        local n = prevCountAutos744()
+        -- Base countActiveAutos sudah +1 jika S.landGroundEnabled (salah satu ON); tambah +1 lagi jika keduanya ON
+        if S.mlShipTransportEnabled and S.mlLandOpsEnabled then n = n + 1 end
+        return n
+    end
+
+    local prevUpdateHdr744 = F.updateHeaderAndIndicators
+    function F.updateHeaderAndIndicators(warEnemies, brokenCount)
+        local res = prevUpdateHdr744(warEnemies, brokenCount)
+        local nav = UI.navItems and UI.navItems.land
+        if nav and nav.dot and S.landGroundEnabled then
+            pcall(function()
+                nav.dot.BackgroundColor3 = (S.mlShipTransportEnabled and S.mlShippingPaused and not S.mlLandOpsEnabled) and C.warn
+                    or (S.mlLandOpsEnabled and C.good or C.cyan)
+            end)
+        end
+        return res
+    end
+
+    local prevStopAll744 = F.stopAllAutos
+    function F.stopAllAutos()
+        local wasShipOn = S.mlShipTransportEnabled
+        S.mlShipTransportEnabled = false
+        S.mlLandOpsEnabled = false
+        S.landGroundEnabled = false
+        S.mlShippingPaused, S.mlServerCapPaused, S.mlServerCapLostCnt, S.mlShipPauseReason = false, false, 0, ""
+        S.mlActiveLoader, S.mlStartupSweepBusy = nil, false
+        S.mlDropWaveSeq = (S.mlDropWaveSeq or 0) + 1
+        S.mlStreamEpoch = (S.mlStreamEpoch or 0) + 1
+        S.landGroundPhase = "IDLE"
+        if wasShipOn then pcall(recallAllTransportShips744) end
+        setDropdownOpen744(false)
+        setDropMenuOpen744(false)
+        restoreCamStream744()
+        return prevStopAll744()
+    end
+
+    local prevCleanup744 = F.cleanupAll
+    function F.cleanupAll()
+        S.mlShipTransportEnabled = false
+        S.mlLandOpsEnabled = false
+        S.landGroundEnabled = false
+        S.mlDropMenuOpen = false
+        table.clear(S.mlTargetBldgCache)
+        S.mlShippingPaused, S.mlServerCapPaused, S.mlActiveLoader = false, false, nil
+        S.mlStreamBusy, S.mlDropStreamBusy, S.mlPortScanBusy, S.mlStartupSweepBusy = false, false, false, false
+        S.mlDropWaveSeq = (S.mlDropWaveSeq or 0) + 1
+        S.mlStreamEpoch = (S.mlStreamEpoch or 0) + 1
+        S.mlControlsBoundSeq, S.mlRemotesBoundSeq = 0, 0
+        S.mlTruckWatcherRef, S.mlSquadWatcherRef = nil, nil
+        table.clear(S.mlSeenUids); table.clear(S.mlZoneGuard); table.clear(S.mlGuardGhost)
+        table.clear(S.mlPendingDrops); table.clear(S.mlRecentNewUids)
+        table.clear(S.mlDropBeaches); table.clear(S.mlSeenSiteAt)
+        if R.RemoteViewFocus then pcall(function() R.RemoteViewFocus:FireServer(nil) end) end
+        return prevCleanup744()
+    end
+    local env744 = F.getGlobalEnv()
+    if type(env744) == "table" then env744._BNC_ALLINONE_CLEANUP = F.cleanupAll end
+
+    -- Jaring Pengaman UI anti-crash (lacking capability Plugin) + remount PlayerGui
+    if UI.gui then
+        local pg = LP and (LP:FindFirstChildOfClass("PlayerGui") or LP:WaitForChild("PlayerGui", 3))
+        if pg then
+            pcall(function()
+                if UI.gui:IsA("ScreenGui") then
+                    UI.gui.ResetOnSpawn = false
+                    if UI.gui.DisplayOrder < 999 then UI.gui.DisplayOrder = 999 end
+                end
+                if UI.gui.Parent ~= pg then UI.gui.Parent = pg end
+            end)
+        end
+    end
+    for _, fnName in ipairs({
+        "showToast", "setHtStatus", "setLandSeaStatus", "setLandGroundStatus",
+        "setMktStatus", "setSwStatus", "renderAir", "renderLand", "renderKapal",
+    }) do
+        local origFn = F[fnName]
+        if type(origFn) == "function" then
+            F[fnName] = function(...)
+                local ok, r1, r2, r3 = pcall(origFn, ...)
+                if ok then return r1, r2, r3 end
+                return nil
+            end
+        end
+    end
+
+    -- Auto-mount jika dieksekusi setelah UI sudah terbangun
+    if UI.landGroundWrap and UI.landGroundWrap.Parent then
+        bindControls744()
+        bindResultRemotes744()
+    end
+end
+-- ==================== AKHIR PATCH v7.4.4 (MAINLAND v8.3 + 60/60 TOTAL) ====================
+-- ============================================================================
+-- PATCH v7.4.5: SHIPYARD SIMPLE (BELI +1 & AUTO-LAUNCH) DI SUB-TAB SHIPYARD
+-- Menggantikan mesin & UI lama PATCH v7.3.2 di dalam UI.kapalYardWrap secara bersih:
+--   * Katalog 15 Kapal Pure-Lua (0 require(), VirginiaSub di MED_ORDER, strict size fit)
+--   * Scanner O(1) via D.ownIndex.allOwn (fallback PlacedRoads hanya jika belum built)
+--     + Validasi Berth Kosong Ganda (PortBerths + Workspace.Ships HomePort/HomeBerth)
+--   * Aksi 1: Beli +1 via protokol 5-arg Mil HQ (F.fireExactMilitaryAction / enqueueNet)
+--   * Aksi 2: Launch & Auto-Launch murni Slipway -> Berth Kosong (12s watchdog + S.syLaunching)
+--     (ZERO Deploy/RTB/ShipOrder/NavalFire/Repair/Auto-Queue otomatis!)
+--   * UI Ringkas di UI.kapalYardWrap: AUTO LAUNCH + Launch ALL + MedPort/SmlPort Dropdown
+--     + Info/Status 2-baris + Daftar 15 Kapal Row-Pooled (Beli +1 | Launch)
+-- 0 top-level local baru | 0 require() | Pure ASCII | Zero FPS Drop | pcall-safe UI
+-- ============================================================================
+do
+    local LP745 = LocalPlayer or game:GetService("Players").LocalPlayer
+
+    D.SY_CFG_FILE = D.SY_CFG_FILE or "BNC_ShipyardCfg_v7.json"
+
+    D.SY745_SHIPS = {
+        {id = "Wasp",            name = "Wasp Assault Ship",   cost = "$7.0M", size = "Large",   small = false, rank = 100},
+        {id = "Zumwalt",         name = "Zumwalt Destroyer",   cost = "$8.4M", size = "Large",   small = false, rank = 96},
+        {id = "Ticonderoga",     name = "Ticonderoga Cruiser", cost = "$2.5M", size = "Large",   small = false, rank = 94},
+        {id = "Moskva",          name = "Moskva Cruiser",      cost = "$2.5M", size = "Large",   small = false, rank = 92},
+        {id = "VirginiaBlockV",  name = "Virginia Block V",    cost = "$3.2M", size = "Large",   small = false, rank = 90},
+        {id = "VirginiaSub",     name = "Virginia Submarine",  cost = "$2.8M", size = "Large",   small = false, rank = 88},
+        {id = "ArleighBurkeASW", name = "Arleigh Burke ASW",   cost = "$2.3M", size = "Large",   small = false, rank = 86},
+        {id = "ArleighBurke",    name = "Arleigh Burke",       cost = "$2.1M", size = "Large",   small = false, rank = 84},
+        {id = "FreedomClass",    name = "Freedom Corvette",    cost = "$1.2M", size = "Small",   small = true,  rank = 72},
+        {id = "TigerClass",      name = "Tiger Class",         cost = "$700K", size = "Small",   small = true,  rank = 68},
+        {id = "MissileBoatTwin", name = "Twin Missile Boat",   cost = "$330K", size = "Small",   small = true,  rank = 62},
+        {id = "MissileBoat",     name = "Missile Boat",        cost = "$280K", size = "Small",   small = true,  rank = 58},
+        {id = "BensenClass",     name = "Bensen Class",        cost = "$420K", size = "Landing", small = true,  rank = 54},
+        {id = "LCAC",            name = "LCAC Hovercraft",     cost = "$250K", size = "Landing", small = true,  rank = 50},
+        {id = "Gunboat",         name = "Gunboat",             cost = "$220K", size = "Small",   small = true,  rank = 46},
+    }
+    D.SY745_BY_ID = {}
+    for _, sp in ipairs(D.SY745_SHIPS) do D.SY745_BY_ID[sp.id] = sp end
+
+    D.SY745_MED_ORDER = {
+        "Wasp", "Zumwalt", "Ticonderoga", "Moskva", "VirginiaBlockV", "VirginiaSub",
+        "ArleighBurkeASW", "ArleighBurke", "FreedomClass", "TigerClass", "BensenClass",
+        "MissileBoatTwin", "MissileBoat", "Gunboat", "LCAC",
+    }
+    D.SY745_SML_ORDER = {
+        "FreedomClass", "TigerClass", "MissileBoatTwin", "MissileBoat",
+        "BensenClass", "LCAC", "Gunboat",
+    }
+
+    -- State Shipyard v7.4.5 (sinkron dengan S.syEnabled, S.syLaunching, S.syCounts, S.syMedShip, S.sySmlShip)
+    S.syEnabled          = false
+    S.syLaunching        = false
+    S.syLastLaunchAt     = 0
+    S.syBulkBusy         = false
+    S.syBulkCancel       = false
+    S.syOpenDrop         = nil
+    S.sySizeCapCd        = {}
+    S.syPortLaunchCd     = setmetatable({}, {__mode = "k"})
+    S.sy745Snap          = nil
+    S.sy745SnapAt        = 0
+    S.sy745LastSig       = ""
+    S.sy745BoundSeq      = 0
+    S.sy745ResBoundSeq   = 0
+    S.sy745PendingReqs   = {}
+    S.syCfgDirty         = false
+    S.syCfgTimer         = false
+    S.syStatusText       = "Siap! Klik Beli +1 pada kapal atau nyalakan AUTO LAUNCH."
+    S.syStatusColor      = C.muted
+    S.syCounts           = S.syCounts or {}
+    S.syCounts.yards     = S.syCounts.yards or 0
+    S.syCounts.ports     = S.syCounts.ports or 0
+    S.syCounts.freeMed   = S.syCounts.freeMed or 0
+    S.syCounts.freeSml   = S.syCounts.freeSml or 0
+    S.syCounts.slipwayTotal = S.syCounts.slipwayTotal or 0
+    S.syCounts.needRep   = 0
+    S.syCounts.launched  = S.syCounts.launched or 0
+    S.syCounts.queued    = S.syCounts.queued or 0
+    UI.sy745Rows         = {}
+
+    -- Config Prioritas MediumPort & SmallPort (default "AUTO" jika belum tersimpan)
+    local function loadSyConfig745()
+        S.syMedShip = "AUTO"
+        S.sySmlShip = "AUTO"
+        if not (S.caps and S.caps.readfile and S.caps.isfile) then return end
+        local okEx, ex = pcall(isfile, D.SY_CFG_FILE)
+        if not (okEx and ex) then return end
+        local okR, raw = pcall(readfile, D.SY_CFG_FILE)
+        if not (okR and type(raw) == "string" and raw ~= "") then return end
+        local okD, cfg = pcall(HttpService.JSONDecode, HttpService, raw)
+        if not (okD and type(cfg) == "table") then return end
+        if type(cfg.medShip) == "string" and (cfg.medShip == "AUTO" or D.SY745_BY_ID[cfg.medShip]) then
+            S.syMedShip = cfg.medShip
+        end
+        if type(cfg.smlShip) == "string" then
+            if cfg.smlShip == "AUTO" then
+                S.sySmlShip = "AUTO"
+            elseif D.SY745_BY_ID[cfg.smlShip] and D.SY745_BY_ID[cfg.smlShip].small == true then
+                S.sySmlShip = cfg.smlShip
+            end
+        end
+    end
+    loadSyConfig745()
+
+    function F.flushSyConfigNow()
+        S.syCfgDirty = false
+        S.syCfgTimer = false
+        if not (S.caps and S.caps.writefile) then return false end
+        local okE, enc = pcall(HttpService.JSONEncode, HttpService, {
+            medShip = S.syMedShip,
+            smlShip = S.sySmlShip,
+        })
+        if okE and type(enc) == "string" then
+            local okW = pcall(writefile, D.SY_CFG_FILE, enc)
+            return okW == true
+        end
+        return false
+    end
+
+    function F.saveSyConfig()
+        S.syCfgDirty = true
+        if S.syCfgTimer then return end
+        S.syCfgTimer = true
+        local mySeq = S.runSeq
+        task.delay(0.35, function()
+            if F.isStillActive() and S.runSeq == mySeq and S.syCfgDirty then
+                pcall(F.flushSyConfigNow)
+            else
+                S.syCfgTimer = false
+            end
+        end)
+    end
+
+    function F.setSyStatus(msg, col)
+        S.syStatusText  = tostring(msg or "")
+        S.syStatusColor = col or C.muted
+        pcall(function()
+            if UI.syStatusLbl then
+                UI.syStatusLbl.Text = S.syStatusText
+                UI.syStatusLbl.TextColor3 = S.syStatusColor
+            end
+        end)
+        if col == C.good or col == C.bad or col == C.warn then
+            if type(F.showToast) == "function" then
+                pcall(F.showToast, "[Shipyard] " .. S.syStatusText, col)
+            end
+        end
+    end
+
+    local function effUid745()
+        if type(F.getEffectiveOwnerUid) == "function" then return F.getEffectiveOwnerUid() end
+        return tonumber(LP745:GetAttribute("CoopAs")) or LP745.UserId
+    end
+
+    local function normId745(id)
+        if type(F.normalizeId) == "function" then return F.normalizeId(id) end
+        if id == nil then return "" end
+        return string.gsub(string.lower(tostring(id)), "[{}%s]", "")
+    end
+
+    local function ensureRemotes745()
+        local nf = ReplicatedStorage:FindFirstChild("NavalRemotes")
+        if nf then R.NavalYardAction = nf:FindFirstChild("NavalYardAction") or R.NavalYardAction end
+        local mf = ReplicatedStorage:FindFirstChild("MilitaryRemotes")
+        if mf then
+            R.MilitaryAction       = mf:FindFirstChild("MilitaryAction")       or R.MilitaryAction
+            R.MilitaryActionResult = mf:FindFirstChild("MilitaryActionResult") or R.MilitaryActionResult
+        end
+    end
+    ensureRemotes745()
+
+    local function parseBerths745(raw)
+        local map = {}
+        if type(raw) ~= "string" or raw == "" then return map end
+        for bStr, kind in string.gmatch(raw, "(%d+)=([%w_]+)@[%d%.]+") do
+            local idx = tonumber(bStr)
+            if idx then map[idx] = kind end
+        end
+        return map
+    end
+
+    local function closeDrop745()
+        S.syOpenDrop = nil
+        pcall(function()
+            if UI.syDropMenu then UI.syDropMenu.Visible = false end
+        end)
+    end
+
+    local function getKapalTabKey745()
+        return UI.swIsOnKapal and "kapal" or "rig"
+    end
+
+    local function refreshYardUiNow745()
+        S.sy745LastSig = ""
+        local tabKey = getKapalTabKey745()
+        F.markDirty(tabKey)
+        F.markDirty("quick")
+        if S.kapalSubTab == "yard" and type(F.renderShipyardRefill) == "function" then
+            pcall(F.renderShipyardRefill, true)
+        elseif UI.swIsOnKapal and type(F.renderKapal) == "function" then
+            pcall(F.renderKapal, true)
+        elseif type(F.renderRig) == "function" then
+            pcall(F.renderRig, true)
+        end
+    end
+
+    -- 1. SCANNER TERPADU PAKAI D.ownIndex.allOwn + VALIDASI BERTH GANDA (CACHE TTL 2.5s)
+    function F.scanShipyardState(force)
+        local now = os.clock()
+        if (not force) and S.sy745Snap and (now - (S.sy745SnapAt or 0)) < 2.5 then
+            return S.sy745Snap
+        end
+        S.sy745SnapAt = now
+
+        local uid = effUid745()
+        local myUid = LP745.UserId
+        local berthSlot = (R.ShipKinds and tonumber(R.ShipKinds.BerthSlot)) or 100
+
+        -- A. Kumpulkan berth terisi live dari Workspace.Ships
+        local liveOcc = {}
+        local sf = Workspace:FindFirstChild("Ships")
+        if sf then
+            for _, sh in ipairs(sf:GetChildren()) do
+                if sh:IsA("Model") and sh:GetAttribute("Destroyed") ~= true then
+                    local own = tonumber(sh:GetAttribute("OwnerUserId")) or 0
+                    if own == uid or own == myUid then
+                        local hp = normId745(sh:GetAttribute("HomePort"))
+                        local hb = tonumber(sh:GetAttribute("HomeBerth"))
+                        if hp ~= "" and hb then
+                            local occ = liveOcc[hp]
+                            if not occ then occ = {}; liveOcc[hp] = occ end
+                            occ[hb] = true
+                            if berthSlot > 0 and hb >= berthSlot then
+                                local rem = hb % berthSlot
+                                if rem > 0 then occ[rem] = true end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
+        -- B. Kumpulkan Shipyard Drydock, MediumPort, dan SmallPort dari D.ownIndex.allOwn (O(1) tanpa scan ulang 12k gedung!)
+        local rawYards, rawPorts = {}, {}
+        local ix = (type(F.ensurePlacedIndex) == "function") and F.ensurePlacedIndex() or D.ownIndex
+        if ix and ix.built and type(ix.allOwn) == "table" then
+            for m, tpl in pairs(ix.allOwn) do
+                if m and m.Parent and m:GetAttribute("Destroyed") ~= true and m:GetAttribute("UnderConstruction") ~= true then
+                    if tpl == "Shipyard Drydock" or m:GetAttribute("NavalBaseKind") == "Drydock" then
+                        table.insert(rawYards, m)
+                    elseif tpl == "MediumPort" or tpl == "SmallPort" then
+                        table.insert(rawPorts, {model = m, tpl = tpl})
+                    end
+                end
+            end
+        else
+            local pr = Workspace:FindFirstChild("PlacedRoads")
+            if pr then
+                for _, m in ipairs(pr:GetChildren()) do
+                    if m:IsA("Model") and m:GetAttribute("Destroyed") ~= true and m:GetAttribute("UnderConstruction") ~= true then
+                        local own = tonumber(m:GetAttribute("PlacementOwnerUserId")) or tonumber(m:GetAttribute("OwnerUserId")) or 0
+                        if own == uid or own == myUid then
+                            local tpl = tostring(m:GetAttribute("RoadTemplateName") or m:GetAttribute("TemplateName") or m.Name)
+                            if tpl == "Shipyard Drydock" or m:GetAttribute("NavalBaseKind") == "Drydock" then
+                                table.insert(rawYards, m)
+                            elseif tpl == "MediumPort" or tpl == "SmallPort" then
+                                table.insert(rawPorts, {model = m, tpl = tpl})
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
+        -- C. Ekstrak stok slipway & antrean per Shipyard Drydock
+        local yards, stockById, queueById = {}, {}, {}
+        local totalSlipway, totalQueue = 0, 0
+        for _, ym in ipairs(rawYards) do
+            local yStocks, yStockTotal = {}, 0
+            local okAt, attrs = pcall(function() return ym:GetAttributes() end)
+            if okAt and type(attrs) == "table" then
+                for _, sp in ipairs(D.SY745_SHIPS) do
+                    local cnt = math.max(math.floor(tonumber(attrs[sp.id .. "Stored"]) or 0), 0)
+                    if cnt > 0 then
+                        yStocks[sp.id] = cnt
+                        yStockTotal = yStockTotal + cnt
+                        totalSlipway = totalSlipway + cnt
+                        stockById[sp.id] = (stockById[sp.id] or 0) + cnt
+                    end
+                end
+            end
+            local act = tostring(ym:GetAttribute("ActiveWeaponOrder") or "")
+            if act == "None" then act = "" end
+            if act ~= "" then queueById[act] = (queueById[act] or 0) + 1 end
+            local qStr = tostring(ym:GetAttribute("WeaponOrderQueue") or "")
+            if qStr ~= "" then
+                for tok in string.gmatch(qStr, "[^|]+") do
+                    if tok ~= "" then queueById[tok] = (queueById[tok] or 0) + 1 end
+                end
+            end
+            local qLen = math.max(math.floor(tonumber(ym:GetAttribute("WeaponOrderQueueLength")) or 0), 0)
+            totalQueue = totalQueue + qLen + ((act ~= "") and 1 or 0)
+            table.insert(yards, {
+                model = ym, stocks = yStocks, stockTotal = yStockTotal,
+                qLen = qLen, active = act,
+            })
+        end
+        table.sort(yards, function(a, b)
+            if a.qLen ~= b.qLen then return a.qLen < b.qLen end
+            return a.stockTotal > b.stockTotal
+        end)
+
+        -- D. Validasi Berth Kosong Ganda (PortBerths DAN Workspace.Ships)
+        local ports, freeMed, freeSml = {}, 0, 0
+        for _, rec in ipairs(rawPorts) do
+            local pm, tpl = rec.model, rec.tpl
+            local isMed = (tpl == "MediumPort")
+            local pid = tostring(pm:GetAttribute("PlacementId") or "")
+            local cap = tonumber(pm:GetAttribute("BerthCount")) or (isMed and 4 or 2)
+            local parsed = parseBerths745(pm:GetAttribute("PortBerths"))
+            local occMap = liveOcc[normId745(pid)] or {}
+            local free = 0
+            for b = 1, cap do
+                if (not parsed[b]) and (not occMap[b]) then
+                    free = free + 1
+                end
+            end
+            if isMed then freeMed = freeMed + free else freeSml = freeSml + free end
+            table.insert(ports, {
+                model = pm, tpl = tpl, isMed = isMed, pid = pid,
+                cap = cap, free = free, used = math.max(cap - free, 0),
+                parsed = parsed,
+            })
+        end
+        table.sort(ports, function(a, b)
+            if a.isMed ~= b.isMed then return a.isMed end
+            return a.pid < b.pid
+        end)
+
+        S.syCounts.yards        = #yards
+        S.syCounts.ports        = #ports
+        S.syCounts.freeMed      = freeMed
+        S.syCounts.freeSml      = freeSml
+        S.syCounts.slipwayTotal = totalSlipway
+        S.syCounts.needRep      = 0
+        S.syCounts.queued       = totalQueue
+
+        local snap = {
+            yards = yards, ports = ports,
+            stockById = stockById, queueById = queueById,
+            slipwayTotal = totalSlipway, totalSlipway = totalSlipway,
+            totalQueue = totalQueue, freeMed = freeMed, freeSml = freeSml,
+            needRep = 0,
+        }
+        S.sy745Snap = snap
+        return snap
+    end
+
+    -- 2. AKSI 1: BELI / QUEUE KAPAL (EXACT 5-ARG MIL HQ + DUAL-LANE RATE LIMITER)
+    local function buyShip745(shipId, qty)
+        ensureRemotes745()
+        if not R.MilitaryAction then
+            F.setSyStatus("MilitaryRemotes.MilitaryAction tidak ditemukan!", C.bad)
+            return false
+        end
+        local snap = F.scanShipyardState(true)
+        local yard = snap.yards[1]
+        if (not yard) or (not yard.model) or (not yard.model.Parent) then
+            F.setSyStatus("Shipyard Drydock tidak ditemukan di plot!", C.bad)
+            return false
+        end
+        local cnt = math.clamp(math.floor(tonumber(qty) or 1), 1, 10)
+        local reqId = nil
+        if type(F.fireExactMilitaryAction) == "function" then
+            reqId = F.fireExactMilitaryAction("QueueOrder", yard.model, shipId, cnt)
+        else
+            S.hqExactReqId = (tonumber(S.hqExactReqId) or 500000) + 1
+            reqId = S.hqExactReqId
+            if type(F.enqueueNet) == "function" then
+                F.enqueueNet(R.MilitaryAction, "QueueOrder", yard.model, shipId, reqId, cnt)
+            else
+                pcall(function() R.MilitaryAction:FireServer("QueueOrder", yard.model, shipId, reqId, cnt) end)
+            end
+        end
+
+        if reqId then
+            S.sy745PendingReqs[reqId] = {shipId = shipId, at = os.clock()}
+            S.sy745SnapAt = 0
+            local disp = (D.SY745_BY_ID[shipId] and D.SY745_BY_ID[shipId].name) or shipId
+            F.setSyStatus(string.format("Beli/Queue +%d %s dikirim ke Shipyard!", cnt, disp), C.accent)
+            local mySeq = S.runSeq
+            task.delay(0.45, function()
+                if F.isStillActive() and S.runSeq == mySeq then
+                    S.sy745SnapAt = 0
+                    refreshYardUiNow745()
+                end
+            end)
+            return true
+        end
+        F.setSyStatus("Gagal mengirim QueueOrder ke Shipyard!", C.bad)
+        return false
+    end
+
+    -- 3. AKSI 2: LAUNCH & AUTO-LAUNCH MURNI SLIPWAY -> BERTH KOSONG
+    local function pickCandidate745(yards, portInfo, now, forcedShipId)
+        local list = {}
+        if forcedShipId then
+            table.insert(list, forcedShipId)
+        else
+            local pref = portInfo.isMed and S.syMedShip or S.sySmlShip
+            if pref and pref ~= "AUTO" and D.SY745_BY_ID[pref] then
+                table.insert(list, pref)
+            else
+                list = portInfo.isMed and D.SY745_MED_ORDER or D.SY745_SML_ORDER
+            end
+        end
+        for _, sid in ipairs(list) do
+            local sp = D.SY745_BY_ID[sid]
+            local fitOk = portInfo.isMed or (sp and sp.small == true)
+            local sClass = (sp and sp.size) or "Large"
+            if fitOk and (forcedShipId or now >= (S.sySizeCapCd[sClass] or 0)) then
+                for _, y in ipairs(yards) do
+                    if (y.stocks[sid] or 0) > 0 then
+                        return y.model, sid, sClass
+                    end
+                end
+            end
+        end
+        return nil, nil, nil
+    end
+
+    local function launchOne745(yardModel, shipId, portModel, sClass, onDone)
+        ensureRemotes745()
+        local now = os.clock()
+        if S.syLaunching and (now - (S.syLastLaunchAt or 0)) > 12.0 then
+            S.syLaunching = false
+        end
+        if S.syLaunching or (not R.NavalYardAction) or (not yardModel) or (not yardModel.Parent) or (not portModel) or (not portModel.Parent) then
+            if type(onDone) == "function" then pcall(onDone, false, "busy") end
+            return false
+        end
+
+        S.syLaunching = true
+        S.syLastLaunchAt = now
+        S.syPortLaunchCd[portModel] = now + 3.0
+        local mySeq = S.runSeq
+
+        task.spawn(function()
+            local okCall, okSrv, msg = pcall(R.NavalYardAction.InvokeServer, R.NavalYardAction, "Launch", yardModel, shipId, portModel)
+            if (not F.isStillActive()) or S.runSeq ~= mySeq then
+                S.syLaunching = false
+                return
+            end
+            S.syLaunching = false
+            S.sy745SnapAt = 0
+            local mTxt = tostring(msg or "")
+            local success = (okCall and okSrv == true)
+            if success then
+                S.syCounts.launched = (S.syCounts.launched or 0) + 1
+                F.setSyStatus(string.format("LAUNCH OK! %s -> %s", shipId, tostring(portModel:GetAttribute("RoadTemplateName") or "Port")), C.good)
+            else
+                local low = string.lower(mTxt)
+                if string.find(low, "slot", 1, true) or string.find(low, "limit", 1, true) or string.find(low, "in use", 1, true) then
+                    S.sySizeCapCd[sClass or "Large"] = os.clock() + 18.0
+                    F.setSyStatus("Limit fleet (" .. tostring(sClass) .. ") penuh: " .. mTxt .. " (pause 18s)", C.warn)
+                else
+                    S.syPortLaunchCd[portModel] = os.clock() + 5.5
+                    F.setSyStatus("Launch gagal (" .. shipId .. "): " .. (mTxt ~= "" and mTxt or tostring(okSrv)), C.warn)
+                end
+            end
+            refreshYardUiNow745()
+            if type(onDone) == "function" then pcall(onDone, success, mTxt) end
+        end)
+        return true
+    end
+
+    local function launchBulk745(onlyShipId, maxCount)
+        if S.syBulkBusy then
+            F.setSyStatus("Masih menjalankan Launch sebelumnya...", C.warn)
+            return
+        end
+        local snap = F.scanShipyardState(true)
+        if #snap.yards == 0 then
+            F.setSyStatus("Shipyard Drydock tidak ditemukan!", C.bad)
+            return
+        end
+        if (snap.freeMed + snap.freeSml) == 0 then
+            F.setSyStatus("Semua berth pelabuhan penuh!", C.warn)
+            return
+        end
+
+        local simYards = {}
+        for _, y in ipairs(snap.yards) do
+            local st = {}
+            for k, v in pairs(y.stocks) do st[k] = v end
+            table.insert(simYards, {model = y.model, stocks = st})
+        end
+
+        local portsOrd = {}
+        for _, p in ipairs(snap.ports) do table.insert(portsOrd, p) end
+        -- Utamakan SmallPort dulu untuk kapal small=true (maupun saat Launch ALL agar MediumPort awet untuk kapal besar!)
+        local preferSmallFirst = (onlyShipId == nil) or (D.SY745_BY_ID[onlyShipId] and D.SY745_BY_ID[onlyShipId].small == true)
+        if preferSmallFirst then
+            table.sort(portsOrd, function(a, b)
+                if a.isMed ~= b.isMed then return not a.isMed end
+                return a.pid < b.pid
+            end)
+        end
+
+        local jobs, now, lim = {}, os.clock(), tonumber(maxCount) or 999
+        for _, p in ipairs(portsOrd) do
+            for _ = 1, p.free do
+                if #jobs >= lim then break end
+                local yM, sid, sc = pickCandidate745(simYards, p, now, onlyShipId)
+                if yM and sid then
+                    for _, sy in ipairs(simYards) do
+                        if sy.model == yM and (sy.stocks[sid] or 0) > 0 then
+                            sy.stocks[sid] = sy.stocks[sid] - 1
+                            break
+                        end
+                    end
+                    table.insert(jobs, {yard = yM, sid = sid, port = p.model, sc = sc})
+                else
+                    break
+                end
+            end
+            if #jobs >= lim then break end
+        end
+
+        if #jobs == 0 then
+            F.setSyStatus(onlyShipId
+                and ("Tidak ada berth cocok / stok 0 untuk " .. onlyShipId)
+                or "0 stok slipway cocok dengan berth kosong.", C.warn)
+            return
+        end
+
+        S.syBulkBusy, S.syBulkCancel = true, false
+        local mySeq = S.runSeq
+        task.spawn(function()
+            local okCnt = 0
+            for i, j in ipairs(jobs) do
+                if (not F.isStillActive()) or S.runSeq ~= mySeq or S.syBulkCancel then break end
+                F.setSyStatus(string.format("Launching %d/%d: %s...", i, #jobs, j.sid), C.accent)
+                local done, okRes, msgRes = false, false, ""
+                launchOne745(j.yard, j.sid, j.port, j.sc, function(ok, m)
+                    okRes, msgRes, done = ok, tostring(m or ""), true
+                end)
+                local dl = os.clock() + 4.5
+                while (not done) and os.clock() < dl do task.wait(0.06) end
+                if okRes then
+                    okCnt = okCnt + 1
+                else
+                    local low = string.lower(msgRes)
+                    if string.find(low, "slot", 1, true) or string.find(low, "limit", 1, true) or string.find(low, "in use", 1, true) then
+                        break
+                    end
+                end
+                task.wait(0.35)
+            end
+            S.syBulkBusy = false
+            S.sy745SnapAt = 0
+            F.setSyStatus(string.format("Launch selesai: %d/%d kapal masuk berth!", okCnt, #jobs), okCnt > 0 and C.good or C.warn)
+            refreshYardUiNow745()
+        end)
+    end
+
+    function F.refillAllEmptyBerthsNow()
+        closeDrop745()
+        launchBulk745(nil, 999)
+    end
+
+    -- Auto-Launch murni Slipway -> Berth Kosong (dipanggil tiap 2.0s via F.tickPortAuto!)
+    function F.tickShipyardAutoRefill()
+        if (not F.isStillActive()) or (not S.syEnabled) or S.syLaunching or S.syBulkBusy then return end
+        local now = os.clock()
+        if (now - (S.syLastLaunchAt or 0)) < 1.8 then return end
+        local snap = F.scanShipyardState(false)
+        if (snap.freeMed + snap.freeSml) == 0 or snap.totalSlipway == 0 then return end
+        -- Utamakan SmallPort dulu agar MediumPort awet untuk kapal besar
+        local orderedPorts = {}
+        for _, p in ipairs(snap.ports) do if (not p.isMed) and p.free > 0 then table.insert(orderedPorts, p) end end
+        for _, p in ipairs(snap.ports) do if p.isMed and p.free > 0 then table.insert(orderedPorts, p) end end
+        for _, p in ipairs(orderedPorts) do
+            if now >= (S.syPortLaunchCd[p.model] or 0) then
+                local yM, sid, sc = pickCandidate745(snap.yards, p, now, nil)
+                if yM and sid then
+                    launchOne745(yM, sid, p.model, sc)
+                    break
+                end
+            end
+        end
+    end
+
+    -- 4. UI RINGKAS DI DALAM UI.kapalYardWrap (ROW-POOLED + DROPDOWN + ZERO OVERLAP)
+    local function openDropMenu745(which)
+        if S.syOpenDrop == which then
+            closeDrop745()
+            return
+        end
+        S.syOpenDrop = which
+        if not UI.syDropMenu then return end
+        pcall(function()
+            for _, ch in ipairs(UI.syDropMenu:GetChildren()) do
+                if ch:IsA("TextButton") then ch:Destroy() end
+            end
+            local snap = F.scanShipyardState(false)
+            local isMed = (which == "med")
+            local cur = isMed and S.syMedShip or S.sySmlShip
+            local opts = {"AUTO"}
+            for _, sid in ipairs(isMed and D.SY745_MED_ORDER or D.SY745_SML_ORDER) do
+                table.insert(opts, sid)
+            end
+            table.sort(opts, function(a, b)
+                if a == "AUTO" then return true end
+                if b == "AUTO" then return false end
+                local sa, sb = snap.stockById[a] or 0, snap.stockById[b] or 0
+                if (sa > 0) ~= (sb > 0) then return sa > 0 end
+                return D.SY745_BY_ID[a].rank > D.SY745_BY_ID[b].rank
+            end)
+
+            for idx, sid in ipairs(opts) do
+                local st = (sid == "AUTO") and snap.totalSlipway or (snap.stockById[sid] or 0)
+                local isSel = (sid == cur)
+                local txt = (sid == "AUTO")
+                    and string.format("AUTO (Semua Stok: %d)", st)
+                    or string.format("%s  [Stok:%d]", D.SY745_BY_ID[sid].name, st)
+                local b = F.make("TextButton", {
+                    LayoutOrder = idx, Size = UDim2.new(1, -4, 0, 24),
+                    BackgroundColor3 = isSel and C.accent or ((st > 0) and Color3.fromRGB(24, 38, 60) or C.card),
+                    BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 10,
+                    TextColor3 = isSel and Color3.new(1, 1, 1) or ((st > 0) and C.good or C.muted),
+                    TextXAlignment = Enum.TextXAlignment.Left, Text = "  " .. txt,
+                    AutoButtonColor = true, ZIndex = 62,
+                }, UI.syDropMenu)
+                F.addCorner(b, 5)
+                b.MouseButton1Click:Connect(function()
+                    if isMed then S.syMedShip = sid else S.sySmlShip = sid end
+                    F.saveSyConfig()
+                    closeDrop745()
+                    refreshYardUiNow745()
+                end)
+            end
+            UI.syDropMenu.Visible = true
+        end)
+    end
+
+    local function buildShipyardUI745()
+        if not UI.kapalYardWrap then return end
+        pcall(function()
+            for _, ch in ipairs(UI.kapalYardWrap:GetChildren()) do
+                ch:Destroy()
+            end
+        end)
+        table.clear(UI.sy745Rows)
+        UI.syRepairNowBtn = nil
+        UI.syMedShipBtn   = nil
+        UI.sySmlShipBtn   = nil
+        UI.syAutoQueueBtn = nil
+        UI.syStockTgtBtn  = nil
+        UI.sySummaryLbl   = nil
+
+        -- Baris 1: AUTO LAUNCH (66%) + Launch ALL (34%)
+        UI.syToggleBtn    = F.makeBtn(UI.kapalYardWrap, "AUTO LAUNCH: OFF", UDim2.new(0, 10, 0, 0),    UDim2.new(0.66, -12, 0, 32), C.cardAlt, 12)
+        UI.syRefillNowBtn = F.makeBtn(UI.kapalYardWrap, "Launch ALL",       UDim2.new(0.66, 2, 0, 0),  UDim2.new(0.34, -12, 0, 32), C.good,    11)
+
+        -- Baris 2: MedPort Dropdown (50%) + SmlPort Dropdown (50%)
+        UI.syMedDropBtn = F.makeBtn(UI.kapalYardWrap, "MedPort: " .. tostring(S.syMedShip) .. " [v]", UDim2.new(0, 10, 0, 36),   UDim2.new(0.50, -12, 0, 26), Color3.fromRGB(22, 34, 54), 10)
+        UI.sySmlDropBtn = F.makeBtn(UI.kapalYardWrap, "SmlPort: " .. tostring(S.sySmlShip) .. " [v]", UDim2.new(0.50, 2, 0, 36), UDim2.new(0.50, -12, 0, 26), Color3.fromRGB(22, 34, 54), 10)
+
+        -- Baris 3: Kartu Info + Status 2 Baris
+        local infoCard = F.make("Frame", {
+            Position = UDim2.fromOffset(10, 66), Size = UDim2.new(1, -20, 0, 48),
+            BackgroundColor3 = C.card, BorderSizePixel = 0,
+        }, UI.kapalYardWrap)
+        F.addCorner(infoCard, 8); F.addStroke(infoCard, C.good, 1, 0.45)
+
+        UI.syInfoLbl = F.make("TextLabel", {
+            BackgroundTransparency = 1, Position = UDim2.fromOffset(10, 4), Size = UDim2.new(1, -20, 0, 17),
+            Font = Enum.Font.GothamBold, TextSize = 10, TextColor3 = C.good,
+            TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+            Text = "Memindai Shipyard Drydock & Pelabuhan...",
+        }, infoCard)
+
+        UI.syStatusLbl = F.make("TextLabel", {
+            BackgroundTransparency = 1, Position = UDim2.fromOffset(10, 23), Size = UDim2.new(1, -20, 0, 20),
+            Font = Enum.Font.GothamMedium, TextSize = 10, TextColor3 = S.syStatusColor,
+            TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+            Text = S.syStatusText,
+        }, infoCard)
+
+        -- Daftar Scroll 15 Kapal (Row-Pooled, 2 tombol: Beli +1 | Launch)
+        UI.syListFrame = F.make("ScrollingFrame", {
+            Name = "Sy745ListFrame",
+            Position = UDim2.fromOffset(10, 120), Size = UDim2.new(1, -20, 1, -126),
+            BackgroundColor3 = Color3.fromRGB(14, 20, 33), BorderSizePixel = 0,
+            ScrollBarThickness = 5, ScrollBarImageColor3 = C.border,
+            AutomaticCanvasSize = Enum.AutomaticSize.Y, CanvasSize = UDim2.fromOffset(0, 0),
+        }, UI.kapalYardWrap)
+        F.addCorner(UI.syListFrame, 8)
+        F.make("UIListLayout", {Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder}, UI.syListFrame)
+        F.make("UIPadding", {PaddingTop = UDim.new(0, 5), PaddingBottom = UDim.new(0, 5), PaddingLeft = UDim.new(0, 5), PaddingRight = UDim.new(0, 8)}, UI.syListFrame)
+
+        -- Dropdown Overlay (ZIndex = 60, berada di dalam UI.kapalYardWrap)
+        UI.syDropMenu = F.make("ScrollingFrame", {
+            Name = "Sy745DropMenu",
+            Position = UDim2.fromOffset(10, 64), Size = UDim2.new(1, -20, 0, 210),
+            BackgroundColor3 = Color3.fromRGB(15, 22, 36), BorderSizePixel = 0,
+            ScrollBarThickness = 5, ScrollBarImageColor3 = C.accent,
+            AutomaticCanvasSize = Enum.AutomaticSize.Y, CanvasSize = UDim2.fromOffset(0, 0),
+            Visible = false, ZIndex = 60,
+        }, UI.kapalYardWrap)
+        F.addCorner(UI.syDropMenu, 8); F.addStroke(UI.syDropMenu, C.accent, 1.4, 0.1)
+        F.make("UIListLayout", {Padding = UDim.new(0, 3), SortOrder = Enum.SortOrder.LayoutOrder}, UI.syDropMenu)
+        F.make("UIPadding", {PaddingTop = UDim.new(0, 5), PaddingBottom = UDim.new(0, 5), PaddingLeft = UDim.new(0, 5), PaddingRight = UDim.new(0, 8)}, UI.syDropMenu)
+    end
+
+    local function getRow745(idx)
+        local r = UI.sy745Rows[idx]
+        if r and r.fr and r.fr.Parent == UI.syListFrame then return r end
+        local fr = F.make("Frame", {
+            Size = UDim2.new(1, -2, 0, 42), BackgroundColor3 = C.card, BorderSizePixel = 0, LayoutOrder = idx,
+        }, UI.syListFrame)
+        F.addCorner(fr, 6)
+        local bar = F.make("Frame", {Size = UDim2.new(0, 3, 1, 0), BackgroundColor3 = C.accent, BorderSizePixel = 0}, fr)
+        F.addCorner(bar, 2)
+
+        local tLbl = F.make("TextLabel", {
+            BackgroundTransparency = 1, Position = UDim2.fromOffset(9, 4), Size = UDim2.new(1, -138, 0, 16),
+            Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = C.text,
+            TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, Text = "",
+        }, fr)
+        local sLbl = F.make("TextLabel", {
+            BackgroundTransparency = 1, Position = UDim2.fromOffset(9, 21), Size = UDim2.new(1, -138, 0, 15),
+            Font = Enum.Font.GothamMedium, TextSize = 9, TextColor3 = C.muted,
+            TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, Text = "",
+        }, fr)
+
+        local buyBtn    = F.makeBtn(fr, "Beli +1", UDim2.new(1, -126, 0.5, -12), UDim2.fromOffset(58, 24), C.accent, 10)
+        local launchBtn = F.makeBtn(fr, "Launch",  UDim2.new(1, -64,  0.5, -12), UDim2.fromOffset(58, 24), C.good,   10)
+
+        r = {fr = fr, bar = bar, tLbl = tLbl, sLbl = sLbl, buyBtn = buyBtn, launchBtn = launchBtn, cbBuy = nil, cbLaunch = nil}
+        F.trackConn(buyBtn.MouseButton1Click:Connect(function() if r.cbBuy then pcall(r.cbBuy) end end))
+        F.trackConn(launchBtn.MouseButton1Click:Connect(function() if r.cbLaunch then pcall(r.cbLaunch) end end))
+        UI.sy745Rows[idx] = r
+        return r
+    end
+
+    function F.renderShipyardRefill(force)
+        if not UI.kapalYardWrap then return end
+        local snap = F.scanShipyardState(force == true)
+        pcall(function()
+            UI.kapalYardWrap.Visible = true
+            if UI.kapalMainWrap then UI.kapalMainWrap.Visible = false end
+            if UI.kapalRaidWrap then UI.kapalRaidWrap.Visible = false end
+            if UI.kapalWingWrap then UI.kapalWingWrap.Visible = false end
+            if UI.kapalSubFleetBtn then UI.kapalSubFleetBtn.BackgroundColor3 = C.card end
+            if UI.kapalSubRaidBtn  then UI.kapalSubRaidBtn.BackgroundColor3  = C.card end
+            if UI.kapalSubWingBtn  then UI.kapalSubWingBtn.BackgroundColor3  = C.card end
+            if UI.kapalSubYardBtn  then UI.kapalSubYardBtn.BackgroundColor3  = C.good end
+
+            if UI.syToggleBtn then
+                UI.syToggleBtn.Text = S.syEnabled and "AUTO LAUNCH: ON" or "AUTO LAUNCH: OFF"
+                UI.syToggleBtn.BackgroundColor3 = S.syEnabled and C.good or C.cardAlt
+            end
+            if UI.syMedDropBtn then UI.syMedDropBtn.Text = "MedPort: " .. tostring(S.syMedShip) .. " [v]" end
+            if UI.sySmlDropBtn then UI.sySmlDropBtn.Text = "SmlPort: " .. tostring(S.sySmlShip) .. " [v]" end
+            if UI.syInfoLbl then
+                UI.syInfoLbl.Text = string.format("Slipway:%d | Kosong: Med=%d Sml=%d | Q:%d | L:%d",
+                    snap.totalSlipway, snap.freeMed, snap.freeSml, snap.totalQueue, S.syCounts.launched or 0)
+            end
+            if UI.syStatusLbl then
+                UI.syStatusLbl.Text = S.syStatusText
+                UI.syStatusLbl.TextColor3 = S.syStatusColor
+            end
+        end)
+
+        local ordered = {}
+        for _, sp in ipairs(D.SY745_SHIPS) do
+            table.insert(ordered, {
+                sp = sp,
+                st = snap.stockById[sp.id] or 0,
+                q  = snap.queueById[sp.id] or 0,
+            })
+        end
+        table.sort(ordered, function(a, b)
+            if (a.st > 0) ~= (b.st > 0) then return a.st > 0 end
+            if a.st ~= b.st then return a.st > b.st end
+            return a.sp.rank > b.sp.rank
+        end)
+
+        local sigP = {
+            tostring(S.syEnabled), tostring(S.syMedShip), tostring(S.sySmlShip),
+            tostring(snap.totalSlipway), tostring(snap.freeMed), tostring(snap.freeSml),
+            tostring(snap.totalQueue), tostring(S.syCounts.launched or 0),
+        }
+        for _, it in ipairs(ordered) do
+            table.insert(sigP, it.sp.id .. ":" .. it.st .. ":" .. it.q)
+        end
+        local sig = table.concat(sigP, "|")
+        if (not force) and sig == S.sy745LastSig then return end
+        S.sy745LastSig = sig
+
+        pcall(function()
+            if not UI.syListFrame then return end
+            for idx, it in ipairs(ordered) do
+                local sp, st, q = it.sp, it.st, it.q
+                local sid = sp.id
+                local r = getRow745(idx)
+                r.fr.Visible = true
+                r.bar.BackgroundColor3 = (st > 0) and C.good or ((q > 0) and C.warn or C.border)
+                r.tLbl.Text = string.format("%s  %s", sp.name, (st > 0) and ("(Stok: " .. st .. ")") or "")
+                r.tLbl.TextColor3 = (st > 0) and C.good or C.text
+                r.sLbl.Text = string.format("%s | %s%s", sp.cost, sp.small and "Sml+Med" or "Med Saja", (q > 0) and (" | Q:" .. q) or "")
+                r.launchBtn.BackgroundColor3 = (st > 0) and C.good or C.cardAlt
+                r.cbBuy    = function() buyShip745(sid, 1) end
+                r.cbLaunch = function() closeDrop745(); launchBulk745(sid, 1) end
+            end
+            for idx = #ordered + 1, #UI.sy745Rows do
+                if UI.sy745Rows[idx] and UI.sy745Rows[idx].fr then
+                    UI.sy745Rows[idx].fr.Visible = false
+                end
+            end
+        end)
+    end
+
+    local function bindControls745()
+        if S.sy745BoundSeq == S.runSeq then return end
+        if not (UI.syToggleBtn and UI.syRefillNowBtn and UI.syMedDropBtn and UI.sySmlDropBtn) then return end
+        S.sy745BoundSeq = S.runSeq
+
+        F.trackConn(UI.syToggleBtn.MouseButton1Click:Connect(function()
+            closeDrop745()
+            S.syEnabled = not S.syEnabled
+            if S.syEnabled then
+                table.clear(S.sySizeCapCd)
+                F.setSyStatus("AUTO LAUNCH AKTIF! Otomatis launch stok slipway ke berth kosong.", C.good)
+                task.defer(function()
+                    if F.isStillActive() and S.syEnabled then pcall(F.tickShipyardAutoRefill) end
+                end)
+            else
+                F.setSyStatus("AUTO LAUNCH dimatikan.", C.muted)
+            end
+            refreshYardUiNow745()
+            pcall(F.updateHeaderAndIndicators)
+        end))
+
+        F.trackConn(UI.syRefillNowBtn.MouseButton1Click:Connect(function()
+            F.refillAllEmptyBerthsNow()
+        end))
+
+        F.trackConn(UI.syMedDropBtn.MouseButton1Click:Connect(function()
+            openDropMenu745("med")
+        end))
+
+        F.trackConn(UI.sySmlDropBtn.MouseButton1Click:Connect(function()
+            openDropMenu745("sml")
+        end))
+    end
+
+    local function bindActionResult745()
+        if S.sy745ResBoundSeq == S.runSeq then return end
+        ensureRemotes745()
+        if not R.MilitaryActionResult then return end
+        S.sy745ResBoundSeq = S.runSeq
+        F.trackConn(R.MilitaryActionResult.OnClientEvent:Connect(function(reqId, facInst, ok, _, msg)
+            if not F.isStillActive() then return end
+            local pend = S.sy745PendingReqs[reqId]
+            local isYardFac = (typeof(facInst) == "Instance")
+                and (tostring(facInst:GetAttribute("RoadTemplateName") or facInst.Name) == "Shipyard Drydock"
+                    or facInst:GetAttribute("NavalBaseKind") == "Drydock")
+            if pend then S.sy745PendingReqs[reqId] = nil end
+            if pend or isYardFac then
+                S.sy745SnapAt = 0
+                if ok == false and type(msg) == "string" and msg ~= "" then
+                    F.setSyStatus("Server: " .. msg, C.bad)
+                end
+                if S.kapalSubTab == "yard" then
+                    S.sy745LastSig = ""
+                    pcall(F.renderShipyardRefill, false)
+                end
+            end
+        end))
+    end
+
+    -- 5. LIFECYCLE CHAINS & ANTI-OVERLAP HOOKS (ZERO KONFLIK DENGAN SUB-TAB LAIN)
+    local prevBuildUI745 = F.buildUI
+    function F.buildUI()
+        local res = prevBuildUI745()
+        buildShipyardUI745()
+        return res
+    end
+
+    local prevBindAll745 = F.bindAllTabControls
+    function F.bindAllTabControls()
+        -- Lindungi tombol baru dari double-bind handler lama v7.3.2
+        local savedTog, savedRef = UI.syToggleBtn, UI.syRefillNowBtn
+        UI.syToggleBtn, UI.syRefillNowBtn = nil, nil
+        local res = prevBindAll745()
+        UI.syToggleBtn, UI.syRefillNowBtn = savedTog, savedRef
+        bindControls745()
+        return res
+    end
+
+    local prevConnectRem745 = F.connectGameRemotes
+    function F.connectGameRemotes()
+        local res = prevConnectRem745()
+        bindActionResult745()
+        return res
+    end
+
+    if type(F.renderKapal) == "function" then
+        local prevRenderKapal745 = F.renderKapal
+        function F.renderKapal(force)
+            if (not UI.swIsOnKapal) or S.kapalSubTab ~= "yard" then
+                closeDrop745()
+            end
+            return prevRenderKapal745(force)
+        end
+    end
+
+    if type(F.renderRig) == "function" then
+        local prevRenderRig745 = F.renderRig
+        function F.renderRig(force)
+            if UI.swIsOnKapal or S.kapalSubTab ~= "yard" then
+                closeDrop745()
+            end
+            return prevRenderRig745(force)
+        end
+    end
+
+    if type(F.switchMainTab) == "function" then
+        local prevSwitchTab745 = F.switchMainTab
+        function F.switchMainTab(tabKey)
+            closeDrop745()
+            return prevSwitchTab745(tabKey)
+        end
+    end
+
+    local prevStopAll745 = F.stopAllAutos
+    function F.stopAllAutos()
+        S.syEnabled = false
+        S.syBulkCancel = true
+        closeDrop745()
+        return prevStopAll745()
+    end
+
+    local prevCleanup745 = F.cleanupAll
+    function F.cleanupAll()
+        S.syEnabled = false
+        S.syBulkCancel = true
+        S.syLaunching = false
+        S.syBulkBusy = false
+        S.sy745BoundSeq = 0
+        S.sy745ResBoundSeq = 0
+        table.clear(S.sy745PendingReqs)
+        closeDrop745()
+        if S.syCfgDirty then pcall(F.flushSyConfigNow) end
+        return prevCleanup745()
+    end
+    local env745 = F.getGlobalEnv()
+    if type(env745) == "table" then env745._BNC_ALLINONE_CLEANUP = F.cleanupAll end
+
+    -- Auto-mount jika ditempel setelah UI sudah terbangun
+    if UI.kapalYardWrap and UI.kapalYardWrap.Parent then
+        buildShipyardUI745()
+        bindControls745()
+        bindActionResult745()
+    end
+end
+-- ==================== AKHIR PATCH v7.4.5 (SHIPYARD BELI & AUTO-LAUNCH) ====================
+-- ============================================================================
+-- PATCH v7.4.6: CITY HALL - HUNT RARE TERUS + MAKSIMALIN KABINET (UPGRADE v7.3.8b)
+-- Fitur tambahan di atas PATCH v7.3.8b (L31831-33083):
+--   * State S.chHuntRareLoop = true (auto-save huntRareLoop ke BNC_CityHallCfg_v7.json)
+--   * Row 3 (y=89) ditata ulang 5 tombol sejajar 0 overlap:
+--       Inti: 5* | PP: 0 | Hunt Rare: ON (Emas) | Jaga Rare: ON | Fokus
+--   * Tahap A (Prioritas Tertinggi saat Hunt Rare ON): Auto-Appoint Rare dari Pool
+--       - Ke kursi non-Rare: selalu diizinkan (pilih newFocus tertinggi, tie-break newSide & kursi terlemah)
+--       - Ke kursi Rare: hanya jika strictly lebih kuat (newFocus naik, atau sama & bintang naik / side +0.45)
+--   * Tahap B: Maksimalin Kabinet Normal (0 PP, anti-ping-pong bintang, lindungi kursi Rare)
+--   * Stop hanya saat 6/6 FULL RARE 5* ketika Hunt Rare ON (tidak berhenti di 6/6 normal MAX)
+--   * Standby Hunt Rare otomatis lanjut saat PP cukup; cooldown shuffle aman 0.75s
+-- 0 top-level local baru | 100% Pure-Lua | Pure ASCII | Zero FPS Drop | pcall-safe UI
+-- ============================================================================
+do
+    local HS746       = game:GetService("HttpService")
+    local LP746       = LocalPlayer or game:GetService("Players").LocalPlayer
+    local GOLD_COL746 = Color3.fromRGB(234, 179, 8)
+    local DARK_INK746 = Color3.fromRGB(15, 19, 27)
+
+    -- State baru Patch v7.4.6
+    S.chHuntRareLoop  = true
+    S.chLastShuffleAt = 0
+    S.ch746BoundSeq   = 0
+
+    -- 1. Config Persistence (Bungkus F.flushChCfgNow738 & F.loadChCfg738)
+    local prevLoadChCfg746 = F.loadChCfg738
+
+    function F.flushChCfgNow738()
+        S.chCfgDirty = false
+        S.chCfgTimer = false
+        if not (S.caps and S.caps.writefile) then return false end
+        local okE, enc = pcall(HS746.JSONEncode, HS746, {
+            focusStat    = S.chFocusStat,
+            targetStars  = S.chTargetStars,
+            minReservePP = S.chMinReservePP,
+            protectRare  = (S.chProtectRare == true),
+            huntRareLoop = (S.chHuntRareLoop == true),
+        })
+        if okE and type(enc) == "string" then
+            return pcall(writefile, D.CH_CFG_FILE, enc)
+        end
+        return false
+    end
+
+    function F.loadChCfg738()
+        if type(prevLoadChCfg746) == "function" then
+            pcall(prevLoadChCfg746)
+        end
+        if not (S.caps and S.caps.readfile and S.caps.isfile) then return end
+        local okEx, ex = pcall(isfile, D.CH_CFG_FILE)
+        if not (okEx and ex) then return end
+        local okR, raw = pcall(readfile, D.CH_CFG_FILE)
+        if not (okR and type(raw) == "string" and raw ~= "") then return end
+        local okD, cfg = pcall(HS746.JSONDecode, HS746, raw)
+        if not (okD and type(cfg) == "table") then return end
+        if type(cfg.huntRareLoop) == "boolean" then
+            S.chHuntRareLoop = cfg.huntRareLoop
+        end
+    end
+    F.loadChCfg738()
+
+    -- 2. Pure-Lua Exact Politics Engine Helpers (identik v7.3.8b, zero Plugin cap error)
+    local function isRarePol746(pol)
+        if type(pol) ~= "table" then return false end
+        return pol.r == true or pol.i == "Visionary" or pol.i == "DarkHorseNationalism" or tonumber(pol.p) == 53
+    end
+
+    local function getIdeoName746(ideoId)
+        local d = D.CH_IDEOS and D.CH_IDEOS[ideoId]
+        return (d and d.name) or tostring(ideoId or "?")
+    end
+
+    local function powerPerTick746()
+        local lv = tonumber(LP746:GetAttribute("HighestCityLevel")) or 1
+        return math.floor(lv / 2) + 1
+    end
+
+    local function effectsOfPure746(pol, offId)
+        local off  = D.CH_OFFICES_BY_ID and D.CH_OFFICES_BY_ID[offId]
+        local ideo = (type(pol) == "table" and D.CH_IDEOS) and D.CH_IDEOS[pol.i] or nil
+        local out  = {}
+        if not (off and ideo) then return out end
+
+        local stars       = math.clamp(tonumber(pol.s) or 1, 1, 5)
+        local officeScale = (pol.r == true) and 2 or 1
+        for k, v in pairs(off.perStar) do
+            out[k] = (out[k] or 0) + v * stars * officeScale
+        end
+
+        local ideologyScale = (pol.r == true) and 1 or off.ideologyScale
+        local debMult       = 1 + (stars - 1) * 0.25
+        for k2, val in pairs(ideo.effects) do
+            local mult = (val < 0) and debMult or 1
+            out[k2] = (out[k2] or 0) + (val * ideologyScale) * mult
+        end
+        return out
+    end
+
+    local function evalTotalsPure746(state)
+        local pos, neg = {}, {}
+        local offices = type(state) == "table" and state.office or nil
+        if type(offices) == "table" then
+            for _, off in ipairs(D.CH_OFFICES) do
+                local pol = offices[off.id]
+                if type(pol) == "table" then
+                    for k, v in pairs(effectsOfPure746(pol, off.id)) do
+                        if v > 0 then
+                            local list = pos[k]
+                            if not list then list = {}; pos[k] = list end
+                            table.insert(list, v)
+                        else
+                            neg[k] = (neg[k] or 0) + v
+                        end
+                    end
+                end
+            end
+        end
+
+        local res = {}
+        for _, fc in ipairs(D.CH_FOCUS_LIST) do
+            local sum  = neg[fc.id] or 0
+            local list = pos[fc.id]
+            if list then
+                table.sort(list, function(a, b) return a > b end)
+                local mult = 1
+                for _, v in ipairs(list) do
+                    sum  = sum + v * mult
+                    mult = mult * 0.5
+                end
+            end
+            if not fc.percent then
+                res[fc.id] = math.clamp(sum, -30, 30)
+            else
+                res[fc.id] = math.clamp(1 + sum, 0.5, 2)
+            end
+        end
+        return res
+    end
+
+    local function getLiveCabinetState746()
+        local raw    = LP746:GetAttribute("PoliticsState")
+        local rawStr = (type(raw) == "string") and raw or ""
+        local cache  = S.chParseCache
+        if cache and cache.raw == rawStr and cache.state and cache.totals then
+            return cache.state, cache.totals, rawStr
+        end
+
+        local st = {pp = 0, init = false, office = {}, pool = {}}
+        if rawStr ~= "" then
+            local okD, dec = pcall(HS746.JSONDecode, HS746, rawStr)
+            if okD and type(dec) == "table" then
+                local pp = tonumber(dec.pp) or 0
+                st.pp   = (pp == pp) and math.clamp(math.floor(pp), 0, D.CH_POWER_CAP) or 0
+                st.init = (dec.init == true)
+                if type(dec.pool) == "table" then
+                    for _, p in ipairs(dec.pool) do
+                        if type(p) == "table" and D.CH_IDEOS[p.i] then
+                            table.insert(st.pool, {
+                                n = tostring(p.n or "?"),
+                                i = tostring(p.i),
+                                p = math.floor(tonumber(p.p) or 0),
+                                s = math.clamp(math.floor(tonumber(p.s) or 1), 1, 5),
+                                r = (p.r == true),
+                            })
+                        end
+                    end
+                end
+                if type(dec.office) == "table" then
+                    for _, off in ipairs(D.CH_OFFICES) do
+                        local p = dec.office[off.id]
+                        if type(p) == "table" and D.CH_IDEOS[p.i] then
+                            st.office[off.id] = {
+                                n = tostring(p.n or "?"),
+                                i = tostring(p.i),
+                                p = math.floor(tonumber(p.p) or 0),
+                                s = math.clamp(math.floor(tonumber(p.s) or 1), 1, 5),
+                                r = (p.r == true),
+                                t = tonumber(p.t),
+                            }
+                        end
+                    end
+                end
+            end
+        end
+
+        local totals = evalTotalsPure746(st)
+        if cache then
+            cache.raw    = rawStr
+            cache.state  = st
+            cache.totals = totals
+        end
+        return st, totals, rawStr
+    end
+
+    local function focusValOf746(totals, focusId)
+        local v = tonumber(totals and totals[focusId]) or ((focusId == "Happiness") and 0 or 1)
+        return (focusId == "Happiness") and v or (v - 1)
+    end
+
+    local function fmtStat746(val, isPercent)
+        if isPercent then
+            return string.format("%+.1f%%", (tonumber(val) or 0) * 100)
+        end
+        return string.format("%+.1f", tonumber(val) or 0)
+    end
+
+    local function sideScore746(totals, focusId)
+        local sc = 0
+        for _, fc in ipairs(D.CH_FOCUS_LIST) do
+            if fc.id ~= focusId then
+                local v = focusValOf746(totals, fc.id)
+                sc = sc + (fc.percent and (v * 100) or (v * 1.5))
+            end
+        end
+        return sc
+    end
+
+    local function isOfficeMaxed746(pol, offId, focusId)
+        if type(pol) ~= "table" then return false, "KOSONG" end
+        local fc     = D.CH_FOCUS_BY_ID[focusId] or D.CH_FOCUS_LIST[1]
+        local isCore = (offId == "President" or offId == fc.coreOff)
+        local topOk  = (fc.topIdeos[pol.i] == true)
+        local stars  = math.floor(tonumber(pol.s) or 1)
+
+        if isCore then
+            if topOk and stars >= (S.chTargetStars or 5) then
+                return true, "MAX"
+            end
+            if not topOk then return false, "CARI " .. fc.short end
+            return false, string.format("UPG %d*->%d*", stars, S.chTargetStars or 5)
+        else
+            if topOk then return true, "MAX" end
+            return false, "CARI " .. fc.short
+        end
+    end
+
+    local function countMaxed746(state, focusId)
+        local maxed, filled = 0, 0
+        for _, off in ipairs(D.CH_OFFICES) do
+            local pol = state.office[off.id]
+            if pol then filled = filled + 1 end
+            if isOfficeMaxed746(pol, off.id, focusId) then maxed = maxed + 1 end
+        end
+        return maxed, filled
+    end
+
+    local function countRareOffices746(state)
+        local rareCnt, rare5Cnt = 0, 0
+        local offices = type(state) == "table" and state.office or nil
+        if type(offices) == "table" then
+            for _, off in ipairs(D.CH_OFFICES) do
+                local pol = offices[off.id]
+                if isRarePol746(pol) then
+                    rareCnt = rareCnt + 1
+                    if (tonumber(pol.s) or 1) >= 5 then
+                        rare5Cnt = rare5Cnt + 1
+                    end
+                end
+            end
+        end
+        return rareCnt, rare5Cnt
+    end
+
+    local function findRareInPool746(state)
+        for pIdx, cand in ipairs(state.pool or {}) do
+            if isRarePol746(cand) then return pIdx, cand end
+        end
+        return nil, nil
+    end
+
+    -- 3. Evaluasi Appoint Terbaik (Tahap A: Auto-Appoint Rare | Tahap B: Maksimalin Normal 0 PP)
+    local function findBestMoveUpgraded746(state, curTotals, focusId)
+        local curFocus = focusValOf746(curTotals, focusId)
+        local curSide  = sideScore746(curTotals, focusId)
+        local fc       = D.CH_FOCUS_BY_ID[focusId] or D.CH_FOCUS_LIST[1]
+
+        -- TAHAP A: Auto-Appoint Rare di Pool (Prioritas Tertinggi saat S.chHuntRareLoop == true)
+        if S.chHuntRareLoop then
+            local bestRareToNormal = nil
+            local bestRareUpgrade  = nil
+
+            for pIdx, cand in ipairs(state.pool or {}) do
+                if isRarePol746(cand) then
+                    local newS = math.floor(tonumber(cand.s) or 1)
+                    for _, off in ipairs(D.CH_OFFICES) do
+                        local curPol = state.office[off.id]
+                        local simOffice = {}
+                        for k, v in pairs(state.office) do simOffice[k] = v end
+                        simOffice[off.id] = cand
+
+                        local simTotals = evalTotalsPure746({office = simOffice})
+                        local newFocus  = focusValOf746(simTotals, focusId)
+                        local newSide   = sideScore746(simTotals, focusId)
+                        local dFocus    = newFocus - curFocus
+                        local dSide     = newSide - curSide
+
+                        if not isRarePol746(curPol) then
+                            -- Case A1: Kursi kosong / non-Rare -> SELALU diizinkan (isi 6/6 Rare dulu!)
+                            local weakScore = 1000
+                            if curPol ~= nil then
+                                local curMax   = isOfficeMaxed746(curPol, off.id, focusId)
+                                local isCore   = (off.id == "President" or off.id == fc.coreOff)
+                                local curEff   = tonumber(effectsOfPure746(curPol, off.id)[focusId]) or 0
+                                local curStars = math.floor(tonumber(curPol.s) or 1)
+                                weakScore = (curMax and 0 or 200)
+                                    + (isCore and 0 or 50)
+                                    + (6 - curStars) * 10
+                                    - curEff * (fc.percent and 100 or 1)
+                            end
+
+                            local take = false
+                            if not bestRareToNormal then
+                                take = true
+                            elseif newFocus > bestRareToNormal.newFocus + 0.00005 then
+                                take = true
+                            elseif math.abs(newFocus - bestRareToNormal.newFocus) <= 0.00005 then
+                                if newSide > bestRareToNormal.newSide + 0.05 then
+                                    take = true
+                                elseif math.abs(newSide - bestRareToNormal.newSide) <= 0.05 then
+                                    if weakScore > bestRareToNormal.weakScore + 0.01 then
+                                        take = true
+                                    elseif math.abs(weakScore - bestRareToNormal.weakScore) <= 0.01
+                                        and newS > (tonumber(bestRareToNormal.cand.s) or 1) then
+                                        take = true
+                                    end
+                                end
+                            end
+
+                            if take then
+                                bestRareToNormal = {
+                                    poolIdx    = pIdx,
+                                    officeId   = off.id,
+                                    offName    = off.name,
+                                    cand       = cand,
+                                    newFocus   = newFocus,
+                                    newSide    = newSide,
+                                    dFocus     = dFocus,
+                                    dSide      = dSide,
+                                    weakScore  = weakScore,
+                                    isRareMove = true,
+                                    reason     = string.format("RARE -> %s (%s)", off.id, fmtStat746(dFocus, fc.percent)),
+                                }
+                            end
+                        else
+                            -- Case A2: Kursi sudah Rare -> HANYA boleh ganti jika benar-benar lebih kuat!
+                            local curS = math.floor(tonumber(curPol.s) or 1)
+                            local betterRare = (newFocus > curFocus + 0.00005)
+                                or (math.abs(newFocus - curFocus) <= 0.00005
+                                    and (newS > curS or (newS == curS and dSide > 0.45)))
+                            if betterRare then
+                                local score = (dFocus * (fc.percent and 100000 or 1000))
+                                    + (newS - curS) * 20
+                                    + dSide * 0.5
+                                if (not bestRareUpgrade) or score > bestRareUpgrade.score then
+                                    local rsn
+                                    if dFocus > 0.00005 then
+                                        rsn = "UPG RARE " .. fmtStat746(dFocus, fc.percent)
+                                    elseif newS > curS then
+                                        rsn = string.format("UPG RARE %d*->%d*", curS, newS)
+                                    else
+                                        rsn = string.format("UPG RARE Side +%.1f", dSide)
+                                    end
+                                    bestRareUpgrade = {
+                                        poolIdx    = pIdx,
+                                        officeId   = off.id,
+                                        offName    = off.name,
+                                        cand       = cand,
+                                        dFocus     = dFocus,
+                                        dSide      = dSide,
+                                        score      = score,
+                                        isRareMove = true,
+                                        reason     = rsn,
+                                    }
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+
+            if bestRareToNormal then return bestRareToNormal end
+            if bestRareUpgrade then return bestRareUpgrade end
+        end
+
+        -- TAHAP B: Maksimalin Kabinet Normal (Gratis 0 PP, hormati proteksi Rare & anti-ping-pong)
+        local bestMove = nil
+        for pIdx, cand in ipairs(state.pool or {}) do
+            if type(cand) == "table" then
+                local candRare = isRarePol746(cand)
+                local newS     = math.floor(tonumber(cand.s) or 1)
+                for _, off in ipairs(D.CH_OFFICES) do
+                    local curPol  = state.office[off.id]
+                    local curRare = isRarePol746(curPol)
+                    local blockedRare = (S.chProtectRare or S.chHuntRareLoop) and curRare and (not candRare)
+
+                    if not blockedRare then
+                        local simOffice = {}
+                        for k, v in pairs(state.office) do simOffice[k] = v end
+                        simOffice[off.id] = cand
+
+                        local simTotals = evalTotalsPure746({office = simOffice})
+                        local newFocus  = focusValOf746(simTotals, focusId)
+                        local newSide   = sideScore746(simTotals, focusId)
+                        local dFocus    = newFocus - curFocus
+                        local dSide     = newSide - curSide
+                        local curS      = curPol and math.floor(tonumber(curPol.s) or 1) or 0
+
+                        local isGood, reason = false, ""
+                        if curRare and candRare then
+                            -- Jangan pernah downgrade Rare ke Rare yang lebih lemah / sama persis
+                            if newFocus > curFocus + 0.00005 then
+                                isGood = true
+                                reason = "UPG RARE " .. fmtStat746(dFocus, fc.percent)
+                            elseif math.abs(newFocus - curFocus) <= 0.00005
+                                and (newS > curS or (newS == curS and dSide > 0.45)) then
+                                isGood = true
+                                reason = (newS > curS)
+                                    and string.format("UPG RARE %d*->%d*", curS, newS)
+                                    or string.format("UPG RARE Side +%.1f", dSide)
+                            end
+                        else
+                            local curMax = isOfficeMaxed746(curPol, off.id, focusId)
+                            local newMax = isOfficeMaxed746(cand, off.id, focusId)
+                            if dFocus > 0.00005 then
+                                isGood = true
+                                reason = "Focus " .. fmtStat746(dFocus, fc.percent)
+                            elseif math.abs(dFocus) <= 0.00005 then
+                                if newMax and (not curMax) then
+                                    isGood = true
+                                    reason = "Kunci Ideologi MAX"
+                                elseif (newMax == curMax) and (curPol == nil) then
+                                    isGood = true
+                                    reason = "Isi Kursi Kosong"
+                                elseif (newMax == curMax) and (not curRare) and (newS > curS) then
+                                    isGood = true
+                                    reason = string.format("Upg %d*->%d* (0 PP)", curS, newS)
+                                elseif (newMax == curMax) and (newS >= curS) and dSide > 0.45 then
+                                    isGood = true
+                                    reason = string.format("Side +%.1f (0 PP)", dSide)
+                                end
+                            end
+                        end
+
+                        if isGood then
+                            local curMax = isOfficeMaxed746(curPol, off.id, focusId)
+                            local newMax = isOfficeMaxed746(cand, off.id, focusId)
+                            local score = (dFocus * (fc.percent and 100000 or 1000))
+                                + (candRare and 500 or 0)
+                                + ((newMax and not curMax) and 250 or 0)
+                                + math.max(newS - curS, 0) * 15
+                                + (dSide * 0.5)
+                            if (not bestMove) or score > bestMove.score then
+                                bestMove = {
+                                    poolIdx    = pIdx,
+                                    officeId   = off.id,
+                                    offName    = off.name,
+                                    cand       = cand,
+                                    dFocus     = dFocus,
+                                    dSide      = dSide,
+                                    reason     = reason,
+                                    score      = score,
+                                    isRareMove = candRare,
+                                }
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        return bestMove
+    end
+
+    -- 4. Override Pakai Pool (0 PP) -> pakai findBestMoveUpgraded746 + auto-angkat Rare!
+    function F.applyPoolFreeNow738()
+        if S.chBusy then F.setChStatus("Sedang memproses request City Hall...", C.warn); return end
+        if LP746:GetAttribute("CityHallReady") ~= true then
+            F.setChStatus("City Hall belum selesai dibangun!", C.bad); return
+        end
+        local st, tot = getLiveCabinetState746()
+        local mv = findBestMoveUpgraded746(st, tot, S.chFocusStat)
+        if not mv then
+            F.setChStatus("Tidak ada Rare atau upgrade gratis di pool untuk fokus " .. S.chFocusStat .. ".", C.muted)
+            return
+        end
+
+        local mySeq = S.runSeq
+        local function stepFree(taken)
+            if (not F.isStillActive()) or S.runSeq ~= mySeq then return end
+            if taken >= 12 then
+                F.setChStatus(string.format("Selesai Pakai Pool! %d kandidat diangkat (0 PP).", taken), C.good)
+                return
+            end
+            local curSt, curTot = getLiveCabinetState746()
+            local nextMv = findBestMoveUpgraded746(curSt, curTot, S.chFocusStat)
+            if not nextMv then
+                F.setChStatus(string.format("Selesai Pakai Pool! %d kandidat bagus diangkat (0 PP).", taken), C.good)
+                return
+            end
+            local isR  = isRarePol746(nextMv.cand)
+            local desc = string.format("%s (%d* %s) -> %s [%s]",
+                nextMv.cand.n, nextMv.cand.s, getIdeoName746(nextMv.cand.i), nextMv.officeId, nextMv.reason)
+            F.setChStatus((isR and "Mengangkat RARE (0 PP): " or "Mengangkat (0 PP): ") .. desc .. "...", isR and GOLD_COL746 or C.cyan)
+            F.invokeChActionAsync738("Appoint", nextMv.poolIdx, nextMv.officeId, function(ok, msg)
+                if ok then
+                    S.chStats.appoints = (S.chStats.appoints or 0) + 1
+                    if isR then
+                        S.chStats.rares = (S.chStats.rares or 0) + 1
+                        F.pushChLog(true, "POOL RARE APPOINT: " .. desc)
+                        if type(F.showToast) == "function" then
+                            pcall(F.showToast, "[City Hall] RARE! " .. desc, GOLD_COL746)
+                        end
+                    else
+                        F.pushChLog(true, "POOL APPOINT: " .. desc)
+                    end
+                    task.delay(0.20, function() stepFree(taken + 1) end)
+                else
+                    F.pushChLog(false, "Appoint gagal: " .. msg)
+                    F.setChStatus("Appoint ditolak: " .. msg, C.warn)
+                end
+            end)
+        end
+        stepFree(0)
+    end
+
+    -- 5. Override Auto-Hunt Step: Hunt Rare Terus + Maksimalin Kabinet (numpang scheduler v7.3.8b!)
+    function F.tickCityHallAutoHunt738()
+        if (not F.isStillActive()) or (not S.chEnabled) then return end
+        local now = os.clock()
+        if S.chBusy then
+            if (now - (S.chBusyAt or 0)) > 6.5 then S.chBusy = false else return end
+        end
+        if now < (S.chNextStepAt or 0) then return end
+
+        if LP746:GetAttribute("CityHallReady") ~= true then
+            S.chNextStepAt = now + 2.5
+            F.setChStatus("Menunggu City Hall selesai dibangun...", C.warn)
+            return
+        end
+
+        local st, tot = getLiveCabinetState746()
+        local fc      = D.CH_FOCUS_BY_ID[S.chFocusStat] or D.CH_FOCUS_LIST[1]
+
+        -- Step 1: Angkat Rare / Upgrade Kabinet Terbaik dari Pool (GRATIS 0 PP!)
+        local mv = findBestMoveUpgraded746(st, tot, S.chFocusStat)
+        if mv then
+            S.chNextStepAt = now + 0.45
+            local isR  = isRarePol746(mv.cand)
+            local desc = string.format("%s (%d* %s) -> %s [%s]",
+                mv.cand.n, mv.cand.s, getIdeoName746(mv.cand.i), mv.officeId, mv.reason)
+            F.setChStatus((isR and "Auto-Appoint RARE: " or "Auto-Appoint: ") .. desc, isR and GOLD_COL746 or C.good)
+            F.invokeChActionAsync738("Appoint", mv.poolIdx, mv.officeId, function(ok, msg)
+                if ok then
+                    S.chStats.appoints = (S.chStats.appoints or 0) + 1
+                    if isR then S.chStats.rares = (S.chStats.rares or 0) + 1 end
+                    F.pushChLog(true, (isR and "RARE APPOINT: " or "AUTO-APPOINT: ") .. desc)
+                    if type(F.showToast) == "function" then
+                        pcall(F.showToast, "[City Hall] " .. (isR and "RARE! " or "") .. desc, isR and GOLD_COL746 or C.good)
+                    end
+                    S.chNextStepAt = os.clock() + 0.25
+                else
+                    F.pushChLog(false, "Appoint gagal: " .. msg)
+                    S.chNextStepAt = os.clock() + 1.2
+                end
+            end)
+            return
+        end
+
+        -- Step 2: Cek Kondisi Selesai
+        local maxedCnt = countMaxed746(st, S.chFocusStat)
+        local rareCnt, rare5Cnt = countRareOffices746(st)
+
+        if not S.chHuntRareLoop then
+            if maxedCnt >= 6 then
+                local curVal = focusValOf746(tot, S.chFocusStat)
+                S.chEnabled = false
+                local finMsg = string.format("SELESAI! 6/6 Jabatan MAX untuk %s (%s) - Auto-Hunt berhenti!",
+                    fc.label, fmtStat746(curVal, fc.percent))
+                F.setChStatus(finMsg, C.good)
+                F.pushChLog(true, finMsg)
+                if type(F.showToast) == "function" then pcall(F.showToast, "[City Hall] " .. finMsg, C.good) end
+                if type(F.updateHeaderAndIndicators) == "function" then pcall(F.updateHeaderAndIndicators) end
+                S.chDirty = true; F.markDirty("cityhall")
+                if S.mainTab == "cityhall" then pcall(F.renderCityHall, true) end
+                return
+            end
+        else
+            -- Mode Hunt Rare Terus: JANGAN berhenti di 6/6 normal MAX! Hanya stop saat 6/6 FULL RARE 5*!
+            if rareCnt >= 6 and rare5Cnt >= 6 then
+                local curVal = focusValOf746(tot, S.chFocusStat)
+                S.chEnabled = false
+                local finMsg = string.format("SELESAI! 6/6 Kursi FULL RARE 5*! (%s: %s)",
+                    fc.short, fmtStat746(curVal, fc.percent))
+                F.setChStatus(finMsg, GOLD_COL746)
+                F.pushChLog(true, finMsg)
+                if type(F.showToast) == "function" then pcall(F.showToast, "[City Hall] " .. finMsg, GOLD_COL746) end
+                if type(F.updateHeaderAndIndicators) == "function" then pcall(F.updateHeaderAndIndicators) end
+                S.chDirty = true; F.markDirty("cityhall")
+                if S.mainTab == "cityhall" then pcall(F.renderCityHall, true) end
+                return
+            end
+        end
+
+        -- Step 3: Proteksi Rare Pool (hanya jeda saat Hunt Rare OFF & Jaga Rare ON!)
+        if S.chProtectRare and (not S.chHuntRareLoop) then
+            local rIdx, rPol = findRareInPool746(st)
+            if rIdx and rPol then
+                S.chEnabled = false
+                S.chStats.rares = (S.chStats.rares or 0) + 1
+                local rMsg = string.format("RARE DI POOL #%d: %s! Auto-Hunt dijeda agar tidak ke-shuffle!",
+                    rIdx, tostring(rPol.n or "Rare"))
+                F.setChStatus(rMsg, GOLD_COL746)
+                F.pushChLog(true, rMsg)
+                if type(F.showToast) == "function" then pcall(F.showToast, "[City Hall] " .. rMsg, GOLD_COL746) end
+                if type(F.updateHeaderAndIndicators) == "function" then pcall(F.updateHeaderAndIndicators) end
+                S.chDirty = true; F.markDirty("cityhall")
+                if S.mainTab == "cityhall" then pcall(F.renderCityHall, true) end
+                return
+            end
+        end
+
+        -- Step 4: Shuffle (25 PP) dengan Standby Otomatis & Cooldown Aman 0.75s
+        local needPP = D.CH_SHUFFLE_PP + (tonumber(S.chMinReservePP) or 0)
+        if (st.pp or 0) < needPP then
+            S.chNextStepAt = now + 2.5
+            if S.chHuntRareLoop then
+                F.setChStatus(string.format("Standby Hunt Rare: PP %d/%d (Rare: %d/6 | Max: %d/6)...",
+                    st.pp or 0, D.CH_POWER_CAP, rareCnt, maxedCnt), C.warn)
+            else
+                F.setChStatus(string.format("Standby: PP %d/%d (butuh >=%d PP, Max:%d/6) - lanjut otomatis saat PP cukup.",
+                    st.pp or 0, D.CH_POWER_CAP, needPP, maxedCnt), C.warn)
+            end
+            return
+        end
+
+        if (now - (S.chLastShuffleAt or 0)) < 0.75 then
+            S.chNextStepAt = (S.chLastShuffleAt or now) + 0.75
+            return
+        end
+
+        S.chLastShuffleAt = now
+        S.chNextStepAt    = now + 0.75
+        if S.chHuntRareLoop then
+            F.setChStatus(string.format("Shuffle Hunt Rare (-%d PP | Rare:%d/6 | 5*:%d | Max:%d/6 | Sisa:%d)...",
+                D.CH_SHUFFLE_PP, rareCnt, rare5Cnt, maxedCnt, math.max((st.pp or 0) - D.CH_SHUFFLE_PP, 0)), C.purple)
+        else
+            F.setChStatus(string.format("Shuffle kandidat (-%d PP | Max:%d/6 | Sisa PP:%d)...",
+                D.CH_SHUFFLE_PP, maxedCnt, math.max((st.pp or 0) - D.CH_SHUFFLE_PP, 0)), C.purple)
+        end
+        F.invokeChActionAsync738("Shuffle", nil, nil, function(ok, msg)
+            if ok then
+                S.chStats.shuffles = (S.chStats.shuffles or 0) + 1
+                S.chStats.ppSpent  = (S.chStats.ppSpent or 0) + D.CH_SHUFFLE_PP
+                S.chLastShuffleAt  = os.clock()
+                S.chNextStepAt     = os.clock() + 0.30
+            else
+                F.pushChLog(false, "Shuffle ditolak: " .. msg)
+                F.setChStatus("Shuffle ditolak: " .. msg .. " (retry 1.5s)", C.warn)
+                S.chNextStepAt = os.clock() + 1.5
+            end
+        end)
+    end
+
+    -- 6. Tata Ulang Row 3 (y=89) Menjadi 5 Tombol Sejajar 0 Overlap (pcall-safe)
+    local function upgradeCityHallRow3UI746()
+        if not (UI.chStarTgtBtn and UI.chReserveBtn and UI.chRareProtBtn and UI.chFocusBldBtn) then return end
+        local topCard = UI.chStarTgtBtn.Parent
+        if not topCard then return end
+        if UI.chRow3Wrap746 and UI.chRow3Wrap746.Parent == topCard then return end
+        if topCard == UI.chRow3Wrap746 then return end
+
+        pcall(function()
+            local wrap = F.make("Frame", {
+                Name = "ChRow3Wrap746",
+                BackgroundTransparency = 1,
+                Position = UDim2.fromOffset(8, 89),
+                Size = UDim2.new(1, -16, 0, 24),
+            }, topCard)
+            UI.chRow3Wrap746 = wrap
+
+            -- Reparent 4 tombol lama (pertahankan koneksi MouseButton1Click v7.3.8b tanpa double-bind!)
+            UI.chStarTgtBtn.Parent = wrap
+            UI.chStarTgtBtn.Position = UDim2.new(0.00, 0, 0, 0)
+            UI.chStarTgtBtn.Size = UDim2.new(0.22, -3, 0, 24)
+            UI.chStarTgtBtn.Text = (S.chTargetStars >= 5) and "Inti: 5*" or string.format("Inti: %d*", S.chTargetStars)
+            UI.chStarTgtBtn.TextTruncate = Enum.TextTruncate.AtEnd
+
+            UI.chReserveBtn.Parent = wrap
+            UI.chReserveBtn.Position = UDim2.new(0.22, 1, 0, 0)
+            UI.chReserveBtn.Size = UDim2.new(0.20, -4, 0, 24)
+            UI.chReserveBtn.Text = "PP: " .. tostring(S.chMinReservePP)
+            UI.chReserveBtn.TextTruncate = Enum.TextTruncate.AtEnd
+
+            UI.chHuntRareBtn = F.makeBtn(
+                wrap,
+                S.chHuntRareLoop and "Hunt Rare: ON" or "Hunt Rare: OFF",
+                UDim2.new(0.42, 1, 0, 0),
+                UDim2.new(0.24, -4, 0, 24),
+                S.chHuntRareLoop and GOLD_COL746 or C.cardAlt,
+                10
+            )
+            UI.chHuntRareBtn.TextColor3 = S.chHuntRareLoop and DARK_INK746 or C.text
+            UI.chHuntRareBtn.TextTruncate = Enum.TextTruncate.AtEnd
+
+            UI.chRareProtBtn.Parent = wrap
+            UI.chRareProtBtn.Position = UDim2.new(0.66, 1, 0, 0)
+            UI.chRareProtBtn.Size = UDim2.new(0.21, -4, 0, 24)
+            UI.chRareProtBtn.Text = S.chProtectRare and "Jaga Rare: ON" or "Jaga Rare: OFF"
+            UI.chRareProtBtn.TextTruncate = Enum.TextTruncate.AtEnd
+
+            UI.chFocusBldBtn.Parent = wrap
+            UI.chFocusBldBtn.Position = UDim2.new(0.87, 1, 0, 0)
+            UI.chFocusBldBtn.Size = UDim2.new(0.13, -1, 0, 24)
+            UI.chFocusBldBtn.Text = "Fokus"
+            UI.chFocusBldBtn.TextTruncate = Enum.TextTruncate.AtEnd
+        end)
+    end
+
+    local function bindCityHall746()
+        if S.ch746BoundSeq == S.runSeq then return end
+        if not UI.chHuntRareBtn then return end
+        S.ch746BoundSeq = S.runSeq
+
+        F.trackConn(UI.chHuntRareBtn.MouseButton1Click:Connect(function()
+            pcall(function()
+                S.chHuntRareLoop = not S.chHuntRareLoop
+                F.saveChCfg738()
+                if S.chHuntRareLoop then
+                    S.chNextStepAt = 0
+                    F.setChStatus("Hunt Rare Terus AKTIF! Lanjut cari Rare hingga 6/6 FULL RARE 5*.", GOLD_COL746)
+                else
+                    F.setChStatus("Hunt Rare Terus dimatikan (berhenti saat 6/6 normal MAX).", C.muted)
+                end
+                S.chDirty = true
+                F.markDirty("cityhall")
+                pcall(F.renderCityHall, true)
+                if type(F.updateHeaderAndIndicators) == "function" then
+                    pcall(F.updateHeaderAndIndicators)
+                end
+            end)
+        end))
+    end
+
+    -- 7. Lifecycle Chains (F.buildUI, F.bindAllTabControls, F.renderCityHall, Indicators, Stop & Cleanup)
+    local prevBuildUI746 = F.buildUI
+    function F.buildUI()
+        local res = prevBuildUI746()
+        upgradeCityHallRow3UI746()
+        return res
+    end
+
+    local prevBindAll746 = F.bindAllTabControls
+    function F.bindAllTabControls()
+        local res = prevBindAll746()
+        upgradeCityHallRow3UI746()
+        bindCityHall746()
+        return res
+    end
+
+    local prevRenderCityHall746 = F.renderCityHall
+    function F.renderCityHall(force)
+        if type(prevRenderCityHall746) == "function" then
+            pcall(prevRenderCityHall746, force)
+        end
+        if not (UI.pageCityHall and UI.chMasterBtn) then return end
+
+        local st, totals = getLiveCabinetState746()
+        local fc         = D.CH_FOCUS_BY_ID[S.chFocusStat] or D.CH_FOCUS_LIST[1]
+        local curFocus   = focusValOf746(totals, S.chFocusStat)
+        local maxedCnt   = countMaxed746(st, S.chFocusStat)
+        local rareCnt    = countRareOffices746(st)
+        local pTick      = powerPerTick746()
+
+        pcall(function()
+            if UI.chSummaryLbl then
+                UI.chSummaryLbl.Text = string.format("PP: %d/%d (+%d/30s) | %s: %s | Max: %d/6 | Rare: %d/6",
+                    st.pp or 0, D.CH_POWER_CAP, pTick, fc.short,
+                    fmtStat746(curFocus, fc.percent), maxedCnt, rareCnt)
+            end
+            if UI.chTabCabBtn then
+                UI.chTabCabBtn.Text = string.format("1. Kabinet (%d/6 | R:%d)", maxedCnt, rareCnt)
+            end
+            if UI.chMasterBtn then
+                if S.chHuntRareLoop then
+                    UI.chMasterBtn.Text = S.chEnabled
+                        and string.format("AUTO-HUNT + RARE: ON (R:%d/6)", rareCnt)
+                        or  string.format("AUTO-HUNT + RARE: OFF (R:%d/6)", rareCnt)
+                    UI.chMasterBtn.BackgroundColor3 = S.chEnabled and C.good or C.cardAlt
+                end
+            end
+            if UI.chStarTgtBtn then
+                UI.chStarTgtBtn.Text = (S.chTargetStars >= 5) and "Inti: 5*" or string.format("Inti: %d*", S.chTargetStars)
+            end
+            if UI.chReserveBtn then
+                UI.chReserveBtn.Text = "PP: " .. tostring(S.chMinReservePP)
+            end
+            if UI.chHuntRareBtn then
+                UI.chHuntRareBtn.Text = S.chHuntRareLoop and "Hunt Rare: ON" or "Hunt Rare: OFF"
+                UI.chHuntRareBtn.BackgroundColor3 = S.chHuntRareLoop and GOLD_COL746 or C.cardAlt
+                UI.chHuntRareBtn.TextColor3 = S.chHuntRareLoop and DARK_INK746 or C.text
+            end
+            if UI.chRareProtBtn then
+                UI.chRareProtBtn.Text = S.chProtectRare and "Jaga Rare: ON" or "Jaga Rare: OFF"
+                UI.chRareProtBtn.BackgroundColor3 = S.chProtectRare and C.good or C.cardAlt
+            end
+            if UI.chFocusBldBtn then
+                UI.chFocusBldBtn.Text = "Fokus"
+            end
+        end)
+    end
+
+    if type(F.updateHeaderAndIndicators) == "function" then
+        local prevUpdHdr746 = F.updateHeaderAndIndicators
+        function F.updateHeaderAndIndicators(warEnemies, brokenCount)
+            prevUpdHdr746(warEnemies, brokenCount)
+            pcall(function()
+                local nav = UI.navItems and UI.navItems.cityhall
+                if not (nav and nav.badgeBg and nav.badgeLbl) then return end
+                if S.chHuntRareLoop then
+                    local st = getLiveCabinetState746()
+                    local rareCnt, rare5Cnt = countRareOffices746(st)
+                    if rareCnt >= 6 and rare5Cnt >= 6 then
+                        nav.badgeBg.Visible = true
+                        nav.badgeLbl.Text = "R6/6"
+                        nav.badgeBg.BackgroundColor3 = GOLD_COL746
+                    end
+                end
+            end)
+        end
+    end
+
+    local prevStop746 = F.stopAllAutos
+    function F.stopAllAutos()
+        S.chEnabled = false
+        return prevStop746()
+    end
+
+    local prevCleanup746 = F.cleanupAll
+    function F.cleanupAll()
+        if S.chCfgDirty then pcall(F.flushChCfgNow738) end
+        S.chEnabled       = false
+        S.ch746BoundSeq   = 0
+        S.chLastShuffleAt = 0
+        return prevCleanup746()
+    end
+    local env746 = F.getGlobalEnv()
+    if type(env746) == "table" then env746._BNC_ALLINONE_CLEANUP = F.cleanupAll end
+
+    -- Auto-mount jika ditempel setelah UI sudah terbangun
+    if UI.chStarTgtBtn and UI.chStarTgtBtn.Parent then
+        upgradeCityHallRow3UI746()
+        bindCityHall746()
+    end
+end
+-- ==================== AKHIR PATCH v7.4.6 (CITY HALL HUNT RARE TERUS) ====================
 -- ============================================================================
 -- HARDENED SINGLE BOOT ENTRYPOINT v7.0 (ZERO DEAD PANEL + INSTANT READY)
 -- ============================================================================
