@@ -777,6 +777,7 @@ S.minimized = false
 S.sidebarCollapsed = false
 S.uiScaleMode = "auto"
 S.uiCurrentScale = 1.0
+S.uiUserDragged = false
 S.toastSeq = 0
 S.lastToastMsg = ""
 S.lastToastAt = 0
@@ -4100,12 +4101,13 @@ function F.buildWindowShell()
 
     UI.gui = F.make("ScreenGui", {
         Name = D.GUI_NAME, Enabled = true, ResetOnSpawn = false,
-        DisplayOrder = 999, IgnoreGuiInset = false, ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+        DisplayOrder = 999, IgnoreGuiInset = true, ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
     })
+    pcall(function() UI.gui.ScreenInsets = Enum.ScreenInsets.None end)
     F.mountGui(UI.gui)
 
     UI.floatToggleBtn = F.make("TextButton", {
-        Name = "BNC_FloatToggle", Position = UDim2.fromOffset(12, 54), Size = UDim2.fromOffset(82, 28),
+        Name = "BNC_FloatToggle", Position = UDim2.fromOffset(12, 68), Size = UDim2.fromOffset(82, 28),
         BackgroundColor3 = Color3.fromRGB(16, 25, 44), BorderSizePixel = 0,
         Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = C.text,
         Text = "BNC [0]", AutoButtonColor = false, ZIndex = 100,
@@ -5089,51 +5091,112 @@ function F.updateHeaderAndIndicators(warEnemies, brokenCount)
     end
 end
 
+function F.getTopGuiInset()
+    if not R.GuiService then
+        local okG, gs = pcall(function() return game:GetService("GuiService") end)
+        if okG and gs then R.GuiService = gs end
+    end
+    if R.GuiService then
+        local okI, tl = pcall(function() return R.GuiService:GetGuiInset() end)
+        if okI and typeof(tl) == "Vector2" then
+            return math.clamp(tl.Y, 0, 90)
+        end
+    end
+    return 58
+end
+
 function F.getGuiViewportSize()
-    if UI.gui and UI.gui.AbsoluteSize and UI.gui.AbsoluteSize.X > 10 and UI.gui.AbsoluteSize.Y > 10 then
+    if UI.gui and UI.gui.AbsoluteSize and UI.gui.AbsoluteSize.X > 100 and UI.gui.AbsoluteSize.Y > 100 then
         return UI.gui.AbsoluteSize
     end
     local cam = Workspace.CurrentCamera
-    return (cam and cam.ViewportSize) or Vector2.new(1280, 720)
+    if cam and cam.ViewportSize and cam.ViewportSize.X > 100 and cam.ViewportSize.Y > 100 then
+        return cam.ViewportSize
+    end
+    return Vector2.new(1280, 720)
+end
+
+function F.getSafeFitViewportSize()
+    local guiSz = (UI.gui and UI.gui.AbsoluteSize and UI.gui.AbsoluteSize.X > 100 and UI.gui.AbsoluteSize.Y > 100)
+        and UI.gui.AbsoluteSize or nil
+    local cam = Workspace.CurrentCamera
+    local camSz = (cam and cam.ViewportSize and cam.ViewportSize.X > 100 and cam.ViewportSize.Y > 100)
+        and cam.ViewportSize or nil
+    if guiSz and camSz then
+        return Vector2.new(math.min(guiSz.X, camSz.X), math.min(guiSz.Y, camSz.Y))
+    end
+    return guiSz or camSz or Vector2.new(1280, 720)
 end
 
 function F.clampMainPosition()
     if not UI.main then return end
     local vp = F.getGuiViewportSize()
-    if vp.X <= 10 or vp.Y <= 10 then return end
+    if vp.X <= 100 or vp.Y <= 100 then return end
+    local p = UI.main.Position
+    if (not S.uiUserDragged) or (p.X.Scale == 0.5 and p.Y.Scale == 0.5 and p.X.Offset == 0 and p.Y.Offset == 0) then
+        UI.main.AnchorPoint = Vector2.new(0.5, 0.5)
+        UI.main.Position = UDim2.fromScale(0.5, 0.5)
+        return
+    end
     local sc = (UI.mainScale and UI.mainScale.Scale) or 1
     local curW = D.PANEL_W * sc
     local curH = (S.minimized and D.MINI_H or D.PANEL_H) * sc
-    local p = UI.main.Position
-    if p.X.Scale == 0.5 and p.Y.Scale == 0.5 and p.X.Offset == 0 and p.Y.Offset == 0 and (vp.Y * 0.5 - curH * 0.5) >= 4 then
-        return
-    end
     local cx = p.X.Scale * vp.X + p.X.Offset
     local cy = p.Y.Scale * vp.Y + p.Y.Offset
-    local keepX = math.min(200, curW * 0.5)
+    local keepX = math.min(curW, math.max(140, curW * 0.65))
     local minX = keepX - curW * 0.5
     local maxX = vp.X - keepX + curW * 0.5
-    local hdrH = math.max(D.MINI_H * sc, 36)
-    local minY = curH * 0.5 + 4
-    local maxY = math.max(minY, vp.Y - hdrH + curH * 0.5)
+    local topInset = F.getTopGuiInset()
+    local hdrH = math.max(D.MINI_H * sc, 24)
+    local minY = curH * 0.5 + topInset + 4
+    local maxY = vp.Y - hdrH + curH * 0.5 - 4
+    if minY >= maxY then
+        cy = vp.Y * 0.5
+    else
+        cy = math.clamp(cy, minY, maxY)
+    end
     cx = math.clamp(cx, math.min(minX, maxX), math.max(minX, maxX))
-    cy = math.clamp(cy, minY, maxY)
     UI.main.Position = UDim2.fromOffset(math.floor(cx + 0.5), math.floor(cy + 0.5))
 end
 
 function F.updateResponsiveScale(recenter)
     if not UI.main or not UI.mainScale then return end
-    local cam = Workspace.CurrentCamera
-    local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
-    if vp.X <= 10 or vp.Y <= 10 then return end
+    local vp = F.getSafeFitViewportSize()
+    if vp.X <= 100 or vp.Y <= 100 then return end
 
-    local isSmall = (vp.X < 940 or vp.Y < 680) or (UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled)
-    local fitW = math.max(vp.X - (isSmall and 24 or 36), 240) / D.PANEL_W
-    local fitH = math.max(vp.Y - (isSmall and 26 or 40), 180) / D.PANEL_H
-    local maxFit = math.clamp(math.min(fitW, fitH, 1.0), 0.36, 1.0)
-    local targetScale = (S.uiScaleMode == "auto")
-        and (isSmall and math.clamp(maxFit * 0.94, 0.36, 0.92) or maxFit)
-        or math.clamp(math.min(tonumber(S.uiScaleMode) or 0.75, maxFit), 0.36, 1.0)
+    local topInset = F.getTopGuiInset()
+    local isMobile = (UserInputService.TouchEnabled and (not UserInputService.MouseEnabled))
+        or (UserInputService.TouchEnabled and (UserInputService.AccelerometerEnabled or UserInputService.GyroscopeEnabled))
+        or (math.min(vp.X, vp.Y) < 520)
+
+    local targetScale
+    if not isMobile then
+        local fitW = math.max(vp.X - 48, 240) / D.PANEL_W
+        local fitH = math.max(vp.Y - math.max(topInset * 2 + 8, 96), 200) / D.PANEL_H
+        local maxFit = math.clamp(math.min(fitW, fitH, 1.0), 0.45, 1.0)
+        if S.uiScaleMode == "auto" then
+            targetScale = maxFit
+        else
+            targetScale = math.clamp(math.min(tonumber(S.uiScaleMode) or 0.85, maxFit), 0.45, 1.0)
+        end
+    else
+        local autoScale
+        if vp.X >= vp.Y then
+            local availW = math.min(vp.X * 0.72, vp.X - 48)
+            local availH = math.min(vp.Y * 0.62, vp.Y - math.max(topInset * 2 + 8, 108))
+            autoScale = math.clamp(math.min(availW / D.PANEL_W, availH / D.PANEL_H), 0.22, 0.65)
+        else
+            local availW = math.min(vp.X * 0.86, vp.X - 24)
+            local availH = math.min(vp.Y * 0.60, vp.Y - math.max(topInset * 2 + 8, 120))
+            autoScale = math.clamp(math.min(availW / D.PANEL_W, availH / D.PANEL_H), 0.22, 0.65)
+        end
+        local mobMax = math.clamp(math.min((vp.X - 28) / D.PANEL_W, (vp.Y - math.max(topInset * 2 + 4, 100)) / D.PANEL_H), 0.22, 0.72)
+        if S.uiScaleMode == "auto" then
+            targetScale = autoScale
+        else
+            targetScale = math.clamp(math.min(tonumber(S.uiScaleMode) or 0.45, mobMax), 0.22, 0.72)
+        end
+    end
 
     S.uiCurrentScale = targetScale
     UI.mainScale.Scale = targetScale
@@ -5142,10 +5205,13 @@ function F.updateResponsiveScale(recenter)
             and string.format("A:%d%%", math.floor(targetScale * 100 + 0.5))
             or string.format("%d%%", math.floor(targetScale * 100 + 0.5))
     end
-    if recenter then
+    if recenter or (not S.uiUserDragged) then
+        UI.main.AnchorPoint = Vector2.new(0.5, 0.5)
         UI.main.Position = UDim2.fromScale(0.5, 0.5)
+        if recenter then S.uiUserDragged = false end
+    else
+        F.clampMainPosition()
     end
-    F.clampMainPosition()
 end
 
 function F.bindCoreUIControls()
@@ -5157,11 +5223,11 @@ function F.bindCoreUIControls()
         S.sidebarCollapsed = not S.sidebarCollapsed; F.applySidebarLayout(); F.saveConfig()
     end))
     F.trackConn(UI.scaleBtn.MouseButton1Click:Connect(function()
-        local order = {"auto", 0.55, 0.68, 0.82, 1.0}
+        local order = {"auto", 0.35, 0.45, 0.55, 0.68, 0.82, 1.0}
         local idx = 1
         for i, v in ipairs(order) do if v == S.uiScaleMode then idx = i; break end end
         S.uiScaleMode = order[(idx % #order) + 1]
-        F.updateResponsiveScale(false); F.saveConfig()
+        F.updateResponsiveScale(S.uiScaleMode == "auto" or (not S.uiUserDragged)); F.saveConfig()
     end))
     F.trackConn(UI.minBtn.MouseButton1Click:Connect(function()
         S.minimized = not S.minimized
@@ -5175,12 +5241,12 @@ function F.bindCoreUIControls()
         if gp then return end
         if input.KeyCode == Enum.KeyCode.RightShift and UI.main then
             UI.main.Visible = not UI.main.Visible
-            if UI.main.Visible then F.updateResponsiveScale(false); F.markDirty(S.mainTab); if F.safeRender then pcall(F.safeRender, true) end end
+            if UI.main.Visible then F.updateResponsiveScale(not S.uiUserDragged); F.markDirty(S.mainTab); if F.safeRender then pcall(F.safeRender, true) end end
         end
     end))
 
     do
-        local dragging, dragInput, dragType, dragStart = false, nil, nil, nil
+        local dragging, dragInput, dragType, dragStart, dragMoved = false, nil, nil, nil, false
         local startCx, startCy = 0, 0
 
         local function isPointOverHeaderButton(pos)
@@ -5210,6 +5276,7 @@ function F.bindCoreUIControls()
             startCx = p.X.Scale * vp.X + p.X.Offset
             startCy = p.Y.Scale * vp.Y + p.Y.Offset
             dragging  = true
+            dragMoved = false
             dragInput = input
             dragType  = input.UserInputType
             dragStart = input.Position
@@ -5219,6 +5286,7 @@ function F.bindCoreUIControls()
                 if input.UserInputState == Enum.UserInputState.End or input.UserInputState == Enum.UserInputState.Cancel then
                     if input == dragInput then
                         dragging = false
+                        dragMoved = false
                         dragInput = nil
                         dragType = nil
                     end
@@ -5243,8 +5311,12 @@ function F.bindCoreUIControls()
             local isT = (dragType == Enum.UserInputType.Touch and input.UserInputType == Enum.UserInputType.Touch and (dragInput == nil or input == dragInput))
             if isM or isT then
                 local delta = input.Position - dragStart
-                UI.main.Position = UDim2.fromOffset(math.floor(startCx + delta.X + 0.5), math.floor(startCy + delta.Y + 0.5))
-                F.clampMainPosition()
+                if dragMoved or math.abs(delta.X) > 4 or math.abs(delta.Y) > 4 then
+                    dragMoved = true
+                    S.uiUserDragged = true
+                    UI.main.Position = UDim2.fromOffset(math.floor(startCx + delta.X + 0.5), math.floor(startCy + delta.Y + 0.5))
+                    F.clampMainPosition()
+                end
             end
         end))
 
@@ -5255,6 +5327,7 @@ function F.bindCoreUIControls()
                 or (dragType == Enum.UserInputType.Touch and input == dragInput)
             then
                 dragging = false
+                dragMoved = false
                 dragInput = nil
                 dragType = nil
             end
@@ -5276,11 +5349,11 @@ function F.bindCoreUIControls()
                 local delta = input.Position - fStart
                 if math.abs(delta.X) > 6 or math.abs(delta.Y) > 6 then fMoved = true end
                 if fMoved then
-                    local cam = Workspace.CurrentCamera
-                    local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
+                    local vp = F.getGuiViewportSize()
+                    local minY = math.max(F.getTopGuiInset() + 4, 4)
                     UI.floatToggleBtn.Position = UDim2.fromOffset(
                         math.floor(math.clamp(fStartPos.X.Offset + delta.X, 4, math.max(4, vp.X - 88))),
-                        math.floor(math.clamp(fStartPos.Y.Offset + delta.Y, 4, math.max(4, vp.Y - 34)))
+                        math.floor(math.clamp(fStartPos.Y.Offset + delta.Y, minY, math.max(68, vp.Y - 34)))
                     )
                 end
             end
@@ -5291,7 +5364,7 @@ function F.bindCoreUIControls()
                 fDrag = false; fInput = nil
                 if wasTap and UI.main then
                     UI.main.Visible = not UI.main.Visible
-                    if UI.main.Visible then F.updateResponsiveScale(false); F.markDirty(S.mainTab); if F.safeRender then pcall(F.safeRender, true) end end
+                    if UI.main.Visible then F.updateResponsiveScale(not S.uiUserDragged); F.markDirty(S.mainTab); if F.safeRender then pcall(F.safeRender, true) end end
                 end
             end
         end))
@@ -5303,24 +5376,36 @@ function F.bindCoreUIControls()
             if camConn then pcall(function() camConn:Disconnect() end); camConn = nil end
             if cam then
                 camConn = cam:GetPropertyChangedSignal("ViewportSize"):Connect(function()
-                    if F.isStillActive() then F.updateResponsiveScale(false) end
+                    if F.isStillActive() then F.updateResponsiveScale(not S.uiUserDragged) end
                 end)
                 F.trackConn(camConn)
             end
         end
         bindCamViewport(Workspace.CurrentCamera)
         F.trackConn(Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
-            if F.isStillActive() then bindCamViewport(Workspace.CurrentCamera); F.updateResponsiveScale(false) end
+            if F.isStillActive() then bindCamViewport(Workspace.CurrentCamera); F.updateResponsiveScale(not S.uiUserDragged) end
         end))
         if UI.gui then
             F.trackConn(UI.gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
-                if F.isStillActive() then F.updateResponsiveScale(false) end
+                if F.isStillActive() then F.updateResponsiveScale(not S.uiUserDragged) end
             end))
         end
     end
 
     F.applySidebarLayout()
     F.updateResponsiveScale(true)
+    do
+        local bootSeq = S.runSeq
+        local function settleScale()
+            if F.isStillActive() and S.runSeq == bootSeq then
+                F.updateResponsiveScale(not S.uiUserDragged)
+            end
+        end
+        task.defer(settleScale)
+        task.delay(0.15, settleScale)
+        task.delay(0.50, settleScale)
+        task.delay(1.20, settleScale)
+    end
     F.switchMainTab(S.mainTab)
 end
 -- ==================== AKHIR PART 2 / 4 (v7.0) ====================
@@ -45300,6 +45385,7 @@ function F.init()
 
     S._booting = true
     S.minimized = false
+    S.uiUserDragged = false
     S.rescanBusy = false; S.rescanCancelReq = false
     S.streamInFlight = false; S.streamHangStreak = 0; S.streamRetryAfter = 0
     S.shopBusy = false; S.portBusy = false; S.prtBusy = false; S.facBusy = false
