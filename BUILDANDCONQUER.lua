@@ -58353,6 +58353,1227 @@ do
 end
 -- ==================== AKHIR PATCH v7.5.7b (MAINLAND ANTI-RTSBLOCKED ENGINE v2) ====================
 -- ============================================================================
+-- PATCH v7.5.4: ADD-ON TAB SIDEBAR "COASTAL DEFENCE" (ASBM GLOBAL + YAKHONT / NEPTUNE 1.5K)
+--   * Tab Sidebar baru "CST | Coastal" tepat di bawah "MSL | Missle" (PERANG & EKSPANSI)
+--   * 2-Lapis Anti-Kapal Otomatis 24/7:
+--       - Lapis 1: CoastalLauncher (6 tbg) & Neptune Launcher (4 tbg) jarak 100..1500 stud
+--       - Lapis 2: ASBMLauncher (Global) dengan opsi Skip Kapal Kecil anti-boros
+--   * Exact ShipState Position (tanpa lead jauh -> 100% masuk radius lock 300st server)
+--   * Auto-Skip Kapal Selam Menyelam [DIVING] + Cooldown Lock 12s/Kapal anti-overkill
+--   * Anti-Bentrok Penuh: kecualikan ASBM/Coastal/Neptune dari Tab Missle & All-Out War
+--     saat Coastal Defence ON + Auto-Sync Master ALL-OUT WAR (hormat manual ON)
+--   * Config Auto-Save: BNC_CoastalDef_Cfg.json
+-- 0 top-level local baru | 0 require() baru | 0 while-true baru | Pure ASCII | Zero FPS Drop
+-- ============================================================================
+do
+    local HS754 = game:GetService("HttpService")
+    local LP754 = LocalPlayer or game:GetService("Players").LocalPlayer
+
+    D.CD_CFG_FILE = "BNC_CoastalDef_Cfg.json"
+
+    S.cdEnabled         = false
+    S.cdUseAsbm         = true
+    S.cdUseCoastal      = true
+    S.cdTargetMode      = "war_hostile" -- "war_hostile" | "war_only" | "all_non_ally"
+    S.cdSkipSmallAsbm   = true
+    S.cdShotsPerShip    = 0             -- 0 = Auto | 1 | 2 | 3 | 4
+    S.cdSyncAllOut      = true
+    S.cdStartedByAllOut = false
+    S.cdBusy            = false
+    S.cdBusyAt          = 0
+    S.cdLastTickAt      = 0
+    S.cdLastFireAt      = 0
+    S.cdLastRenderAt    = 0
+    S.cdLastEnemyCount  = 0
+    S.cdCfgDirty        = false
+    S.cdShipLock        = setmetatable({}, {__mode = "k"})
+    S.cdStats           = {asbm = 0, coastal = 0, shipsHit = 0}
+    S.cdStatusText      = "Siap. Nyalakan Coastal Defence untuk auto-cegat kapal musuh."
+    S.cdStatusColor     = C.muted
+
+    local CD_TPL_SPECS = {
+        ASBMLauncher         = {kind = "asbm",    maxShots = 1, minRange = 0,   maxRange = nil,  stockAttr = "ASBMTotal",    label = "ASBM Launcher"},
+        CoastalLauncher      = {kind = "coastal", maxShots = 6, minRange = 100, maxRange = 1500, stockAttr = "YakhontTotal", label = "Yakhont Coastal"},
+        ["Neptune Launcher"] = {kind = "coastal", maxShots = 4, minRange = 100, maxRange = 1500, stockAttr = "YakhontTotal", label = "Neptune Launcher"},
+    }
+
+    local CD_SHIP_TIERS = {
+        -- Tier 1: Carrier / Heavy Cruiser (3 rudal auto)
+        Wasp            = {prio = 1, autoShots = 3, isSmall = false},
+        Zumwalt         = {prio = 1, autoShots = 3, isSmall = false},
+        Moskva          = {prio = 1, autoShots = 3, isSmall = false},
+        Ticonderoga     = {prio = 1, autoShots = 3, isSmall = false},
+        -- Tier 2: Destroyer / Frigate / Submarine (2 rudal auto)
+        ArleighBurke    = {prio = 2, autoShots = 2, isSmall = false},
+        ArleighBurkeASW = {prio = 2, autoShots = 2, isSmall = false},
+        FreedomClass    = {prio = 2, autoShots = 2, isSmall = false},
+        VirginiaBlockV  = {prio = 2, autoShots = 2, isSmall = false},
+        VirginiaSub     = {prio = 2, autoShots = 2, isSmall = false},
+        -- Tier 3: Small Craft / Landing Craft (1 rudal auto, skip ASBM jika toggle ON)
+        TigerClass      = {prio = 3, autoShots = 1, isSmall = true},
+        MissileBoat     = {prio = 3, autoShots = 1, isSmall = true},
+        MissileBoatTwin = {prio = 3, autoShots = 1, isSmall = true},
+        RocketBoat      = {prio = 3, autoShots = 1, isSmall = true},
+        CanisterBoat    = {prio = 3, autoShots = 1, isSmall = true},
+        RackBoat        = {prio = 3, autoShots = 1, isSmall = true},
+        Gunboat         = {prio = 3, autoShots = 1, isSmall = true},
+        LCAC            = {prio = 3, autoShots = 1, isSmall = true},
+        BensenClass     = {prio = 3, autoShots = 1, isSmall = true},
+        RHIB            = {prio = 3, autoShots = 1, isSmall = true},
+    }
+
+    local CD_CACHE = {launchers = nil, launchersAt = 0, ships = nil, shipsAt = 0}
+    local CD_ROW_POOL = {}
+    local CD_MAX_ROWS = 36
+
+    -- 1. CONFIG AUTO-SAVE / AUTO-LOAD (BNC_CoastalDef_Cfg.json)
+    local function flushCdCfgNow754()
+        S.cdCfgDirty = false
+        if type(writefile) ~= "function" then return end
+        local payload = {
+            cdUseAsbm       = (S.cdUseAsbm == true),
+            cdUseCoastal    = (S.cdUseCoastal == true),
+            cdTargetMode    = tostring(S.cdTargetMode or "war_hostile"),
+            cdSkipSmallAsbm = (S.cdSkipSmallAsbm == true),
+            cdShotsPerShip  = tonumber(S.cdShotsPerShip) or 0,
+            cdSyncAllOut    = (S.cdSyncAllOut == true),
+        }
+        pcall(function()
+            writefile(D.CD_CFG_FILE, HS754:JSONEncode(payload))
+        end)
+    end
+
+    local function saveCdCfg754()
+        S.cdCfgDirty = true
+        flushCdCfgNow754()
+    end
+
+    local function loadCdCfg754()
+        if type(readfile) ~= "function" then return end
+        if type(isfile) == "function" then
+            local okEx, exists = pcall(isfile, D.CD_CFG_FILE)
+            if (not okEx) or (not exists) then return end
+        end
+        local okR, raw = pcall(readfile, D.CD_CFG_FILE)
+        if (not okR) or type(raw) ~= "string" or raw == "" then return end
+        local okD, cfg = pcall(function() return HS754:JSONDecode(raw) end)
+        if (not okD) or type(cfg) ~= "table" then return end
+        if type(cfg.cdUseAsbm) == "boolean" then S.cdUseAsbm = cfg.cdUseAsbm end
+        if type(cfg.cdUseCoastal) == "boolean" then S.cdUseCoastal = cfg.cdUseCoastal end
+        if cfg.cdTargetMode == "war_hostile" or cfg.cdTargetMode == "war_only" or cfg.cdTargetMode == "all_non_ally" then
+            S.cdTargetMode = cfg.cdTargetMode
+        end
+        if type(cfg.cdSkipSmallAsbm) == "boolean" then S.cdSkipSmallAsbm = cfg.cdSkipSmallAsbm end
+        if type(cfg.cdShotsPerShip) == "number" then
+            S.cdShotsPerShip = math.clamp(math.floor(cfg.cdShotsPerShip), 0, 4)
+        end
+        if type(cfg.cdSyncAllOut) == "boolean" then S.cdSyncAllOut = cfg.cdSyncAllOut end
+    end
+    loadCdCfg754()
+
+    local function setCdStatus754(txt, col)
+        S.cdStatusText  = tostring(txt or "")
+        S.cdStatusColor = col or C.muted
+        pcall(function()
+            if UI.cdStatusLbl and UI.cdStatusLbl.Parent then
+                UI.cdStatusLbl.Text = S.cdStatusText
+                UI.cdStatusLbl.TextColor3 = S.cdStatusColor
+            end
+        end)
+    end
+
+    local function distXZ754(a, b)
+        if typeof(a) ~= "Vector3" or typeof(b) ~= "Vector3" then return 999999 end
+        local dx, dz = a.X - b.X, a.Z - b.Z
+        return math.sqrt(dx * dx + dz * dz)
+    end
+
+    local function getOwnerName754(ownerUid, isHostile)
+        if isHostile then return "NPC Hostile" end
+        if ownerUid <= 0 then return "Netral" end
+        local pl = Players:GetPlayerByUserId(ownerUid)
+        if pl then
+            local cn = tostring(pl:GetAttribute("CountryName") or "")
+            if cn ~= "" then return cn .. " (" .. pl.Name .. ")" end
+            return pl.Name
+        end
+        return "UID:" .. tostring(ownerUid)
+    end
+
+    -- 2. SCANNER LAUNCHER ANTI-KAPAL (CACHE 0.6s, O(1) VIA D.ownIndex.launchers)
+    function F.scanCoastalLaunchers(maxAge)
+        local now = os.clock()
+        local ttl = (type(maxAge) == "number") and maxAge or 0.6
+        if CD_CACHE.launchers and ttl > 0 and (now - CD_CACHE.launchersAt) <= ttl then
+            return CD_CACHE.launchers
+        end
+
+        local effUid = (type(F.getEffectiveOwnerUid) == "function") and F.getEffectiveOwnerUid() or LP754.UserId
+        local nowSrv = Workspace:GetServerTimeNow()
+        local seen = {}
+        local res = {
+            asbmTotal         = 0,
+            asbmReady         = 0,
+            asbmReloading     = 0,
+            asbmNoStock       = 0,
+            asbmList          = {},
+            coastalTotal      = 0,
+            coastalReady      = 0,
+            coastalReloading  = 0,
+            coastalNoStock    = 0,
+            coastalTubesReady = 0,
+            coastalList       = {},
+            allBatteries      = {},
+            asbmStock         = math.max(math.floor(tonumber(LP754:GetAttribute("ASBMTotal")) or 0), 0),
+            yakhontStock      = math.max(math.floor(tonumber(LP754:GetAttribute("YakhontTotal")) or 0), 0),
+        }
+
+        local function inspectLauncher(m, tpl)
+            if (not m) or (not m.Parent) or seen[m] then return end
+            local spec = CD_TPL_SPECS[tpl]
+            if not spec then return end
+            if m:GetAttribute("Destroyed") == true or m:GetAttribute("UnderConstruction") == true then return end
+            seen[m] = true
+
+            local isReady, isNoStock = false, false
+            if type(F.isLauncherReadyNow) == "function" then
+                isReady, isNoStock = F.isLauncherReadyNow(m, nowSrv)
+            else
+                local rl = tonumber(m:GetAttribute("ReloadingUntil")) or 0
+                local aw = (m:GetAttribute("AwaitingMissileStock") == true)
+                local ld = (m:GetAttribute("MissileLoaded") ~= false)
+                local rs = tonumber(m:GetAttribute("RoundsLoadedStored"))
+                if rs ~= nil and rs <= 0 then ld = false end
+                isReady = (rl <= nowSrv + 0.15) and ld and (not aw)
+                isNoStock = aw or (not ld)
+            end
+            if m:GetAttribute("AwaitingMissileStock") == true then
+                isReady = false; isNoStock = true
+            end
+
+            local shots = 1
+            if spec.kind == "coastal" then
+                local rawR = tonumber(m:GetAttribute("RoundsLoadedStored"))
+                shots = math.clamp(math.floor(rawR or spec.maxShots), 1, spec.maxShots)
+            end
+            local okP, piv = pcall(function() return m:GetPivot() end)
+            local pos = (okP and piv) and piv.Position or nil
+            local rlUntil = tonumber(m:GetAttribute("ReloadingUntil")) or 0
+            local rlRem = math.max(rlUntil - nowSrv, 0)
+
+            local entry = {
+                model     = m,
+                tpl       = tpl,
+                label     = spec.label,
+                kind      = spec.kind,
+                shots     = isReady and shots or 0,
+                maxShots  = spec.maxShots,
+                minRange  = spec.minRange,
+                maxRange  = spec.maxRange,
+                pos       = pos,
+                isReady   = isReady,
+                isNoStock = isNoStock,
+                reloadRem = rlRem,
+            }
+            res.allBatteries[#res.allBatteries + 1] = entry
+
+            if spec.kind == "asbm" then
+                res.asbmTotal = res.asbmTotal + 1
+                if isReady then
+                    res.asbmReady = res.asbmReady + 1
+                    res.asbmList[#res.asbmList + 1] = entry
+                elseif isNoStock then
+                    res.asbmNoStock = res.asbmNoStock + 1
+                else
+                    res.asbmReloading = res.asbmReloading + 1
+                end
+            else
+                res.coastalTotal = res.coastalTotal + 1
+                if isReady then
+                    res.coastalReady = res.coastalReady + 1
+                    res.coastalTubesReady = res.coastalTubesReady + shots
+                    res.coastalList[#res.coastalList + 1] = entry
+                elseif isNoStock then
+                    res.coastalNoStock = res.coastalNoStock + 1
+                else
+                    res.coastalReloading = res.coastalReloading + 1
+                end
+            end
+        end
+
+        local ix = (type(F.ensurePlacedIndex) == "function") and F.ensurePlacedIndex() or D.ownIndex
+        local usedIdx = false
+        if ix and ix.built and type(ix.launchers) == "table" then
+            usedIdx = true
+            for m, tpl in pairs(ix.launchers) do
+                if CD_TPL_SPECS[tpl] then inspectLauncher(m, tpl) end
+            end
+            if type(ix.allOwn) == "table" then
+                for m, tpl in pairs(ix.allOwn) do
+                    if CD_TPL_SPECS[tpl] and (not seen[m]) then inspectLauncher(m, tpl) end
+                end
+            end
+        end
+
+        if (not usedIdx) or (#res.allBatteries == 0) then
+            local pr = Workspace:FindFirstChild("PlacedRoads")
+            if pr then
+                for _, m in ipairs(pr:GetChildren()) do
+                    if m:IsA("Model") then
+                        local tpl = tostring(m:GetAttribute("TemplateName") or m.Name)
+                        if CD_TPL_SPECS[tpl] then
+                            local ow = tonumber(m:GetAttribute("OwnerUserId")) or 0
+                            if ow == effUid or ow == LP754.UserId then
+                                inspectLauncher(m, tpl)
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
+        CD_CACHE.launchers = res
+        CD_CACHE.launchersAt = now
+        return res
+    end
+
+    -- 3. SCANNER KAPAL MUSUH EXACT V1.2 (ShipState + Diving Filter + 3 Mode Target)
+    function F.scanCoastalEnemyShips(launcherData)
+        local lData = launcherData or F.scanCoastalLaunchers(0.6)
+        local shipsFolder = Workspace:FindFirstChild("Ships")
+        if not shipsFolder then
+            S.cdLastEnemyCount = 0
+            return {}
+        end
+
+        local effUid = (type(F.getEffectiveOwnerUid) == "function") and F.getEffectiveOwnerUid() or LP754.UserId
+        local allied = (type(F.getAlliedUserMap) == "function") and F.getAlliedUserMap() or {}
+        local seaY   = (type(F.getSeaLevel) == "function") and F.getSeaLevel() or 0
+        local plotCenter = nil
+        if type(F.getPlotCoastalBounds) == "function" then
+            local okP, pc = pcall(F.getPlotCoastalBounds)
+            if okP and typeof(pc) == "Vector3" then plotCenter = pc end
+        end
+
+        local warSet = {}
+        local warList = (type(F.getWarEnemies) == "function") and F.getWarEnemies() or {}
+        for _, w in ipairs(warList) do
+            local wid = (type(w) == "table") and tonumber(w.userId or w.uid or w.UserId or w.id) or tonumber(w)
+            if wid and wid > 0 then warSet[wid] = true end
+        end
+        local warModeActive = (tostring(LP754:GetAttribute("WarMode") or "") == "Wars") or (#warList > 0)
+
+        -- Referensi posisi Coastal/Neptune untuk cek jarak akurat 100..1500
+        local coastalOrigins = {}
+        for _, b in ipairs(lData.allBatteries or {}) do
+            if b.kind == "coastal" and typeof(b.pos) == "Vector3" then
+                coastalOrigins[#coastalOrigins + 1] = b.pos
+            end
+        end
+
+        local now = os.clock()
+        local out = {}
+        for _, m in ipairs(shipsFolder:GetChildren()) do
+            if m:IsA("Model") and m:GetAttribute("Destroyed") ~= true and m:GetAttribute("InWellDeck") ~= true then
+                local ownerUid = tonumber(m:GetAttribute("OwnerUserId")) or 0
+                local facStr   = tostring(m:GetAttribute("Faction") or "")
+                local isHostile = (facStr == "Hostile") or (facStr == "Enemy")
+                local isOwn    = (not isHostile) and (ownerUid == effUid or ownerUid == LP754.UserId)
+                local isAlly   = (not isHostile) and (ownerUid > 0 and allied[ownerUid] == true)
+
+                if (not isOwn) and (not isAlly) then
+                    local isWarTarget = (ownerUid > 0 and warSet[ownerUid] == true)
+                    local allowed = false
+                    if S.cdTargetMode == "war_only" then
+                        allowed = isWarTarget and warModeActive
+                    elseif S.cdTargetMode == "war_hostile" then
+                        allowed = isHostile or (isWarTarget and warModeActive)
+                    else -- "all_non_ally"
+                        allowed = isHostile or (ownerUid > 0)
+                    end
+
+                    if allowed then
+                        -- Posisi EXACT dari ShipState (tanpa prediksi lead jauh -> selalu masuk lock 300st!)
+                        local ss = m:GetAttribute("ShipState")
+                        local pos = (typeof(ss) == "Vector3") and Vector3.new(ss.X, seaY, ss.Y)
+                            or ((type(F.getShipPos) == "function") and F.getShipPos(m) or nil)
+
+                        if typeof(pos) == "Vector3" then
+                            -- Di mode all_non_ally, hindari kapal player non-war yang masih di dalam plot sendiri (home waters)
+                            local skipHomeSafe = false
+                            if S.cdTargetMode == "all_non_ally" and (not isHostile) and (not isWarTarget) then
+                                if type(F.isPointInsideAnyPlotSafe) == "function" then
+                                    local inPl, plUid = F.isPointInsideAnyPlotSafe(pos)
+                                    if inPl and plUid == ownerUid then skipHomeSafe = true end
+                                end
+                            end
+
+                            if not skipHomeSafe then
+                                local kind = tostring(m:GetAttribute("ShipKind") or m.Name)
+                                local tier = CD_SHIP_TIERS[kind] or {prio = 2, autoShots = 2, isSmall = false}
+
+                                -- Deteksi kapal selam menyelam (tampil [DIVING], SKIP saat menembak!)
+                                local isSub = (m:GetAttribute("Submarine") == true) or (kind == "VirginiaSub") or (kind == "VirginiaBlockV")
+                                local mot = m:GetAttribute("ShipMotion") or m:GetAttribute("Motion")
+                                local depthAttr = tonumber(m:GetAttribute("SubDepth") or m:GetAttribute("DiveDepth") or m:GetAttribute("Depth")) or 0
+                                local isDiving = isSub and ((typeof(mot) == "Vector3" and mot.Z > 1.5) or depthAttr > 1.5)
+
+                                -- Hitung jarak dari launcher Coastal terdekat (fallback pusat Plot sendiri)
+                                local minCoastalDist = math.huge
+                                local inCoastalRange = false
+                                if #coastalOrigins > 0 then
+                                    for _, org in ipairs(coastalOrigins) do
+                                        local d = distXZ754(org, pos)
+                                        if d < minCoastalDist then minCoastalDist = d end
+                                        if d >= 100 and d <= 1500 then inCoastalRange = true end
+                                    end
+                                elseif plotCenter then
+                                    minCoastalDist = distXZ754(plotCenter, pos)
+                                    inCoastalRange = (minCoastalDist >= 100 and minCoastalDist <= 1500)
+                                end
+                                if minCoastalDist == math.huge then
+                                    minCoastalDist = plotCenter and distXZ754(plotCenter, pos) or 0
+                                end
+
+                                local hp = tonumber(m:GetAttribute("Health") or m:GetAttribute("HullHealth")) or 100
+                                local maxHp = math.max(tonumber(m:GetAttribute("MaxHealth") or m:GetAttribute("MaxHullHealth")) or 100, 1)
+                                local hpPct = math.clamp(math.floor((hp / maxHp) * 100 + 0.5), 0, 100)
+                                local lockRem = math.max((S.cdShipLock[m] or 0) - now, 0)
+
+                                out[#out + 1] = {
+                                    model          = m,
+                                    kind           = kind,
+                                    ownerUid       = ownerUid,
+                                    ownerName      = getOwnerName754(ownerUid, isHostile),
+                                    isHostile      = isHostile,
+                                    isWarTarget    = isWarTarget,
+                                    pos            = pos,
+                                    dist           = minCoastalDist,
+                                    inCoastalRange = inCoastalRange,
+                                    isSub          = isSub,
+                                    isDiving       = isDiving,
+                                    prio           = tier.prio,
+                                    autoShots      = tier.autoShots,
+                                    isSmall        = tier.isSmall,
+                                    hpPct          = hpPct,
+                                    lockRem        = lockRem,
+                                }
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
+        table.sort(out, function(a, b)
+            if a.isDiving ~= b.isDiving then return not a.isDiving end
+            if a.inCoastalRange ~= b.inCoastalRange then return a.inCoastalRange end
+            if a.prio ~= b.prio then return a.prio < b.prio end
+            return a.dist < b.dist
+        end)
+
+        S.cdLastEnemyCount = #out
+        CD_CACHE.ships = out
+        CD_CACHE.shipsAt = now
+        return out
+    end
+
+    -- 4. ENGINE PENEMBAKAN 2-LAPIS (YAKHONT/NEPTUNE 100..1500 -> ASBM GLOBAL, 1-CALL VOLLEY)
+    function F.fireCoastalDefence(isAuto, onlyShipModel)
+        if not F.isStillActive() then return false end
+        local now = os.clock()
+        if S.cdBusy then
+            if (now - (S.cdBusyAt or 0)) > 8.0 then
+                S.cdBusy = false
+            else
+                if not isAuto then setCdStatus754("Sedang mengirim salvo anti-kapal, tunggu sebentar...", C.warn) end
+                return false
+            end
+        end
+
+        local cdRem = (type(F.getLaunchCooldownRemaining) == "function") and F.getLaunchCooldownRemaining() or 0
+        if cdRem > 0.05 and isAuto then
+            return false
+        end
+
+        S.cdBusy = true
+        S.cdBusyAt = now
+
+        task.spawn(function()
+            local okRun, errRun = pcall(function()
+                if (not isAuto) and cdRem > 0.05 then
+                    local waitUntil = os.clock() + math.min(cdRem + 0.08, 1.5)
+                    setCdStatus754(string.format("Menunggu cooldown peluncuran %.1fs...", cdRem), C.warn)
+                    while F.isStillActive() and os.clock() < waitUntil do
+                        local rNow = (type(F.getLaunchCooldownRemaining) == "function") and F.getLaunchCooldownRemaining() or 0
+                        if rNow <= 0.05 then break end
+                        task.wait(0.08)
+                    end
+                end
+                if not F.isStillActive() then return end
+
+                local lData = F.scanCoastalLaunchers(0)
+                local ships = F.scanCoastalEnemyShips(lData)
+
+                if #ships == 0 then
+                    if not isAuto then setCdStatus754("Tidak ada kapal musuh valid sesuai filter target saat ini.", C.warn) end
+                    return
+                end
+
+                local targetShips = {}
+                local curNow = os.clock()
+                local skippedDiving, skippedLocked, skippedSmall = 0, 0, 0
+                for _, sh in ipairs(ships) do
+                    if (not onlyShipModel) or (sh.model == onlyShipModel) then
+                        if sh.isDiving then
+                            skippedDiving = skippedDiving + 1
+                        elseif isAuto and curNow < (S.cdShipLock[sh.model] or 0) then
+                            skippedLocked = skippedLocked + 1
+                        else
+                            targetShips[#targetShips + 1] = sh
+                        end
+                    end
+                end
+
+                if #targetShips == 0 then
+                    if not isAuto then
+                        if skippedDiving > 0 then
+                            setCdStatus754("Kapal target sedang MENYELAM [DIVING] - tidak bisa dikunci rudal.", C.warn)
+                        else
+                            setCdStatus754("Tidak ada kapal target yang siap ditembak saat ini.", C.warn)
+                        end
+                    end
+                    return
+                end
+
+                -- Siapkan kolam tabung Coastal/Neptune & ASBM siap pakai
+                local coastalPool = {}
+                if S.cdUseCoastal then
+                    for _, c in ipairs(lData.coastalList) do
+                        if c.model and c.model.Parent and c.isReady and c.shots > 0 and typeof(c.pos) == "Vector3" then
+                            coastalPool[#coastalPool + 1] = {entry = c, rem = c.shots}
+                        end
+                    end
+                end
+                local asbmPool = {}
+                if S.cdUseAsbm then
+                    for _, a in ipairs(lData.asbmList) do
+                        if a.model and a.model.Parent and a.isReady then
+                            asbmPool[#asbmPool + 1] = {entry = a, used = false}
+                        end
+                    end
+                end
+
+                local payload = {}
+                local sampleSet, sampleModels = {}, {}
+                local hitShips = {}
+                local plannedCoastal, plannedAsbm = 0, 0
+                local maxBatchProj = 60
+
+                local function addSample(m)
+                    if m and (not sampleSet[m]) and #sampleModels < 25 then
+                        sampleSet[m] = true
+                        sampleModels[#sampleModels + 1] = m
+                    end
+                end
+
+                for _, sh in ipairs(targetShips) do
+                    if #payload >= maxBatchProj then break end
+                    local want = (S.cdShotsPerShip > 0) and S.cdShotsPerShip or sh.autoShots
+                    local assigned = 0
+
+                    -- LAPIS 1: Yakhont / Neptune (jarak 100..1500 stud, 1 entry terpisah per tabung)
+                    if S.cdUseCoastal and #coastalPool > 0 then
+                        for _, cp in ipairs(coastalPool) do
+                            if assigned >= want or #payload >= maxBatchProj then break end
+                            if cp.rem > 0 then
+                                local d = distXZ754(cp.entry.pos, sh.pos)
+                                if d >= 100 and d <= 1500 then
+                                    local take = math.min(cp.rem, want - assigned, maxBatchProj - #payload)
+                                    for _ = 1, take do
+                                        payload[#payload + 1] = {launcher = cp.entry.model, point = sh.pos, _cost = 1}
+                                        plannedCoastal = plannedCoastal + 1
+                                        assigned = assigned + 1
+                                        cp.rem = cp.rem - 1
+                                    end
+                                    if take > 0 then addSample(cp.entry.model) end
+                                end
+                            end
+                        end
+                    end
+
+                    -- LAPIS 2: ASBM Global (jika kuota belum terpenuhi & bukan kapal kecil yang di-skip)
+                    if assigned < want and #payload < maxBatchProj and S.cdUseAsbm then
+                        if S.cdSkipSmallAsbm and sh.isSmall then
+                            if assigned == 0 then skippedSmall = skippedSmall + 1 end
+                        else
+                            for _, ap in ipairs(asbmPool) do
+                                if assigned >= want or #payload >= maxBatchProj then break end
+                                if not ap.used then
+                                    ap.used = true
+                                    payload[#payload + 1] = {launcher = ap.entry.model, point = sh.pos, _cost = 1}
+                                    plannedAsbm = plannedAsbm + 1
+                                    assigned = assigned + 1
+                                    addSample(ap.entry.model)
+                                end
+                            end
+                        end
+                    end
+
+                    if assigned > 0 then
+                        hitShips[#hitShips + 1] = sh
+                    end
+                end
+
+                if #payload == 0 then
+                    if not isAuto then
+                        if skippedSmall > 0 and (lData.asbmReady > 0) then
+                            setCdStatus754("Target kapal kecil di-skip ASBM (ASBM Skip Kecil: ON) & di luar jangkauan 1.5k.", C.warn)
+                        else
+                            setCdStatus754(string.format("Tidak ada launcher siap dalam jangkauan! (ASBM Ready:%d | Yakhont Ready:%d)",
+                                lData.asbmReady, lData.coastalReady), C.warn)
+                        end
+                    end
+                    return
+                end
+
+                local launched, rejected, rejMsg = 0, false, ""
+                if type(F.fireVerifiedTypeWave) == "function" then
+                    local cL, _, rej, rMsg = F.fireVerifiedTypeWave(payload, {}, sampleModels)
+                    launched = tonumber(cL) or 0
+                    rejected = (rej == true)
+                    rejMsg   = tostring(rMsg or "")
+                else
+                    local mr = ReplicatedStorage:FindFirstChild("MissileRemotes")
+                    local rem = R.LaunchMissileVolley or (mr and mr:FindFirstChild("LaunchMissileVolley"))
+                    if rem then
+                        local batch = {}
+                        for _, it in ipairs(payload) do
+                            batch[#batch + 1] = {launcher = it.launcher, point = it.point}
+                        end
+                        local okF, errF = pcall(function() rem:FireServer(batch) end)
+                        if okF then launched = #batch else rejected = true; rejMsg = tostring(errF) end
+                    else
+                        rejected = true; rejMsg = "LaunchMissileVolley NIL"
+                    end
+                end
+
+                if launched > 0 then
+                    local lockUntil = os.clock() + 12.0
+                    for _, sh in ipairs(hitShips) do
+                        if sh.model then S.cdShipLock[sh.model] = lockUntil end
+                    end
+                    S.cdLastFireAt = os.clock()
+                    S.cdStats.asbm     = (S.cdStats.asbm or 0) + plannedAsbm
+                    S.cdStats.coastal  = (S.cdStats.coastal or 0) + plannedCoastal
+                    S.cdStats.shipsHit = (S.cdStats.shipsHit or 0) + #hitShips
+                    CD_CACHE.launchers = nil
+                    setCdStatus754(string.format("MELUNCUR! %d rudal (Yakhont/Nep:%d | ASBM:%d) -> %d kapal musuh (Lock 12s).",
+                        launched, plannedCoastal, plannedAsbm, #hitShips), C.good)
+                elseif rejected then
+                    setCdStatus754("Ditolak server: " .. (rejMsg ~= "" and rejMsg or "Unknown"), C.bad)
+                end
+            end)
+            S.cdBusy = false
+            if not okRun then
+                warn("[BNC_Coastal754] FireErr:", errRun)
+                setCdStatus754("Err: " .. tostring(errRun), C.bad)
+            end
+            F.markDirty("coastal")
+            if S.mainTab == "coastal" and type(F.renderCoastalDefence) == "function" then
+                pcall(F.renderCoastalDefence, true)
+            end
+        end)
+        return true
+    end
+
+    function F.tickCoastalDefence()
+        if (not F.isStillActive()) or (not S.cdEnabled) then return end
+        local now = os.clock()
+        if (now - (S.cdLastTickAt or 0)) < 1.9 then return end
+        S.cdLastTickAt = now
+        if S.cdBusy then return end
+
+        local lData = F.scanCoastalLaunchers(0.6)
+        local ships = F.scanCoastalEnemyShips(lData)
+        if #ships == 0 then return end
+
+        local hasReady = (S.cdUseAsbm and lData.asbmReady > 0) or (S.cdUseCoastal and lData.coastalReady > 0)
+        if not hasReady then return end
+
+        local anyEligible = false
+        for _, sh in ipairs(ships) do
+            if (not sh.isDiving) and now >= (S.cdShipLock[sh.model] or 0) then
+                anyEligible = true; break
+            end
+        end
+        if anyEligible then
+            F.fireCoastalDefence(true, nil)
+        end
+    end
+
+    -- 5. ANTI-BENTROK DENGAN TAB MISSLE & ALL-OUT WAR
+    if type(F.getOrderedChannelTypes) == "function" then
+        local prevGetOrdered754 = F.getOrderedChannelTypes
+        function F.getOrderedChannelTypes(channel, scanData)
+            local list = prevGetOrdered754(channel, scanData)
+            if (not S.cdEnabled) or channel == "drone" or type(list) ~= "table" then
+                return list
+            end
+            local filtered = {}
+            for _, g in ipairs(list) do
+                local tpl = g and (g.tpl or g.template or g.name)
+                if not CD_TPL_SPECS[tpl] then
+                    filtered[#filtered + 1] = g
+                end
+            end
+            return filtered
+        end
+    end
+
+    if type(F.setAllOutWar) == "function" then
+        local prevSetAllOut754 = F.setAllOutWar
+        function F.setAllOutWar(enable)
+            prevSetAllOut754(enable)
+            local on = (enable == true)
+            if on then
+                if S.cdSyncAllOut and (not S.cdEnabled) then
+                    S.cdEnabled = true
+                    S.cdStartedByAllOut = true
+                    setCdStatus754("Coastal Defence AKTIF otomatis (Sync ALL-OUT WAR).", C.good)
+                    task.defer(function()
+                        if F.isStillActive() and S.cdEnabled then pcall(F.tickCoastalDefence) end
+                    end)
+                end
+            else
+                if S.cdStartedByAllOut then
+                    S.cdStartedByAllOut = false
+                    S.cdEnabled = false
+                    setCdStatus754("Coastal Defence dimatikan otomatis (ALL-OUT WAR OFF).", C.muted)
+                end
+            end
+            F.markDirty("coastal")
+            if S.mainTab == "coastal" and type(F.renderCoastalDefence) == "function" then
+                pcall(F.renderCoastalDefence, true)
+            end
+        end
+    end
+
+    -- 6. RENDERER UI TAB COASTAL DEFENCE (POOLED ROWS -> ZERO FPS DROP)
+    local function ensureCdRow754(idx)
+        local row = CD_ROW_POOL[idx]
+        if row and row.frame and row.frame.Parent then return row end
+        if (not UI.cdListFrame) or (not UI.cdListFrame.Parent) then return nil end
+
+        local fr = F.make("Frame", {
+            Name = "CdRow_" .. idx,
+            LayoutOrder = idx,
+            Size = UDim2.new(1, -6, 0, 42),
+            BackgroundColor3 = C.card,
+            BorderSizePixel = 0,
+            Visible = false,
+        }, UI.cdListFrame)
+        F.addCorner(fr, 7)
+        local st = F.addStroke(fr, C.border, 1, 0.72)
+
+        local titleLbl = F.make("TextLabel", {
+            BackgroundTransparency = 1,
+            Position = UDim2.fromOffset(8, 3),
+            Size = UDim2.new(1, -188, 0, 18),
+            Font = Enum.Font.GothamBold,
+            TextSize = 11,
+            TextColor3 = C.text,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            TextTruncate = Enum.TextTruncate.AtEnd,
+            Text = "",
+        }, fr)
+
+        local subLbl = F.make("TextLabel", {
+            BackgroundTransparency = 1,
+            Position = UDim2.fromOffset(8, 21),
+            Size = UDim2.new(1, -188, 0, 17),
+            Font = Enum.Font.Gotham,
+            TextSize = 10,
+            TextColor3 = C.muted,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            TextTruncate = Enum.TextTruncate.AtEnd,
+            Text = "",
+        }, fr)
+
+        local badgeBg = F.make("Frame", {
+            Position = UDim2.new(1, -176, 0.5, -10),
+            Size = UDim2.fromOffset(100, 20),
+            BackgroundColor3 = C.cardAlt,
+            BorderSizePixel = 0,
+        }, fr)
+        F.addCorner(badgeBg, 5)
+        local badgeLbl = F.make("TextLabel", {
+            BackgroundTransparency = 1,
+            Size = UDim2.fromScale(1, 1),
+            Font = Enum.Font.GothamBold,
+            TextSize = 9,
+            TextColor3 = Color3.new(1, 1, 1),
+            TextTruncate = Enum.TextTruncate.AtEnd,
+            Text = "",
+        }, badgeBg)
+
+        local fireBtn = F.makeBtn(fr, "Tembak", UDim2.new(1, -70, 0.5, -12), UDim2.fromOffset(62, 24), C.bad, 10)
+        row = {
+            frame = fr, stroke = st, titleLbl = titleLbl, subLbl = subLbl,
+            badgeBg = badgeBg, badgeLbl = badgeLbl, fireBtn = fireBtn,
+            shipModel = nil,
+        }
+        F.trackConn(fireBtn.MouseButton1Click:Connect(function()
+            if row.shipModel and row.shipModel.Parent then
+                F.fireCoastalDefence(false, row.shipModel)
+            end
+        end))
+        CD_ROW_POOL[idx] = row
+        return row
+    end
+
+    function F.renderCoastalDefence(force)
+        if (not UI.pageCoastal) or (not UI.pageCoastal.Parent) then return end
+        local now = os.clock()
+        if (not force) and (now - (S.cdLastRenderAt or 0)) < 0.75 then return end
+        S.cdLastRenderAt = now
+
+        local lData = F.scanCoastalLaunchers(force and 0 or 0.6)
+        local ships = F.scanCoastalEnemyShips(lData)
+        local cdRem = (type(F.getLaunchCooldownRemaining) == "function") and F.getLaunchCooldownRemaining() or 0
+
+        local lockedCount = 0
+        for _, sh in ipairs(ships) do
+            if sh.lockRem > 0.1 then lockedCount = lockedCount + 1 end
+        end
+
+        pcall(function()
+            if UI.cdSummaryLbl then
+                UI.cdSummaryLbl.Text = string.format(
+                    "Coastal Def | ASBM: %d/%d (Stok:%d) | Yakhont: %d/%d (Tbg:%d, Stok:%d) | Kapal Musuh: %d",
+                    lData.asbmReady, lData.asbmTotal, lData.asbmStock,
+                    lData.coastalReady, lData.coastalTotal, lData.coastalTubesReady, lData.yakhontStock,
+                    #ships
+                )
+            end
+            if UI.cdMasterBtn then
+                UI.cdMasterBtn.Text = S.cdEnabled and "COASTAL DEFENCE: ON" or "Coastal Defence: OFF"
+                UI.cdMasterBtn.BackgroundColor3 = S.cdEnabled and C.good or C.cardAlt
+            end
+            if UI.cdAsbmBtn then
+                UI.cdAsbmBtn.Text = S.cdUseAsbm and "ASBM (Global): ON" or "ASBM (Global): OFF"
+                UI.cdAsbmBtn.BackgroundColor3 = S.cdUseAsbm and C.cyan or C.cardAlt
+            end
+            if UI.cdYakhontBtn then
+                UI.cdYakhontBtn.Text = S.cdUseCoastal and "Yakhont/Nep (1.5k): ON" or "Yakhont/Nep (1.5k): OFF"
+                UI.cdYakhontBtn.BackgroundColor3 = S.cdUseCoastal and C.accent or C.cardAlt
+            end
+            if UI.cdSyncAowBtn then
+                UI.cdSyncAowBtn.Text = S.cdSyncAllOut and "Sync All-Out: ON" or "Sync All-Out: OFF"
+                UI.cdSyncAowBtn.BackgroundColor3 = S.cdSyncAllOut and C.purple or C.cardAlt
+            end
+            if UI.cdTargetModeBtn then
+                local mTxt = (S.cdTargetMode == "war_only") and "Target: War Saja"
+                    or ((S.cdTargetMode == "all_non_ally") and "Target: Semua Non-Ally" or "Target: War+Hostile")
+                UI.cdTargetModeBtn.Text = mTxt
+                UI.cdTargetModeBtn.BackgroundColor3 = (S.cdTargetMode == "all_non_ally") and C.warn or C.cardAlt
+            end
+            if UI.cdSkipSmallBtn then
+                UI.cdSkipSmallBtn.Text = S.cdSkipSmallAsbm and "ASBM Skip Kecil: ON" or "ASBM Skip Kecil: OFF"
+                UI.cdSkipSmallBtn.BackgroundColor3 = S.cdSkipSmallAsbm and C.good or C.cardAlt
+            end
+            if UI.cdShotsBtn then
+                UI.cdShotsBtn.Text = (S.cdShotsPerShip == 0) and "Rudal/Kapal: Auto" or ("Rudal/Kapal: " .. tostring(S.cdShotsPerShip))
+            end
+            if UI.cdStatsLbl then
+                local cdTxt = (cdRem > 0.05) and string.format("%.1fs", cdRem) or "Ready"
+                UI.cdStatsLbl.Text = string.format(
+                    "Terkirim -> ASBM: %d | Yakhont/Nep: %d | Kapal Dikunci: %d | CD: %s",
+                    S.cdStats.asbm or 0, S.cdStats.coastal or 0, lockedCount, cdTxt
+                )
+            end
+            if UI.cdStatusLbl then
+                UI.cdStatusLbl.Text = S.cdStatusText
+                UI.cdStatusLbl.TextColor3 = S.cdStatusColor
+            end
+        end)
+
+        -- Render baris list: Kapal Musuh jika > 0, else Ringkasan Baterai Coastal & ASBM
+        local usedRows = 0
+        if #ships > 0 then
+            for i = 1, math.min(#ships, CD_MAX_ROWS) do
+                local sh = ships[i]
+                local row = ensureCdRow754(i)
+                if row then
+                    usedRows = i
+                    pcall(function()
+                        row.shipModel = sh.model
+                        row.frame.Visible = true
+                        row.titleLbl.Text = string.format("[%s] %s  |  HP %d%%", sh.kind, sh.ownerName, sh.hpPct)
+                        row.subLbl.Text   = string.format("Jarak: %.0f st  |  Pos: (%.0f, %.0f)  |  Auto: %d rudal",
+                            sh.dist, sh.pos.X, sh.pos.Z, sh.autoShots)
+                        if sh.isDiving then
+                            row.badgeBg.BackgroundColor3 = Color3.fromRGB(71, 85, 105)
+                            row.badgeLbl.Text = "[DIVING]"
+                            row.fireBtn.Visible = false
+                            row.stroke.Color = C.border
+                        elseif sh.lockRem > 0.1 then
+                            row.badgeBg.BackgroundColor3 = C.warn
+                            row.badgeLbl.Text = string.format("[LOCKED %ds]", math.ceil(sh.lockRem))
+                            row.fireBtn.Visible = true
+                            row.stroke.Color = C.warn
+                        elseif sh.inCoastalRange then
+                            row.badgeBg.BackgroundColor3 = C.good
+                            row.badgeLbl.Text = "[IN RANGE 1.5K]"
+                            row.fireBtn.Visible = true
+                            row.stroke.Color = C.good
+                        else
+                            row.badgeBg.BackgroundColor3 = C.cyan
+                            row.badgeLbl.Text = "[ASBM GLOBAL]"
+                            row.fireBtn.Visible = true
+                            row.stroke.Color = C.cyan
+                        end
+                    end)
+                end
+            end
+        else
+            -- 0 kapal musuh -> tampilkan ringkasan baterai ASBM & Yakhont/Neptune
+            local summaryCards = {
+                {
+                    title = string.format("ASBM Launcher (Global) - Ready: %d / %d", lData.asbmReady, lData.asbmTotal),
+                    sub   = string.format("Reloading: %d | Habis Stok: %d | Gudang ASBM: %d",
+                        lData.asbmReloading, lData.asbmNoStock, lData.asbmStock),
+                    badge = (lData.asbmReady > 0) and "READY" or ((lData.asbmTotal == 0) and "BELUM ADA" or "RELOAD"),
+                    col   = (lData.asbmReady > 0) and C.cyan or C.cardAlt,
+                },
+                {
+                    title = string.format("Yakhont & Neptune (100-1500st) - Ready: %d / %d", lData.coastalReady, lData.coastalTotal),
+                    sub   = string.format("Tabung Siap: %d | Reloading: %d | Habis Stok: %d | Gudang Yakhont: %d",
+                        lData.coastalTubesReady, lData.coastalReloading, lData.coastalNoStock, lData.yakhontStock),
+                    badge = (lData.coastalReady > 0) and (lData.coastalTubesReady .. " TBG") or ((lData.coastalTotal == 0) and "BELUM ADA" or "RELOAD"),
+                    col   = (lData.coastalReady > 0) and C.good or C.cardAlt,
+                },
+            }
+            -- Tambahkan daftar baterai individu yang sedang reloading/ready (maks 18)
+            for idxB = 1, math.min(#lData.allBatteries, 18) do
+                local b = lData.allBatteries[idxB]
+                summaryCards[#summaryCards + 1] = {
+                    title = string.format("%s #%d", b.label, idxB),
+                    sub   = b.pos and string.format("Pos: (%.0f, %.0f) | Tabung: %d/%d", b.pos.X, b.pos.Z, b.shots, b.maxShots)
+                        or string.format("Tabung: %d/%d", b.shots, b.maxShots),
+                    badge = b.isReady and "READY" or (b.isNoStock and "NO STOCK" or string.format("RL %.0fs", b.reloadRem)),
+                    col   = b.isReady and C.good or (b.isNoStock and C.bad or C.warn),
+                }
+            end
+
+            for i = 1, math.min(#summaryCards, CD_MAX_ROWS) do
+                local card = summaryCards[i]
+                local row = ensureCdRow754(i)
+                if row then
+                    usedRows = i
+                    pcall(function()
+                        row.shipModel = nil
+                        row.frame.Visible = true
+                        row.titleLbl.Text = card.title
+                        row.subLbl.Text   = card.sub
+                        row.badgeBg.BackgroundColor3 = card.col
+                        row.badgeLbl.Text = card.badge
+                        row.fireBtn.Visible = false
+                        row.stroke.Color = C.border
+                    end)
+                end
+            end
+        end
+
+        for i = usedRows + 1, #CD_ROW_POOL do
+            local r = CD_ROW_POOL[i]
+            if r and r.frame then
+                pcall(function() r.frame.Visible = false; r.shipModel = nil end)
+            end
+        end
+    end
+
+    -- 7. BUILD SIDEBAR BUTTON ("CST | Coastal" TEPAT DI BAWAH "MSL | Missle") & PAGE UI
+    local prevBuildUI754 = F.buildUI
+    function F.buildUI()
+        prevBuildUI754()
+        if (not UI.sidebarScroll) or (not UI.pagesHost) then return end
+        if UI.navCoastalBtn and UI.navCoastalBtn.Parent then return end
+
+        local combatOrder = (UI.navItems and UI.navItems.combat and UI.navItems.combat.btn and UI.navItems.combat.btn.LayoutOrder) or 9
+        for _, ch in ipairs(UI.sidebarScroll:GetChildren()) do
+            if ch:IsA("GuiObject") and ch.LayoutOrder > combatOrder then
+                ch.LayoutOrder = ch.LayoutOrder + 1
+            end
+        end
+
+        local b = F.make("TextButton", {
+            Name = "Nav_coastal", LayoutOrder = combatOrder + 1, Size = UDim2.new(1, 0, 0, 30),
+            BackgroundColor3 = C.card, BorderSizePixel = 0, Text = "", AutoButtonColor = false, ClipsDescendants = true,
+        }, UI.sidebarScroll)
+        F.addCorner(b, 7)
+        local st  = F.addStroke(b, C.border, 1, 0.72)
+        local ov  = F.make("Frame", {Name = "_HoverOv", BackgroundColor3 = Color3.new(1, 1, 1), BackgroundTransparency = 1, BorderSizePixel = 0, Size = UDim2.fromScale(1, 1)}, b)
+        F.addCorner(ov, 7)
+        local ind = F.make("Frame", {Name = "Indicator", Position = UDim2.new(0, 3, 0.5, -8), Size = UDim2.fromOffset(3, 16), BackgroundColor3 = C.accent, BorderSizePixel = 0, Visible = false}, b)
+        F.addCorner(ind, 2)
+        local dot = F.make("Frame", {Name = "StatusDot", Position = UDim2.new(0, 9, 0.5, -3), Size = UDim2.fromOffset(6, 6), BackgroundColor3 = Color3.fromRGB(71, 85, 105), BorderSizePixel = 0}, b)
+        F.addCorner(dot, 3)
+        local tagLbl = F.make("TextLabel", {BackgroundTransparency = 1, Position = UDim2.fromOffset(19, 0), Size = UDim2.new(0, 24, 1, 0), Font = Enum.Font.GothamBold, TextSize = 9, TextColor3 = C.muted, TextXAlignment = Enum.TextXAlignment.Left, Text = "CST"}, b)
+        local lbl    = F.make("TextLabel", {BackgroundTransparency = 1, Position = UDim2.fromOffset(44, 0), Size = UDim2.new(1, -86, 1, 0), Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = C.muted, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, Text = "Coastal"}, b)
+        local badgeBg  = F.make("Frame", {Name = "Badge", Position = UDim2.new(1, -40, 0.5, -9), Size = UDim2.fromOffset(35, 18), BackgroundColor3 = C.cardAlt, BorderSizePixel = 0, Visible = false}, b)
+        F.addCorner(badgeBg, 5)
+        local badgeLbl = F.make("TextLabel", {BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Font = Enum.Font.GothamBold, TextSize = 9, TextColor3 = Color3.new(1, 1, 1), TextTruncate = Enum.TextTruncate.AtEnd, Text = ""}, badgeBg)
+
+        F.trackConn(b.MouseEnter:Connect(function()
+            pcall(function() ov.BackgroundTransparency = 0.91; if S.mainTab ~= "coastal" then st.Transparency = 0.30 end end)
+        end))
+        F.trackConn(b.MouseLeave:Connect(function()
+            pcall(function() ov.BackgroundTransparency = 1; if S.mainTab ~= "coastal" then st.Transparency = 0.72 end end)
+        end))
+
+        UI.navCoastalBtn = b
+        UI.navItems.coastal = {btn = b, ind = ind, dot = dot, tagLbl = tagLbl, lbl = lbl, badgeBg = badgeBg, badgeLbl = badgeLbl, stroke = st}
+
+        UI.pageCoastal = F.make("Frame", {
+            Name = "PageCoastal", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Visible = (S.mainTab == "coastal"),
+        }, UI.pagesHost)
+        UI.pages.coastal = UI.pageCoastal
+
+        -- Card Kontrol Atas (y = 6, h = 192, corner 10, stroke C.cyan)
+        local topCard = F.make("Frame", {
+            Name = "CoastalTopCard",
+            Position = UDim2.fromOffset(10, 6),
+            Size = UDim2.new(1, -20, 0, 192),
+            BackgroundColor3 = C.card,
+            BorderSizePixel = 0,
+        }, UI.pageCoastal)
+        F.addCorner(topCard, 10)
+        F.addStroke(topCard, C.cyan, 1, 0.45)
+
+        UI.cdSummaryLbl = F.make("TextLabel", {
+            BackgroundTransparency = 1,
+            Position = UDim2.fromOffset(10, 6),
+            Size = UDim2.new(1, -20, 0, 18),
+            Font = Enum.Font.GothamBold,
+            TextSize = 11,
+            TextColor3 = C.cyan,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            TextTruncate = Enum.TextTruncate.AtEnd,
+            Text = "Coastal Def | Memuat baterai ASBM & Yakhont...",
+        }, topCard)
+
+        -- Container Baris 1..3 (padding 10px kiri/kanan -> zero overlap)
+        local row1 = F.make("Frame", {BackgroundTransparency = 1, Position = UDim2.fromOffset(10, 28), Size = UDim2.new(1, -20, 0, 28)}, topCard)
+        UI.cdMasterBtn  = F.makeBtn(row1, "Coastal Defence: OFF", UDim2.new(0, 0, 0, 0),    UDim2.new(0.56, -4, 1, 0), C.cardAlt, 11)
+        UI.cdFireNowBtn = F.makeBtn(row1, "Salvo Anti-Kapal",     UDim2.new(0.56, 0, 0, 0), UDim2.new(0.30, -4, 1, 0), C.bad, 11)
+        UI.cdRefreshBtn = F.makeBtn(row1, "Scan",                 UDim2.new(0.86, 0, 0, 0), UDim2.new(0.14, 0, 1, 0),  C.cardAlt, 10)
+
+        local row2 = F.make("Frame", {BackgroundTransparency = 1, Position = UDim2.fromOffset(10, 61), Size = UDim2.new(1, -20, 0, 25)}, topCard)
+        UI.cdAsbmBtn    = F.makeBtn(row2, "ASBM (Global): ON",      UDim2.new(0, 0, 0, 0),    UDim2.new(0.34, -4, 1, 0), C.cyan, 10)
+        UI.cdYakhontBtn = F.makeBtn(row2, "Yakhont/Nep (1.5k): ON", UDim2.new(0.34, 0, 0, 0), UDim2.new(0.36, -4, 1, 0), C.accent, 10)
+        UI.cdSyncAowBtn = F.makeBtn(row2, "Sync All-Out: ON",       UDim2.new(0.70, 0, 0, 0), UDim2.new(0.30, 0, 1, 0),  C.purple, 10)
+
+        local row3 = F.make("Frame", {BackgroundTransparency = 1, Position = UDim2.fromOffset(10, 91), Size = UDim2.new(1, -20, 0, 25)}, topCard)
+        UI.cdTargetModeBtn = F.makeBtn(row3, "Target: War+Hostile", UDim2.new(0, 0, 0, 0),    UDim2.new(0.42, -4, 1, 0), C.cardAlt, 10)
+        UI.cdSkipSmallBtn  = F.makeBtn(row3, "ASBM Skip Kecil: ON", UDim2.new(0.42, 0, 0, 0), UDim2.new(0.32, -4, 1, 0), C.good, 10)
+        UI.cdShotsBtn      = F.makeBtn(row3, "Rudal/Kapal: Auto",   UDim2.new(0.74, 0, 0, 0), UDim2.new(0.26, 0, 1, 0),  C.cardAlt, 10)
+
+        UI.cdStatsLbl = F.make("TextLabel", {
+            BackgroundTransparency = 1,
+            Position = UDim2.fromOffset(10, 121),
+            Size = UDim2.new(1, -20, 0, 22),
+            Font = Enum.Font.GothamSemibold,
+            TextSize = 10,
+            TextColor3 = C.text,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            TextTruncate = Enum.TextTruncate.AtEnd,
+            Text = "Terkirim -> ASBM: 0 | Yakhont/Nep: 0 | Kapal Dikunci: 0 | CD: Ready",
+        }, topCard)
+
+        local statusBg = F.make("Frame", {
+            Position = UDim2.fromOffset(10, 148),
+            Size = UDim2.new(1, -20, 0, 36),
+            BackgroundColor3 = C.bg,
+            BorderSizePixel = 0,
+        }, topCard)
+        F.addCorner(statusBg, 6)
+        UI.cdStatusLbl = F.make("TextLabel", {
+            BackgroundTransparency = 1,
+            Position = UDim2.fromOffset(8, 2),
+            Size = UDim2.new(1, -16, 1, -4),
+            Font = Enum.Font.Gotham,
+            TextSize = 10,
+            TextColor3 = S.cdStatusColor,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            TextYAlignment = Enum.TextYAlignment.Center,
+            TextWrapped = true,
+            Text = S.cdStatusText,
+        }, statusBg)
+
+        UI.cdListFrame = F.make("ScrollingFrame", {
+            Name = "CoastalList",
+            Position = UDim2.fromOffset(10, 204),
+            Size = UDim2.new(1, -20, 1, -212),
+            BackgroundTransparency = 1,
+            BorderSizePixel = 0,
+            ScrollBarThickness = 4,
+            ScrollBarImageColor3 = C.cyan,
+            CanvasSize = UDim2.fromOffset(0, 0),
+            AutomaticCanvasSize = Enum.AutomaticSize.Y,
+        }, UI.pageCoastal)
+        F.make("UIListLayout", {Padding = UDim.new(0, 5), SortOrder = Enum.SortOrder.LayoutOrder}, UI.cdListFrame)
+        table.clear(CD_ROW_POOL)
+    end
+
+    -- 8. BIND SEMUA KONTROL TAB COASTAL DEFENCE
+    local prevBindTabs754 = F.bindAllTabControls
+    function F.bindAllTabControls()
+        prevBindTabs754()
+        local function onClick(btn, fn)
+            if not btn then return end
+            F.trackConn(btn.MouseButton1Click:Connect(function()
+                if F.isStillActive() then pcall(fn) end
+            end))
+        end
+
+        onClick(UI.navItems and UI.navItems.coastal and UI.navItems.coastal.btn, function()
+            F.switchMainTab("coastal")
+        end)
+
+        onClick(UI.cdMasterBtn, function()
+            S.cdEnabled = not S.cdEnabled
+            S.cdStartedByAllOut = false
+            setCdStatus754(
+                S.cdEnabled and "COASTAL DEFENCE AKTIF 24/7! Auto-cegat kapal musuh (ASBM + Yakhont/Nep)."
+                    or "Coastal Defence dimatikan.",
+                S.cdEnabled and C.good or C.muted
+            )
+            if S.cdEnabled then
+                S.cdLastTickAt = 0
+                task.defer(function() if F.isStillActive() and S.cdEnabled then pcall(F.tickCoastalDefence) end end)
+            end
+            F.markDirty("coastal")
+            F.renderCoastalDefence(true)
+        end)
+
+        onClick(UI.cdFireNowBtn, function()
+            F.fireCoastalDefence(false, nil)
+        end)
+
+        onClick(UI.cdRefreshBtn, function()
+            CD_CACHE.launchers = nil
+            CD_CACHE.ships = nil
+            setCdStatus754("Memindai ulang baterai ASBM/Yakhont & kapal musuh...", C.cyan)
+            F.renderCoastalDefence(true)
+        end)
+
+        onClick(UI.cdAsbmBtn, function()
+            S.cdUseAsbm = not S.cdUseAsbm
+            saveCdCfg754(); F.renderCoastalDefence(true)
+        end)
+
+        onClick(UI.cdYakhontBtn, function()
+            S.cdUseCoastal = not S.cdUseCoastal
+            saveCdCfg754(); F.renderCoastalDefence(true)
+        end)
+
+        onClick(UI.cdSyncAowBtn, function()
+            S.cdSyncAllOut = not S.cdSyncAllOut
+            saveCdCfg754(); F.renderCoastalDefence(true)
+        end)
+
+        onClick(UI.cdTargetModeBtn, function()
+            S.cdTargetMode = (S.cdTargetMode == "war_hostile") and "war_only"
+                or ((S.cdTargetMode == "war_only") and "all_non_ally" or "war_hostile")
+            CD_CACHE.ships = nil
+            saveCdCfg754(); F.renderCoastalDefence(true)
+        end)
+
+        onClick(UI.cdSkipSmallBtn, function()
+            S.cdSkipSmallAsbm = not S.cdSkipSmallAsbm
+            saveCdCfg754(); F.renderCoastalDefence(true)
+        end)
+
+        onClick(UI.cdShotsBtn, function()
+            S.cdShotsPerShip = (S.cdShotsPerShip + 1) % 5 -- 0(Auto),1,2,3,4
+            saveCdCfg754(); F.renderCoastalDefence(true)
+        end)
+    end
+
+    -- 9. INTEGRASI LIFECYCLE PENUH (SCHEDULER, RENDERER, AUTOS, HEADER, STOP, CLEANUP)
+    local prevTickSea754 = F.tickLandSea
+    function F.tickLandSea()
+        if S.cdEnabled then pcall(F.tickCoastalDefence) end
+        return prevTickSea754()
+    end
+
+    local prevSafeRender754 = F.safeRender
+    function F.safeRender(force)
+        prevSafeRender754(force)
+        if (not S._booting) and F.isStillActive() and UI.main and UI.main.Visible and (not S.minimized) and S.mainTab == "coastal" then
+            pcall(F.renderCoastalDefence, force)
+        end
+    end
+
+    local prevCountAutos754 = F.countActiveAutos
+    function F.countActiveAutos()
+        local n = prevCountAutos754()
+        if S.cdEnabled then n = n + 1 end
+        return n
+    end
+
+    local prevUpdateHdr754 = F.updateHeaderAndIndicators
+    function F.updateHeaderAndIndicators(warEnemies, brokenCount)
+        prevUpdateHdr754(warEnemies, brokenCount)
+        local nav = UI.navItems and UI.navItems.coastal
+        if not nav then return end
+        pcall(function()
+            local idleCol = Color3.fromRGB(71, 85, 105)
+            local enemyCnt = S.cdLastEnemyCount or 0
+            if S.cdEnabled then
+                if (os.clock() - (CD_CACHE.shipsAt or 0)) > 2.5 then
+                    local sc = F.scanCoastalEnemyShips()
+                    enemyCnt = #sc
+                end
+                nav.dot.BackgroundColor3 = (enemyCnt > 0) and C.bad or C.good
+            else
+                nav.dot.BackgroundColor3 = idleCol
+            end
+            if enemyCnt > 0 then
+                nav.badgeBg.Visible = true
+                nav.badgeBg.BackgroundColor3 = S.cdEnabled and C.bad or C.warn
+                nav.badgeLbl.Text = tostring(enemyCnt)
+            else
+                nav.badgeBg.Visible = false
+            end
+        end)
+    end
+
+    local prevStop754 = F.stopAllAutos
+    function F.stopAllAutos()
+        S.cdEnabled = false
+        S.cdStartedByAllOut = false
+        S.cdBusy = false
+        return prevStop754()
+    end
+
+    local prevCleanup754 = F.cleanupAll
+    function F.cleanupAll()
+        if S.cdCfgDirty then flushCdCfgNow754() end
+        S.cdEnabled = false
+        S.cdStartedByAllOut = false
+        S.cdBusy = false
+        table.clear(CD_ROW_POOL)
+        CD_CACHE.launchers = nil
+        CD_CACHE.ships = nil
+        return prevCleanup754()
+    end
+    local env754 = F.getGlobalEnv()
+    if type(env754) == "table" then env754._BNC_ALLINONE_CLEANUP = F.cleanupAll end
+end
+-- ==================== AKHIR PATCH v7.5.4 (COASTAL DEFENCE TAB) ====================
+-- ============================================================================
 -- HARDENED SINGLE BOOT ENTRYPOINT v7.0 (ZERO DEAD PANEL + INSTANT READY)
 -- ============================================================================
 function F.init()
