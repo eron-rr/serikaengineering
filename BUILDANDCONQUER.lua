@@ -1620,6 +1620,9 @@ function F.pumpNetQueue(maxSend)
                     sent = sent + 1
                     D.cacheStats.netSentTotal = (D.cacheStats.netSentTotal or 0) + 1
                     pcall(function()
+                        if rem == R.RtsOrderUnits and type(job.args[1]) == "table" and type(F.nextRtsReqId) == "function" then
+                            job.args[1].requestId = F.nextRtsReqId()
+                        end
                         rem:FireServer(table.unpack(job.args, 1, job.args.n))
                     end)
                 else
@@ -41547,8 +41550,17 @@ do
                                     local slope = math.abs(inY - sY) / 18
                                     if (not seaDry) and slope <= 0.35 and sY <= 4.5 then
                                         local pt = Vector3.new(sp.X + ux * math.max(lo - 2, 0), sY, sp.Z + uz * math.max(lo - 2, 0))
+                                        local inlandOk, inlandPen = true, 0
+                                        if type(F.ml757ValidateShoreInland) == "function" then
+                                            inlandOk, inlandPen = F.ml757ValidateShoreInland(pt, sp, ux, uz, probeTerrain744)
+                                        end
+                                        local isBlkB = (type(F.ml757IsBeachBlacklisted) == "function") and F.ml757IsBeachBlacklisted(pt) or false
                                         local scoreD = (snapMode == "site_mainland") and (distXZ744(sp, pt) * 1.4 + distXZ744(plotPos, pt) * 0.25) or distXZ744(plotPos, pt)
-                                        table.insert(cands, {pos = pt, distPlot = scoreD, slope = slope, siteName = sr.s.name})
+                                        if inlandOk and (not isBlkB) then
+                                            table.insert(cands, {pos = pt, distPlot = scoreD + inlandPen, slope = slope, siteName = sr.s.name})
+                                        elseif (not isBlkB) and #cands == 0 then
+                                            table.insert(cands, {pos = pt, distPlot = scoreD + 950 + inlandPen, slope = slope, siteName = sr.s.name, softFail = true})
+                                        end
                                     end
                                     break
                                 end
@@ -41608,7 +41620,17 @@ do
             scanTargetShoreAsync744(false)
         end
         if #S.mlShoreList == 0 then return nil, nil end
-        local rec = S.mlShoreList[((idx - 1) % #S.mlShoreList) + 1]
+        local n = #S.mlShoreList
+        local isBlkFn = (type(F.ml757IsBeachBlacklisted) == "function") and F.ml757IsBeachBlacklisted or nil
+        if isBlkFn then
+            for step = 0, n - 1 do
+                local cand = S.mlShoreList[((idx - 1 + step) % n) + 1]
+                if cand and cand.pos and (not isBlkFn(cand.pos)) then
+                    return cand.pos, cand
+                end
+            end
+        end
+        local rec = S.mlShoreList[((idx - 1) % n) + 1]
         return rec and rec.pos or nil, rec
     end
     local function plShoreAt744(idx, anchorPos)
@@ -42289,6 +42311,11 @@ do
         if unitM:GetAttribute("LandingHeld") == true or unitM:GetAttribute("InWellDeck") == true then return end
         local now = os.clock()
         if distXZ744(curPos, destPos) <= (arriveTol or 20) then return end
+        local effDest, forceDetour = destPos, false
+        if type(F.ml757ResolveMoveDest) == "function" then
+            effDest, forceDetour = F.ml757ResolveMoveDest(unitM, curPos, destPos, probeTerrain744, groundY744, isInOwnPlot744)
+        end
+        if distXZ744(curPos, effDest) <= math.min(arriveTol or 20, 14) then return end
         local fd = S.mlFreshDrop[unitM]
         if fd and (now > fd.untilAt or ((now > (fd.untilAt - 4.5)) and distXZ744(curPos, fd.pos) >= 45)) then
             S.mlFreshDrop[unitM] = nil
@@ -42296,31 +42323,33 @@ do
         end
         local nav = S.mlUnitNav[unitM]
         if not nav then
-            S.mlUnitNav[unitM] = {dest = destPos, lastPos = curPos, lastMovedAt = now, lastOrderAt = now}
-            table.insert(moveOrders, {unit = unitM, position = destPos})
+            S.mlUnitNav[unitM] = {dest = effDest, lastPos = curPos, lastMovedAt = now, lastOrderAt = now}
+            table.insert(moveOrders, {unit = unitM, position = effDest})
             return
         end
         if distXZ744(curPos, nav.lastPos) >= 3.5 then
             nav.lastPos = curPos
             nav.lastMovedAt = now
+            if type(F.ml757OnUnitMoved) == "function" then F.ml757OnUnitMoved(unitM, curPos) end
         end
-        local destChanged = (not nav.dest) or (distXZ744(nav.dest, destPos) > (shiftTol or 36))
+        local destChanged = (not nav.dest) or (distXZ744(nav.dest, effDest) > (shiftTol or 36))
         local freshRetry  = (fd ~= nil) and ((now - (nav.lastMovedAt or now)) >= 1.8) and ((now - (nav.lastOrderAt or 0)) >= 2.0)
-        local stalled     = ((now - (nav.lastMovedAt or now)) >= (stallSec or 6.5)) and ((now - (nav.lastOrderAt or 0)) >= 6.0)
-        if destChanged or freshRetry or stalled then
-            nav.dest = destPos
+        local effStallSec = forceDetour and math.min(stallSec or 6.5, 3.6) or (stallSec or 6.5)
+        local stalled     = ((now - (nav.lastMovedAt or now)) >= effStallSec) and ((now - (nav.lastOrderAt or 0)) >= (forceDetour and 3.4 or 6.0))
+        if destChanged or freshRetry or stalled or (forceDetour and (now - (nav.lastOrderAt or 0)) >= 3.4) then
+            nav.dest = effDest
             nav.lastOrderAt = now
             nav.lastMovedAt = now
-            table.insert(moveOrders, {unit = unitM, position = destPos})
+            table.insert(moveOrders, {unit = unitM, position = effDest})
         end
     end
     local function moveUnits744(pairsList)
         ensureRemotes744()
         if (not R.RtsOrderUnits) or #pairsList == 0 then return 0, 0 end
         local sentCnt, tankCnt = 0, 0
-        for i = 1, #pairsList, 20 do
+        for i = 1, #pairsList, 60 do
             local batch = {}
-            for j = i, math.min(i + 19, #pairsList) do
+            for j = i, math.min(i + 59, #pairsList) do
                 local it = pairsList[j]
                 if it.unit and it.unit.Parent
                     and it.unit:GetAttribute("LandingHeld") ~= true
@@ -42332,7 +42361,8 @@ do
                 end
             end
             if #batch > 0 then
-                S.landOrderReqId = (S.landOrderReqId % 2000000000) + 1
+                local reqId = (type(F.nextRtsReqId) == "function") and F.nextRtsReqId() or ((S.landOrderReqId % 2000000000) + 1)
+                S.landOrderReqId = reqId
                 local fPos = posOf744(batch[1].unit)
                 if fPos then
                     S.mlLastBatchSample = {
@@ -42341,8 +42371,11 @@ do
                         tgt = tostring(S.landGroundTargetName or "-"),
                     }
                 end
+                if type(F.ml757TrackSentBatch) == "function" then
+                    pcall(F.ml757TrackSentBatch, reqId, batch, S.mlActiveTargetZoneId, nearestDropBeach744, posOf744)
+                end
                 local okF, errF = pcall(function()
-                    R.RtsOrderUnits:FireServer({requestId = S.landOrderReqId, action = "Move", orders = batch})
+                    R.RtsOrderUnits:FireServer({requestId = reqId, action = "Move", orders = batch})
                 end)
                 if not okF then warn("[BNC_ML] OrderUnitsErr:", errF) end
             end
@@ -43295,11 +43328,18 @@ do
                     end
                 end
                 if not bestZ then
+                    local isSkipFn = (type(F.ml757IsZoneSkipped) == "function") and F.ml757IsZoneSkipped or nil
+                    local fbZ, fbD = nil, math.huge
                     for _, z in ipairs(unclaimed) do
                         local eff = distXZ744(strikeCenter, z.pos) * (z.isContested and 0.75 or 1)
-                        if eff < bestD then bestD, bestZ = eff, z end
+                        if eff < fbD then fbD, fbZ = eff, z end
+                        if (not (isSkipFn and isSkipFn(z.id))) and eff < bestD then
+                            bestD, bestZ = eff, z
+                        end
                     end
+                    if not bestZ then bestZ = fbZ end
                 end
+                S.mlActiveTargetZoneId = bestZ and bestZ.id or ""
                 if bestZ then
                     targetPos, targetName, targetRad, targetZone, phase = bestZ.pos, bestZ.name, bestZ.radius, bestZ, bestZ.isContested and "CONTEST" or "CONQUEST"
                     local nearE, nearED = nil, 185
@@ -43560,6 +43600,9 @@ do
                             local ang, sp = evIdx * 2.3999632, math.min(8 + math.sqrt(evIdx) * 6, 30)
                             local tx, tz = bg.X + math.cos(ang) * sp, bg.Z + math.sin(ang) * sp
                             local dest = Vector3.new(tx, groundY744(tx, tz, bg.Y), tz)
+                            if type(F.ml757ResolveMoveDest) == "function" then
+                                dest = F.ml757ResolveMoveDest(u.model, u.pos, dest, probeTerrain744, groundY744, isInOwnPlot744)
+                            end
                             S.mlUnitNav[u.model] = {dest = dest, lastPos = u.pos, lastMovedAt = now, lastOrderAt = now}
                             table.insert(moveOrders, {unit = u.model, position = dest})
                         end
@@ -44077,14 +44120,22 @@ do
                     setMlLog744(string.format("OrderUnits -> %d unit (Marder/Tank:%d) | Rts: %s",
                         S.mlLastOrderCnt, S.mlLastOrderTankCnt or 0, S.mlRtsDiag))
                 end
+                if type(F.ml757OnRtsResult) == "function" then
+                    pcall(F.ml757OnRtsResult, res, mv, bk, tot, function(msg, col)
+                        setMlLog744(msg)
+                    end, function()
+                        scanTargetShoreAsync744(true)
+                    end)
+                end
                 if bk > 0 and S.mlLandOpsEnabled and S.mlLastBatchSample then
                     local now = os.clock()
                     if (now - (S.mlBlkLogAt or 0)) >= 5.0 then
                         S.mlBlkLogAt = now
                         local s = S.mlLastBatchSample
+                        local rsn = (type(F.ml757ExtractReason) == "function") and F.ml757ExtractReason(res) or tostring(res.reason or "-")
                         if s.from and s.to then
-                            warn(string.format("[BNC_ML] RtsBlocked (%d/%d) from=(%.0f,%.0f) -> to=(%.0f,%.0f) [%s]",
-                                bk, tot, s.from.X, s.from.Z, s.to.X, s.to.Z, tostring(s.tgt or "-")))
+                            warn(string.format("[BNC_ML] RtsBlocked (%d/%d) reason=[%s] from=(%.0f,%.0f) -> to=(%.0f,%.0f) [%s]",
+                                bk, tot, rsn, s.from.X, s.from.Z, s.to.X, s.to.Z, tostring(s.tgt or "-")))
                         end
                     end
                 end
@@ -57476,6 +57527,831 @@ do
     if type(env756) == "table" then env756._BNC_ALLINONE_CLEANUP = F.cleanupAll end
 end
 -- ==================== AKHIR PATCH v7.5.6 (PASSIVE AUTO-RECORD + HARDSCAN v2) ====================
+-- ============================================================================
+-- PATCH v7.5.7b: MAINLAND ANTI-RTSBLOCKED ENGINE v2 (V1.2 REASON-AWARE)
+--   1. Exact V1.2 Server Reason Classifier (Verified Bangun_dan_Taklukkan_V1.2):
+--      * Parse res.results[i].reason & res.reason via F.ml757ExtractReason(res):
+--        - TRANSIENT (RateLimited/NavigationBusy/DeadlineOrStaleRoute/Join*):
+--          backoff saja, JANGAN putar detour, JANGAN blacklist pantai, JANGAN skip zona.
+--        - OFF_GROUND ("Truck is not on driveable ground."):
+--          langsung blacklist titik pantai u.pos + auto-rescue unit stuck via
+--          RecallVehicle [N] resmi agar tidak makan slot 60/60 selamanya!
+--        - TOO_FAR ("TooFar"): turunkan panjang stepping 410 -> 240 studs.
+--        - ROUTE_BLK (NoRoute / Destination not driveable): detour ke anchor
+--          darat Mainland + auto-rescue jika terjebak dead-end 360 deg di tempat.
+--   2. Zero Ocean Fallback Saat Terrain Unstreamed:
+--      * Deteksi apakah Terrain sekitar unit benar-benar ter-stream.
+--      * Jika unstreamed ("void", kamera di Plot), JANGAN putar sudut buta ke laut;
+--        selalu tarik lewat anchor daratan kering terverifikasi (D.ML_SITES_744 +
+--        D.ML_CENTER) di dalam interior Mainland.
+--   3. Validasi Pantai Lebih Dalam (50/100/180/260st) + Blacklist Langsung +
+--      Per-Unit res.results Matching + Cooldown Skip Zona Anti-Cascade.
+-- 0 top-level local baru | 0 require() baru | 0 while-true baru | Pure ASCII
+-- ============================================================================
+do
+    local M757 = {
+        stepTriggerDist   = 580,
+        stepLen           = 410,
+        shortStepLen      = 240,
+        stepArriveDist    = 125,
+        detourAnglesDeg   = {38, -38, 72, -72, 112, -112, 150, -150, 180},
+        stepProbeAngles   = {0, 22, -22, 44, -44, 66, -66},
+        inlandDists       = {50, 100, 180, 260},
+        beachBlkRadius    = 185,
+        beachBlkTtl       = 360,
+        beachBlkThresh    = 2,
+        zoneSkipTtl       = 75,
+        zoneBlkThresh     = 4,
+        zoneBlkCooldown   = 4.5,
+        trapBlkThresh     = 6,
+        trapMinSec        = 22.0,
+        offGroundRescueN  = 2,
+        unitRecallCdSec   = 18.0,
+        -- Box interior aman Mainland (bebas laut luar di S/E/W)
+        dryMinX = -2050, dryMaxX = 1350, dryMinZ = -950, dryMaxZ = 2950,
+        unitState        = setmetatable({}, {__mode = "k"}),
+        unitRecallCd     = setmetatable({}, {__mode = "k"}),
+        sentBatches      = {}, -- [reqId] = {at, units, zoneId, beachPos}
+        lastSentReqId    = 0,
+        beachHits        = {}, -- [bKey] = {pos, cnt, firstAt}
+        beachBlacklist   = {}, -- [bKey] = {pos, untilAt}
+        zoneBlkCnt       = {}, -- [zoneId] = {cnt, at, lastIncAt}
+        zoneSkipUntil    = {}, -- [zoneId] = untilAt
+        lastRescanReqAt  = 0,
+        lastRescueLogAt  = 0,
+        staleStreak      = 0,
+        lastStaleBumpAt  = 0,
+    }
+    local H757 = {}
+
+    -- Monotonic global requestId tahan re-execute & anti-balapan Heli vs Darat (FIX StaleRequestId!)
+    do
+        local env0 = F.getGlobalEnv()
+        local prevId = (type(env0) == "table" and tonumber(env0._BNC_RTS_REQ_ID)) or 0
+        local tNow = math.floor(tonumber(os.time()) or 1750000000)
+        local timeSeed = math.clamp((tNow - 1700000000) * 5, 100000, 1900000000)
+        local initId = math.max(tonumber(S.landOrderReqId) or 90000, prevId + 25, timeSeed)
+        if initId >= 2147000000 then initId = math.max(prevId + 25, 2000000000) end
+        S.landOrderReqId = initId
+        if type(env0) == "table" then env0._BNC_RTS_REQ_ID = initId end
+    end
+
+    function F.nextRtsReqId()
+        local env = F.getGlobalEnv()
+        local cur = math.max(tonumber(S.landOrderReqId) or 90000, (type(env) == "table" and tonumber(env._BNC_RTS_REQ_ID)) or 0)
+        local nxt = cur + 1
+        if nxt >= 2147480000 then nxt = 2147480000 end
+        S.landOrderReqId = nxt
+        if type(env) == "table" then env._BNC_RTS_REQ_ID = nxt end
+        return nxt
+    end
+
+    function H757.bumpStaleReqId(res, logFn)
+        local now = os.clock()
+        local env = F.getGlobalEnv()
+        local cur = math.max(tonumber(S.landOrderReqId) or 90000, (type(env) == "table" and tonumber(env._BNC_RTS_REQ_ID)) or 0)
+        local hint = 0
+        if type(res) == "table" then
+            hint = math.max(
+                tonumber(res.lastRequestId) or 0,
+                tonumber(res.expectedRequestId) or 0,
+                tonumber(res.minRequestId) or 0,
+                tonumber(res.requestId) or 0
+            )
+        end
+        M757.staleStreak = math.min((M757.staleStreak or 0) + 1, 6)
+        local jumps = {100000, 1000000, 10000000, 100000000, 300000000, 500000000}
+        local step = jumps[M757.staleStreak] or 100000000
+        local tNow = math.floor(tonumber(os.time()) or 1750000000)
+        local timeSeed = math.clamp((tNow - 1700000000) * 5, 100000, 1900000000)
+        local nextId = math.min(math.max(cur, hint, timeSeed) + step, 1990000000)
+        if cur >= 1990000000 then
+            nextId = math.min(math.max(cur, hint) + step, 2147400000)
+        end
+        S.landOrderReqId = nextId
+        if type(env) == "table" then env._BNC_RTS_REQ_ID = nextId end
+        if (now - (M757.lastStaleBumpAt or 0)) >= 2.0 then
+            M757.lastStaleBumpAt = now
+            local msg = string.format("Auto-Fix StaleRequestId -> lompat reqId ke %d (streak %d)", nextId, M757.staleStreak)
+            if type(logFn) == "function" then logFn(msg) end
+            warn("[BNC_ML757] " .. msg)
+        end
+        return nextId
+    end
+
+    local TRANSIENT_REASONS_757 = {
+        RateLimited          = true,
+        NavigationBusy       = true,
+        NavigationChanged    = true,
+        DeadlineOrStaleRoute = true,
+        PlannerError         = true,
+        CommitError          = true,
+        PreflightError       = true,
+        Superseded           = true,
+    }
+    local NON_ROUTE_REASONS_757 = {
+        OutsideOperationZone = true,
+        InvalidUnit          = true,
+        Unavailable          = true,
+        UnitUnavailable      = true,
+        ForeignUnit          = true,
+        QueueFull            = true,
+        NoUnits              = true,
+    }
+
+    function H757.distXZ(a, b)
+        if typeof(a) ~= "Vector3" or typeof(b) ~= "Vector3" then return 99999 end
+        local dx, dz = a.X - b.X, a.Z - b.Z
+        return math.sqrt(dx * dx + dz * dz)
+    end
+
+    function H757.beachKey(pos)
+        return string.format("%d,%d", math.floor(pos.X / 150 + 0.5), math.floor(pos.Z / 150 + 0.5))
+    end
+
+    function H757.isInsideDryBox(x, z)
+        return x >= M757.dryMinX and x <= M757.dryMaxX and z >= M757.dryMinZ and z <= M757.dryMaxZ
+    end
+
+    function H757.classifyReason(reason)
+        local r = tostring(reason or "")
+        if r == "" or r == "-" or r == "Unknown" then return "ROUTE_BLK" end
+        if r == "StaleRequestId" then return "STALE_REQ" end
+        if TRANSIENT_REASONS_757[r] or string.sub(r, 1, 4) == "Join" then return "TRANSIENT" end
+        if NON_ROUTE_REASONS_757[r] then return "NON_ROUTE" end
+        local low = string.lower(r)
+        if string.find(low, "stalerequest", 1, true) or (string.find(low, "stale", 1, true) and string.find(low, "request", 1, true)) then
+            return "STALE_REQ"
+        end
+        if r == "TooFar" or string.find(low, "too far", 1, true) then return "TOO_FAR" end
+        if string.find(low, "rate", 1, true) and string.find(low, "limit", 1, true) then return "TRANSIENT" end
+        if string.find(low, "busy", 1, true) or string.find(low, "stale", 1, true) or string.find(low, "supersed", 1, true) then
+            return "TRANSIENT"
+        end
+        if string.find(low, "truck is not on driveable", 1, true)
+            or (string.find(low, "not on driveable ground", 1, true) and not string.find(low, "destination", 1, true)) then
+            return "OFF_GROUND"
+        end
+        return "ROUTE_BLK"
+    end
+
+    function F.ml757ExtractReason(res)
+        if type(res) ~= "table" then return "Unknown" end
+        if type(res.results) == "table" and #res.results > 0 then
+            local counts, bestR, bestN = {}, nil, 0
+            for i = 1, #res.results do
+                local it = res.results[i]
+                if type(it) == "table" then
+                    local st = tostring(it.state or "")
+                    if st == "Blocked" or st == "Failed" or st == "Rejected" or (st ~= "Moving" and it.reason ~= nil) then
+                        local r = tostring(it.reason or "")
+                        if r ~= "" then
+                            local c = (counts[r] or 0) + 1
+                            counts[r] = c
+                            if c > bestN then bestN = c; bestR = r end
+                        end
+                    end
+                end
+            end
+            if bestR then return bestR end
+        end
+        if res.reason ~= nil and tostring(res.reason) ~= "" then
+            return tostring(res.reason)
+        end
+        return "Unknown"
+    end
+
+    function H757.pruneExpired(now)
+        for k, rec in pairs(M757.beachBlacklist) do
+            if (not rec) or now >= (rec.untilAt or 0) then M757.beachBlacklist[k] = nil end
+        end
+        for k, rec in pairs(M757.beachHits) do
+            if (not rec) or (now - (rec.firstAt or 0)) > 95 then M757.beachHits[k] = nil end
+        end
+        for zId, untilAt in pairs(M757.zoneSkipUntil) do
+            if now >= (untilAt or 0) then M757.zoneSkipUntil[zId] = nil end
+        end
+        for reqId, b in pairs(M757.sentBatches) do
+            if (not b) or (now - (b.at or 0)) > 15 then M757.sentBatches[reqId] = nil end
+        end
+    end
+
+    function H757.getUnitState(unitM, curPos, now)
+        local st = M757.unitState[unitM]
+        if not st then
+            st = {
+                blkCnt = 0, blkSeq = 0, lastBlkAt = 0,
+                offGroundCnt = 0, shortLeg = false,
+                stuckPos = curPos, stuckOrigin = curPos, stuckSince = now or os.clock(),
+                stepDest = nil, finalDest = nil, stepAt = 0,
+                angleIdx = 0, builtForBlkSeq = -1,
+            }
+            M757.unitState[unitM] = st
+        end
+        return st
+    end
+
+    function H757.getDryAnchors()
+        local list = {}
+        if type(D.ML_SITES_744) == "table" then
+            for _, sDef in ipairs(D.ML_SITES_744) do
+                if sDef and type(sDef.x) == "number" and type(sDef.z) == "number" then
+                    list[#list + 1] = Vector3.new(sDef.x, tonumber(sDef.y) or 0, sDef.z)
+                end
+            end
+        end
+        if typeof(D.ML_CENTER) == "Vector3" then
+            list[#list + 1] = D.ML_CENTER
+        else
+            list[#list + 1] = Vector3.new(-250, 2, 1025)
+        end
+        return list
+    end
+
+    function H757.isTerrainStreamedNear(pos, probeFn)
+        if type(probeFn) ~= "function" or typeof(pos) ~= "Vector3" then return false end
+        local offsets = {{0, 0}, {32, 0}, {-32, 0}, {0, 32}, {0, -32}}
+        for i = 1, #offsets do
+            local okD, isDry = pcall(probeFn, pos.X + offsets[i][1], pos.Z + offsets[i][2], false)
+            if okD and isDry == true then return true end
+        end
+        return false
+    end
+
+    -- Pilih langkah darat aman dari anchor Mainland (ZERO jatuh ke laut saat Terrain unstreamed!)
+    function H757.pickInteriorAnchorStep(curPos, destPos, st, isBlockedMode, stepLen, groundYFn, isOwnPlotFn)
+        local center = (typeof(D.ML_CENTER) == "Vector3") and D.ML_CENTER or Vector3.new(-250, 2, 1025)
+        local anchors = H757.getDryAnchors()
+        local fullDist = H757.distXZ(curPos, destPos)
+
+        -- Urutkan anchor terdekat dari curPos yang jaraknya >= 65 studs
+        local scored = {}
+        for _, a in ipairs(anchors) do
+            local dCur = H757.distXZ(curPos, a)
+            if dCur >= 65 then
+                local dDest = H757.distXZ(a, destPos)
+                -- Prioritaskan anchor yang dekat unit dan membawa lebih dekat ke destPos
+                local sc = dCur * 0.72 + dDest * 0.45
+                scored[#scored + 1] = {pt = a, dCur = dCur, dDest = dDest, sc = sc}
+            end
+        end
+        table.sort(scored, function(a, b) return a.sc < b.sc end)
+
+        if not isBlockedMode then
+            -- Stepping normal jarak jauh: jika langkah lurus sudah di dalam box daratan aman, jalan lurus
+            local stepD = math.min(stepLen, fullDist * 0.65)
+            local baseAng = math.atan2(destPos.Z - curPos.Z, destPos.X - curPos.X)
+            local sx, sz = curPos.X + math.cos(baseAng) * stepD, curPos.Z + math.sin(baseAng) * stepD
+            if H757.isInsideDryBox(sx, sz) and not (type(isOwnPlotFn) == "function" and isOwnPlotFn(Vector3.new(sx, curPos.Y, sz))) then
+                local gy = (type(groundYFn) == "function") and groundYFn(sx, sz, curPos.Y) or curPos.Y
+                return Vector3.new(sx, gy, sz)
+            end
+            -- Unit di pantai luar (mis. (1033,-1056) atau (-2436,1436)): tarik dulu ke anchor darat terdekat
+            local pullTgt = (scored[1] and scored[1].pt) or center
+            local pullDist = H757.distXZ(curPos, pullTgt)
+            local ang = math.atan2(pullTgt.Z - curPos.Z, pullTgt.X - curPos.X)
+            local dUse = math.min(stepLen, math.max(pullDist * 0.85, 160))
+            local px, pz = curPos.X + math.cos(ang) * dUse, curPos.Z + math.sin(ang) * dUse
+            local gy = (type(groundYFn) == "function") and groundYFn(px, pz, pullTgt.Y) or pullTgt.Y
+            return Vector3.new(px, gy, pz)
+        end
+
+        -- Mode Detour (RtsBlocked): susun daftar kandidat daratan kering terverifikasi
+        local candidates = {}
+        -- 1) Tarik ke anchor daratan terdekat #1 (misal Durva Field dari pantai tenggara)
+        if scored[1] then candidates[#candidates + 1] = scored[1].pt end
+        -- 2) Tarik langsung ke tengah daratan Mainland (D.ML_CENTER)
+        candidates[#candidates + 1] = center
+        -- 3) Anchor terdekat #2, #3, #4
+        for k = 2, math.min(4, #scored) do
+            candidates[#candidates + 1] = scored[k].pt
+        end
+        -- 4) Titik tengah antara curPos dan anchor terdekat #1 / #2 dengan geseran ringan ke dalam
+        if scored[1] then
+            local a = scored[1].pt
+            local ang = math.atan2(a.Z - curPos.Z, a.X - curPos.X)
+            for _, deg in ipairs({30, -30}) do
+                local ra = ang + math.rad(deg)
+                local tx, tz = curPos.X + math.cos(ra) * 260, curPos.Z + math.sin(ra) * 260
+                if H757.isInsideDryBox(tx, tz) then
+                    candidates[#candidates + 1] = Vector3.new(tx, a.Y, tz)
+                end
+            end
+        end
+
+        local nCand = math.max(#candidates, 1)
+        local pickIdx = ((tonumber(st.angleIdx) or 0) % nCand) + 1
+        st.angleIdx = pickIdx
+        local tgt = candidates[pickIdx] or center
+        local dTgt = H757.distXZ(curPos, tgt)
+        local dUse = math.min(math.min(stepLen, 320), math.max(dTgt, 140))
+        if dTgt <= dUse + 40 then
+            local gy = (type(groundYFn) == "function") and groundYFn(tgt.X, tgt.Z, tgt.Y) or tgt.Y
+            return Vector3.new(tgt.X, gy, tgt.Z)
+        end
+        local ang = math.atan2(tgt.Z - curPos.Z, tgt.X - curPos.X)
+        local fx, fz = curPos.X + math.cos(ang) * dUse, curPos.Z + math.sin(ang) * dUse
+        local gy = (type(groundYFn) == "function") and groundYFn(fx, fz, tgt.Y) or tgt.Y
+        return Vector3.new(fx, gy, fz)
+    end
+
+    -- Blacklist pantai langsung dari koordinat buntu (tidak lagi bergantung S.mlDropBeaches!)
+    function H757.blacklistBeachDirect(pos, why, logFn, rescanShoreFn)
+        if typeof(pos) ~= "Vector3" then return end
+        if F.ml757IsBeachBlacklisted(pos) then return end
+        local now = os.clock()
+        local bkKey = H757.beachKey(pos)
+        M757.beachBlacklist[bkKey] = {pos = pos, untilAt = now + M757.beachBlkTtl}
+        M757.beachHits[bkKey] = nil
+        local nSh = math.max(#(S.mlShoreList or {}), 1)
+        S.mlShoreIdx = ((S.mlShoreIdx or 1) % nSh) + 1
+        for _, fsm in pairs(S.mlShipFSM or {}) do
+            if type(fsm) == "table" and fsm.state == "SAIL_MAINLAND" then
+                fsm.mlIdx = ((fsm.mlIdx or 1) % nSh) + 1
+                fsm.sentLand = false
+            end
+        end
+        local msg = string.format("Pantai buntu (%.0f,%.0f) [%s] diblacklist %ds -> pindah pantai terbuka!",
+            pos.X, pos.Z, tostring(why or "blocked"), M757.beachBlkTtl)
+        if type(logFn) == "function" then logFn(msg) end
+        warn("[BNC_ML757] " .. msg)
+
+        local anyOpen = false
+        for _, sRec in ipairs(S.mlShoreList or {}) do
+            if sRec and sRec.pos and (not F.ml757IsBeachBlacklisted(sRec.pos)) then
+                anyOpen = true; break
+            end
+        end
+        if (not anyOpen) and type(rescanShoreFn) == "function" and (now - M757.lastRescanReqAt) >= 45 then
+            M757.lastRescanReqAt = now
+            pcall(rescanShoreFn)
+        end
+    end
+
+    -- Auto-Rescue unit stuck permanen (Off-Ground / Dead-End Trap) via RecallVehicle [N] resmi
+    function H757.rescueStuckUnits(unitList, why, logFn)
+        if (not S.mlLandOpsEnabled) or S.mlRecallEnabled then return 0 end
+        if type(unitList) ~= "table" or #unitList == 0 then return 0 end
+        if not R.RecallVehicle then
+            local tf = ReplicatedStorage:FindFirstChild("TruckRemotes")
+            if tf then R.RecallVehicle = tf:FindFirstChild("RecallVehicle") end
+        end
+        if not R.RecallVehicle then return 0 end
+
+        local now = os.clock()
+        local mtFolder = Workspace:FindFirstChild("MilitaryTrucks")
+        local eligible, seen = {}, {}
+        for _, u in ipairs(unitList) do
+            if u and (not seen[u]) and u.Parent == mtFolder then
+                seen[u] = true
+                if u:GetAttribute("Destroyed") ~= true
+                    and u:GetAttribute("Recalling") ~= true
+                    and u:GetAttribute("CargoSquadId") == nil
+                    and u:GetAttribute("LandingHeld") ~= true
+                    and u:GetAttribute("InWellDeck") ~= true
+                    and now >= (M757.unitRecallCd[u] or 0) then
+                    M757.unitRecallCd[u] = now + M757.unitRecallCdSec
+                    eligible[#eligible + 1] = u
+                end
+            end
+        end
+        if #eligible == 0 then return 0 end
+
+        local sent = 0
+        for i = 1, #eligible, 15 do
+            local chunk = {}
+            for j = i, math.min(i + 14, #eligible) do
+                local u = eligible[j]
+                chunk[#chunk + 1] = u
+                M757.unitState[u] = nil
+                if S.mlUnitNav then S.mlUnitNav[u] = nil end
+                if S.mlFreshDrop then S.mlFreshDrop[u] = nil end
+            end
+            local okR = pcall(function() R.RecallVehicle:FireServer(chunk) end)
+            if okR then sent = sent + #chunk end
+        end
+
+        if sent > 0 and (now - M757.lastRescueLogAt) >= 4.0 then
+            M757.lastRescueLogAt = now
+            local msg = string.format("Auto-Rescue [N] %d unit stuck (%s) -> tarik ke Plot biar re-drop di pantai terbuka!",
+                sent, tostring(why or "stuck"))
+            if type(logFn) == "function" then logFn(msg) end
+            warn("[BNC_ML757] " .. msg)
+        end
+        return sent
+    end
+
+    -- 1. VALIDASI PANTAI MASUK DARATAN (50, 100, 180, 260 STUDS)
+    function F.ml757ValidateShoreInland(shorePt, sitePos, outUx, outUz, probeFn)
+        if typeof(shorePt) ~= "Vector3" or type(probeFn) ~= "function" then return true, 0 end
+        local inUx, inUz
+        if typeof(sitePos) == "Vector3" and H757.distXZ(shorePt, sitePos) > 40 then
+            local dx, dz = sitePos.X - shorePt.X, sitePos.Z - shorePt.Z
+            local mag = math.sqrt(dx * dx + dz * dz)
+            inUx, inUz = dx / mag, dz / mag
+        else
+            inUx, inUz = -(outUx or 1), -(outUz or 0)
+        end
+
+        local drySteps, penalty = 0, 0
+        local bestOk = false
+        for _, deg in ipairs({0, 28, -28}) do
+            local rad = math.rad(deg)
+            local cs, sn = math.cos(rad), math.sin(rad)
+            local vx = inUx * cs - inUz * sn
+            local vz = inUx * sn + inUz * cs
+            local pY, pD, okPath, locPen = shorePt.Y, 0, true, (deg == 0) and 0 or 45
+            local dOk = 0
+            for _, d in ipairs(M757.inlandDists) do
+                local tx, tz = shorePt.X + vx * d, shorePt.Z + vz * d
+                local isDry, hy = probeFn(tx, tz, false)
+                if not isDry then okPath = false; break end
+                local seg = math.max(d - pD, 1)
+                local sl = math.abs(hy - pY) / seg
+                if sl > 0.42 or hy > 34 then okPath = false; break end
+                if sl > 0.26 then locPen = locPen + sl * 240 end
+                pY, pD, dOk = hy, d, dOk + 1
+            end
+            if okPath and dOk >= 4 then
+                bestOk = true
+                penalty = locPen
+                break
+            elseif dOk > drySteps then
+                drySteps = dOk
+                penalty = 220 + (4 - dOk) * 140
+            end
+        end
+        return bestOk, penalty
+    end
+
+    function F.ml757IsBeachBlacklisted(pos)
+        if typeof(pos) ~= "Vector3" then return false end
+        local now = os.clock()
+        for k, rec in pairs(M757.beachBlacklist) do
+            if (not rec) or now >= (rec.untilAt or 0) then
+                M757.beachBlacklist[k] = nil
+            elseif rec.pos and H757.distXZ(pos, rec.pos) <= M757.beachBlkRadius then
+                return true
+            end
+        end
+        return false
+    end
+
+    function F.ml757IsZoneSkipped(zoneId)
+        if type(zoneId) ~= "string" or zoneId == "" then return false end
+        local u = M757.zoneSkipUntil[zoneId]
+        if not u then return false end
+        if os.clock() >= u then
+            M757.zoneSkipUntil[zoneId] = nil
+            return false
+        end
+        return true
+    end
+
+    -- 2. STEPPING BERTAHAP + DETOUR AMAN (STREAMED TERRAIN vs UNSTREAMED INTERIOR ANCHOR)
+    function H757.pickDryGentlePoint(origin, baseAng, distChoices, angleDegs, probeFn, groundYFn, isOwnPlotFn)
+        local bestPt, bestScore = nil, math.huge
+        for _, deg in ipairs(angleDegs) do
+            local ang = baseAng + math.rad(deg)
+            local ux, uz = math.cos(ang), math.sin(ang)
+            for _, d in ipairs(distChoices) do
+                local tx, tz = origin.X + ux * d, origin.Z + uz * d
+                local ptCheck = Vector3.new(tx, origin.Y, tz)
+                if not (type(isOwnPlotFn) == "function" and isOwnPlotFn(ptCheck)) then
+                    local isDry, hy = probeFn(tx, tz, false)
+                    if isDry and hy <= 36 then
+                        local mx, mz = origin.X + ux * (d * 0.5), origin.Z + uz * (d * 0.5)
+                        local midDry, my = probeFn(mx, mz, false)
+                        if midDry and my <= 36 then
+                            local sl1 = math.abs(my - origin.Y) / math.max(d * 0.5, 1)
+                            local sl2 = math.abs(hy - my) / math.max(d * 0.5, 1)
+                            local maxSl = math.max(sl1, sl2)
+                            if maxSl <= 0.42 then
+                                local sc = math.abs(deg) * 1.4 + maxSl * 320 + math.abs(d - distChoices[1]) * 0.15
+                                if sc < bestScore then
+                                    bestScore = sc
+                                    local gy = (type(groundYFn) == "function") and groundYFn(tx, tz, hy) or hy
+                                    bestPt = Vector3.new(tx, gy, tz)
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+            if bestPt and bestScore < 65 then break end
+        end
+        return bestPt
+    end
+
+    function F.ml757OnUnitMoved(unitM, curPos)
+        local st = M757.unitState[unitM]
+        if not st then return end
+        if st.stuckPos and H757.distXZ(curPos, st.stuckPos) >= 22 then
+            st.blkCnt       = 0
+            st.offGroundCnt = 0
+            st.shortLeg     = false
+            st.stuckPos     = nil
+            st.stuckOrigin  = nil
+            st.stuckSince   = 0
+            st.angleIdx     = 0
+        end
+    end
+
+    function F.ml757ResolveMoveDest(unitM, curPos, destPos, probeFn, groundYFn, isOwnPlotFn)
+        if typeof(curPos) ~= "Vector3" or typeof(destPos) ~= "Vector3" then return destPos, false end
+        -- Jangan pernah ubah gerakan di dalam Plot sendiri (ramp loading harus 100% asli!)
+        if type(isOwnPlotFn) == "function" and isOwnPlotFn(curPos) then
+            return destPos, false
+        end
+
+        local now = os.clock()
+        local fullDist = H757.distXZ(curPos, destPos)
+        local st = M757.unitState[unitM]
+        if st and st.lastBlkAt and (now - st.lastBlkAt) > 32 then
+            st.blkCnt       = 0
+            st.offGroundCnt = 0
+            st.shortLeg     = false
+            st.stuckPos     = nil
+            st.stuckOrigin  = nil
+        end
+
+        local isBlockedMode = (st ~= nil) and ((st.blkCnt or 0) >= 1) and ((now - (st.lastBlkAt or 0)) <= 26)
+        local triggerDist   = (st and st.shortLeg) and 270 or M757.stepTriggerDist
+        local needStepping  = (fullDist > triggerDist)
+
+        -- Gerak pendek & tidak kena RtsBlocked -> 100% langsung ke destPos asli
+        if (not isBlockedMode) and (not needStepping) then
+            if st then st.stepDest = nil; st.finalDest = destPos end
+            return destPos, false
+        end
+
+        st = H757.getUnitState(unitM, curPos, now)
+        local stepLen = st.shortLeg and M757.shortStepLen or M757.stepLen
+
+        -- Pakai ulang stepDest yang masih valid (hindari jitter ganti tujuan tiap detik!)
+        local finalShifted  = (not st.finalDest) or (H757.distXZ(st.finalDest, destPos) > 115)
+        local reachedStep   = (st.stepDest ~= nil) and (H757.distXZ(curPos, st.stepDest) <= M757.stepArriveDist)
+        local newBlkArrived = (st.builtForBlkSeq ~= st.blkSeq)
+        local stepTooOld    = (now - (st.stepAt or 0)) >= (isBlockedMode and 6.0 or 14.0)
+
+        if st.stepDest and (not finalShifted) and (not reachedStep) and (not newBlkArrived) and (not stepTooOld) then
+            return st.stepDest, isBlockedMode
+        end
+
+        local baseAng = math.atan2(destPos.Z - curPos.Z, destPos.X - curPos.X)
+        local terrainStreamed = H757.isTerrainStreamedNear(curPos, probeFn)
+        local chosenPt = nil
+
+        if terrainStreamed then
+            if isBlockedMode then
+                local nAng = #M757.detourAnglesDeg
+                local startI = ((tonumber(st.angleIdx) or 0) % nAng) + 1
+                local rotList = {}
+                for k = 0, nAng - 1 do
+                    rotList[#rotList + 1] = M757.detourAnglesDeg[((startI - 1 + k) % nAng) + 1]
+                end
+                local dChoices = (fullDist > 420) and {290, 210, 380, 150} or {math.clamp(fullDist * 0.72, 130, 280), 190, 120, 320}
+                chosenPt = H757.pickDryGentlePoint(curPos, baseAng, dChoices, rotList, probeFn, groundYFn, isOwnPlotFn)
+                if chosenPt then st.angleIdx = startI end
+            else
+                local stepD = math.min(stepLen, fullDist * 0.65)
+                local dChoices = {stepD, stepD * 0.78, stepD * 1.15}
+                chosenPt = H757.pickDryGentlePoint(curPos, baseAng, dChoices, M757.stepProbeAngles, probeFn, groundYFn, isOwnPlotFn)
+            end
+        end
+
+        -- Jika terrain unstreamed ("void") atau probe lokal gagal -> SELALU pakai Anchor Daratan Kering (ZERO ke laut!)
+        if not chosenPt then
+            chosenPt = H757.pickInteriorAnchorStep(curPos, destPos, st, isBlockedMode, stepLen, groundYFn, isOwnPlotFn)
+        end
+
+        st.stepDest       = chosenPt
+        st.finalDest      = destPos
+        st.stepAt         = now
+        st.builtForBlkSeq = st.blkSeq
+        return chosenPt, isBlockedMode
+    end
+
+    -- 3. TRACK BATCH & PROSES RESPON RTSORDERRESULT (EXACT V1.2 REASON + RESCUE + BLACKLIST + SKIP)
+    function F.ml757TrackSentBatch(reqId, batch, zoneId, nearestBeachFn, posOfFn)
+        if type(reqId) ~= "number" or type(batch) ~= "table" or #batch == 0 then return end
+        local now = os.clock()
+        local units, beachPos = {}, nil
+        for i = 1, #batch do
+            local u = batch[i] and batch[i].unit
+            if u and u.Parent then
+                units[#units + 1] = u
+                if (not beachPos) and type(nearestBeachFn) == "function" and type(posOfFn) == "function" then
+                    local up = posOfFn(u)
+                    if up then
+                        local bp, dB = nearestBeachFn(up)
+                        if bp and dB <= 185 then beachPos = bp end
+                    end
+                end
+            end
+        end
+        M757.sentBatches[reqId] = {
+            at       = now,
+            units    = units,
+            zoneId   = tostring(zoneId or ""),
+            beachPos = beachPos,
+        }
+        M757.lastSentReqId = reqId
+    end
+
+    function F.ml757OnRtsResult(res, mv, bk, tot, logFn, rescanShoreFn)
+        local now = os.clock()
+        H757.pruneExpired(now)
+
+        local topReason = F.ml757ExtractReason(res)
+        local topKind   = H757.classifyReason(topReason)
+
+        -- FIX KRITIS StaleRequestId: tangani SEBELUM filter bInfo/mlLandOpsEnabled agar selalu auto-lompat!
+        if topKind == "STALE_REQ" and ((bk or 0) > 0 or (mv or 0) == 0) then
+            H757.bumpStaleReqId(res, logFn)
+            local reqIdS = type(res) == "table" and tonumber(res.requestId or res.reqId) or nil
+            local bS = (reqIdS and M757.sentBatches[reqIdS]) or M757.sentBatches[M757.lastSentReqId]
+            if reqIdS then M757.sentBatches[reqIdS] = nil end
+            if bS and S.mlUnitNav then
+                for _, u in ipairs(bS.units or {}) do
+                    if u and S.mlUnitNav[u] then S.mlUnitNav[u].lastOrderAt = now - 6.0 end
+                end
+            end
+            return
+        end
+
+        if (mv or 0) > 0 or topKind ~= "STALE_REQ" then
+            M757.staleStreak = 0
+        end
+
+        if not S.mlLandOpsEnabled then return end
+
+        local reqId = type(res) == "table" and tonumber(res.requestId or res.reqId) or nil
+        local bInfo = (reqId and M757.sentBatches[reqId]) or M757.sentBatches[M757.lastSentReqId]
+        if (not bInfo) or (now - (bInfo.at or 0)) > 6.5 then return end
+        if reqId then M757.sentBatches[reqId] = nil end
+
+        local zId = bInfo.zoneId or ""
+
+        -- Jika ada unit yang berhasil jalan -> reset penghitung blokir zona
+        if (mv or 0) > 0 and zId ~= "" then
+            M757.zoneBlkCnt[zId] = nil
+        end
+
+        if (bk or 0) <= 0 then
+            -- Semua moving -> bersihkan state blocked untuk seluruh unit di batch
+            for _, u in ipairs(bInfo.units or {}) do
+                if u and M757.unitState[u] then
+                    M757.unitState[u].blkCnt = 0
+                    M757.unitState[u].offGroundCnt = 0
+                end
+            end
+            return
+        end
+
+        -- TRANSIENT (RateLimited / NavigationBusy / DeadlineOrStaleRoute / Join*):
+        -- Cukup backoff order timer, JANGAN putar detour, JANGAN blacklist pantai, JANGAN skip zona!
+        if topKind == "TRANSIENT" then
+            for _, u in ipairs(bInfo.units or {}) do
+                if u and S.mlUnitNav and S.mlUnitNav[u] then
+                    S.mlUnitNav[u].lastOrderAt = now + 2.0
+                end
+            end
+            return
+        end
+
+        -- Per-unit matching terhadap res.results (V1.2 exact)
+        local resList = (type(res) == "table" and type(res.results) == "table" and #res.results > 0) and res.results or nil
+        local rescueOffGround, rescueTrap = {}, {}
+        local offGroundPos, trapPos = nil, nil
+        local routeBlkUnits = 0
+
+        for idx, u in ipairs(bInfo.units or {}) do
+            if u and u.Parent then
+                local rItem = resList and resList[idx] or nil
+                local uStateStr = (type(rItem) == "table" and tostring(rItem.state or "")) or ""
+                if rItem and uStateStr == "Moving" then
+                    local stOk = M757.unitState[u]
+                    if stOk then
+                        stOk.blkCnt = 0; stOk.offGroundCnt = 0; stOk.stuckPos = nil; stOk.stuckOrigin = nil
+                    end
+                else
+                    local uReason = (type(rItem) == "table" and rItem.reason ~= nil and tostring(rItem.reason) ~= "")
+                        and tostring(rItem.reason) or topReason
+                    local uKind = H757.classifyReason(uReason)
+
+                    if uKind == "STALE_REQ" then
+                        H757.bumpStaleReqId(res, logFn)
+                        if S.mlUnitNav and S.mlUnitNav[u] then S.mlUnitNav[u].lastOrderAt = now - 6.0 end
+                    elseif uKind == "TRANSIENT" then
+                        if S.mlUnitNav and S.mlUnitNav[u] then S.mlUnitNav[u].lastOrderAt = now + 2.0 end
+                    elseif uKind ~= "NON_ROUTE" then
+                        local okP, curP = pcall(function() return u:GetPivot().Position end)
+                        local p = (okP and typeof(curP) == "Vector3") and curP or nil
+                        local st = H757.getUnitState(u, p, now)
+
+                        if p then
+                            if (not st.stuckOrigin) or H757.distXZ(p, st.stuckOrigin) >= 16 then
+                                st.stuckOrigin = p
+                                st.stuckSince  = now
+                                st.blkCnt      = 0
+                                st.offGroundCnt = 0
+                            end
+                            st.stuckPos = p
+                        end
+
+                        st.blkSeq    = (st.blkSeq or 0) + 1
+                        st.lastBlkAt = now
+
+                        if uKind == "OFF_GROUND" then
+                            st.offGroundCnt = (st.offGroundCnt or 0) + 1
+                            if p and (not offGroundPos) then offGroundPos = p end
+                            if st.offGroundCnt >= M757.offGroundRescueN then
+                                rescueOffGround[#rescueOffGround + 1] = u
+                            end
+                            if S.mlUnitNav and S.mlUnitNav[u] then S.mlUnitNav[u].lastOrderAt = now - 1.5 end
+                        elseif uKind == "TOO_FAR" then
+                            st.shortLeg = true
+                            st.blkCnt   = math.min((st.blkCnt or 0) + 1, 12)
+                            if S.mlUnitNav and S.mlUnitNav[u] then S.mlUnitNav[u].lastOrderAt = now - 2.5 end
+                        else
+                            -- ROUTE_BLK
+                            routeBlkUnits = routeBlkUnits + 1
+                            st.blkCnt = math.min((st.blkCnt or 0) + 1, 12)
+                            if st.blkCnt >= M757.trapBlkThresh and (now - (st.stuckSince or now)) >= M757.trapMinSec then
+                                if p and (not trapPos) then trapPos = p end
+                                rescueTrap[#rescueTrap + 1] = u
+                            end
+                            if S.mlUnitNav and S.mlUnitNav[u] then S.mlUnitNav[u].lastOrderAt = now - 3.0 end
+                        end
+                    end
+                end
+            end
+        end
+
+        -- A. OFF_GROUND ("Truck is not on driveable ground."):
+        -- Blacklist titik pantai langsung + Auto-Rescue [N] agar slot 60/60 segera bebas!
+        if offGroundPos then
+            local bPt = bInfo.beachPos or offGroundPos
+            local bkKey = H757.beachKey(bPt)
+            local h = M757.beachHits[bkKey]
+            if (not h) or (now - (h.firstAt or 0)) > 90 then
+                h = {pos = bPt, cnt = 0, firstAt = now}
+                M757.beachHits[bkKey] = h
+            end
+            h.cnt = h.cnt + 1
+            if h.cnt >= M757.beachBlkThresh then
+                H757.blacklistBeachDirect(bPt, "OffGround", logFn, rescanShoreFn)
+            end
+        end
+        if #rescueOffGround > 0 then
+            H757.rescueStuckUnits(rescueOffGround, "OffGround", logFn)
+        end
+
+        -- B. Dead-End Trap (unit sudah mencoba 6+ detour selama >=22s di titik yang sama tanpa bergerak):
+        -- Blacklist lokasi pantai/tebing itu + Auto-Rescue [N]!
+        if #rescueTrap > 0 then
+            local bPt = bInfo.beachPos or trapPos
+            if bPt then H757.blacklistBeachDirect(bPt, "DeadEnd", logFn, rescanShoreFn) end
+            H757.rescueStuckUnits(rescueTrap, "DeadEndTrap", logFn)
+        end
+
+        -- C. Skip Zona Sementara HANYA jika 100% ROUTE_BLK (bukan OFF_GROUND / TRANSIENT) + cooldown 4.5s anti-cascade
+        if (mv or 0) == 0 and routeBlkUnits > 0 and topKind == "ROUTE_BLK" and zId ~= "" and (not F.ml757IsZoneSkipped(zId)) then
+            local zb = M757.zoneBlkCnt[zId]
+            if (not zb) or (now - (zb.at or 0)) > 90 then
+                zb = {cnt = 0, at = now, lastIncAt = 0}
+                M757.zoneBlkCnt[zId] = zb
+            end
+            if (now - (zb.lastIncAt or 0)) >= M757.zoneBlkCooldown then
+                zb.cnt       = zb.cnt + 1
+                zb.at        = now
+                zb.lastIncAt = now
+                if zb.cnt >= M757.zoneBlkThresh then
+                    M757.zoneSkipUntil[zId] = now + M757.zoneSkipTtl
+                    M757.zoneBlkCnt[zId] = nil
+                    local msg = string.format("Zona [%s] blocked terus (%dx ROUTE_BLK) -> skip %ds, lanjut zona lain!",
+                        zId, M757.zoneBlkThresh, M757.zoneSkipTtl)
+                    if type(logFn) == "function" then logFn(msg) end
+                    warn("[BNC_ML757] " .. msg)
+                end
+            end
+        end
+    end
+
+    local prevCleanup757 = F.cleanupAll
+    function F.cleanupAll()
+        table.clear(M757.sentBatches)
+        table.clear(M757.beachHits)
+        table.clear(M757.beachBlacklist)
+        table.clear(M757.zoneBlkCnt)
+        table.clear(M757.zoneSkipUntil)
+        return prevCleanup757()
+    end
+    local env757 = F.getGlobalEnv()
+    if type(env757) == "table" then env757._BNC_ALLINONE_CLEANUP = F.cleanupAll end
+end
+-- ==================== AKHIR PATCH v7.5.7b (MAINLAND ANTI-RTSBLOCKED ENGINE v2) ====================
 -- ============================================================================
 -- HARDENED SINGLE BOOT ENTRYPOINT v7.0 (ZERO DEAD PANEL + INSTANT READY)
 -- ============================================================================
