@@ -56033,6 +56033,1450 @@ do
 end
 -- ==================== AKHIR PATCH v7.5.5 (HELIPAD FIREWALL + 14-UNIT LIMIT V1.2) ====================
 -- ============================================================================
+-- PATCH v7.5.6: PASSIVE STREAM AUTO-RECORDER (0 LAG) + HARDSCAN v2 OVERHAUL
+--   1. Passive Auto-Record (Selalu Nyala di Background saat Panel Aktif, 0 Lag):
+--      * Rekam otomatis semua objek taktis yang masuk stream (PlacedRoads gedung
+--        musuh, Plots, Oil Rigs, Mainland CaptureZones, & snapshot unit taktis
+--        dengan TTL 60s) lewat antrean time-sliced <= 2.2ms/tick.
+--      * Persist di env._BNC_WORLD_CACHE + env._BNC_STREAM_REC (tahan re-execute)
+--        & auto-save/auto-hydrate disk JSON (BNC_HardScan_MapCache.json).
+--      * Auto-prune gedung hancur (Destroyed) & player keluar (PlayerRemoving).
+--      * Sync otomatis ke D.enemyBldCache saat F.collectEnemyTargets berjalan
+--        (bertahan 30 menit lintas stream-out, tetap hormati ghost-pruning 160st).
+--      * Rekam sektor kamera pasif ke _BNC_HS_CACHE agar HardScan berikutnya cepat.
+--   2. HardScan v2 Overhaul (F.runHardScan):
+--      * Gabungkan 4 sumber Plot (Workspace.Plots + SavedPlotOriginX/Z + Travel
+--        Snapshot + Passive Cache) & 5-titik sweep tiap plot musuh (Center+4 sudut).
+--      * Jamin 3/3 Oil Rig terdeteksi (pakai probe laut otomatis jika belum 3/3)
+--        + semua Mainland Resource Sites & CaptureZone darat (termasuk Airport Zone).
+--      * Adaptive stream-settle + flush index & rekam penuh di tiap titik.
+--      * Guaranteed pcall finalizer + auto-save penuh ke disk (even on cancel).
+-- 0 top-level local baru | 0 require() baru | 0 while-true baru | Pure ASCII
+-- ============================================================================
+do
+    local RunService      = game:GetService("RunService")
+    local ContentProvider = game:GetService("ContentProvider")
+    local HS              = game:GetService("HttpService")
+    local LP              = LocalPlayer or game:GetService("Players").LocalPlayer
+
+    local M_CYAN   = Color3.fromRGB(6, 182, 212)
+    local M_PURPLE = Color3.fromRGB(168, 85, 247)
+
+    local M756 = {
+        bootSeq         = 0,
+        lastPumpAt      = 0,
+        lastCamRecAt    = 0,
+        lastUnitSnapAt  = 0,
+        lastDiskSaveAt  = 0,
+        diskDirty       = false,
+        pendingBlds     = {},
+        pendingHead     = 1,
+        pendingSet      = setmetatable({}, {__mode = "k"}),
+        watchedBlds     = setmetatable({}, {__mode = "k"}),
+        watchedFolders  = setmetatable({}, {__mode = "k"}),
+        watchedPlots    = setmetatable({}, {__mode = "k"}),
+        initKids        = nil,
+        initIdx         = 1,
+        initDone        = false,
+        rigProbes       = {
+            Vector3.new(-3437, 0, 1500),
+            Vector3.new(-968,  0, 3619),
+            Vector3.new(1288,  0, 372),
+            Vector3.new(-2650, 0, 1200),
+            Vector3.new(-1200, 0, -1650),
+            Vector3.new(600,   0, -1650),
+            Vector3.new(-2500, 0, -400),
+            Vector3.new(2350,  0, 1650),
+            Vector3.new(-1900, 0, 3550),
+            Vector3.new(450,   0, 3550),
+        },
+        enemyBldTtl     = 1800, -- 30 menit (tetap auto-prune jika hancur / ghosted / leave)
+        unitTtl         = 60,   -- 60 detik untuk unit bergerak
+        maxPendingBlds  = 4500,
+        maxDiskEnemyBld = 1200,
+    }
+    local H756 = {}
+
+    S.hs756LaunchReq   = nil
+    S.hs756UiPending   = nil
+    S.hs756TravelAckAt = 0
+
+    function H756.getJobKey()
+        local jid = tostring(game.JobId or "")
+        return (jid ~= "" and jid) or ("place_" .. tostring(game.PlaceId))
+    end
+
+    function H756.getEffUid()
+        if type(F.getEffectiveOwnerUid) == "function" then
+            local ok, uid = pcall(F.getEffectiveOwnerUid)
+            if ok and type(uid) == "number" and uid > 0 then return uid end
+        end
+        local c = tonumber(LP:GetAttribute("CoopAs"))
+        return (c and c > 0) and c or LP.UserId
+    end
+
+    function H756.isOwnUid(uid)
+        if type(uid) ~= "number" or uid <= 0 then return false end
+        return uid == H756.getEffUid() or uid == LP.UserId
+    end
+
+    function H756.getHsCache()
+        local env = F.getGlobalEnv()
+        local host = (type(env) == "table") and env or D
+        if type(host._BNC_HS_CACHE) ~= "table" then
+            host._BNC_HS_CACHE = {mapMetaByJob = {}, sectorsByJob = {}, preloadedIds = {}, preloadedCnt = 0}
+        end
+        local c = host._BNC_HS_CACHE
+        if type(c.mapMetaByJob) ~= "table" then c.mapMetaByJob = {} end
+        if type(c.sectorsByJob) ~= "table" then c.sectorsByJob = {} end
+        if type(c.preloadedIds) ~= "table" then c.preloadedIds = {} end
+        if type(c.preloadedCnt) ~= "number" then c.preloadedCnt = 0 end
+        return c
+    end
+
+    function H756.getStreamRec()
+        local env = F.getGlobalEnv()
+        local host = (type(env) == "table") and env or D
+        local jobKey = H756.getJobKey()
+
+        if type(host._BNC_WORLD_CACHE) ~= "table" then host._BNC_WORLD_CACHE = {} end
+        local wc = host._BNC_WORLD_CACHE
+        if type(wc.enemyBldByJob) ~= "table" then wc.enemyBldByJob = {} end
+        if type(wc.enemyBldByJob[jobKey]) ~= "table" then wc.enemyBldByJob[jobKey] = {} end
+
+        -- Wire D.enemyBldCache ke _BNC_WORLD_CACHE agar kebal re-execute!
+        if type(D.enemyBldCache) == "table" and D.enemyBldCache ~= wc.enemyBldByJob[jobKey] then
+            for oid, bmap in pairs(D.enemyBldCache) do
+                if type(bmap) == "table" then
+                    wc.enemyBldByJob[jobKey][oid] = wc.enemyBldByJob[jobKey][oid] or {}
+                    for k, v in pairs(bmap) do wc.enemyBldByJob[jobKey][oid][k] = v end
+                end
+            end
+        end
+        D.enemyBldCache = wc.enemyBldByJob[jobKey]
+
+        if type(host._BNC_STREAM_REC) ~= "table" or host._BNC_STREAM_REC.jobKey ~= jobKey then
+            host._BNC_STREAM_REC = {
+                jobKey       = jobKey,
+                plotsBySlot  = {},
+                plotsByOwner = {},
+                enemyBlds    = {},
+                units        = {trucks = {}, squads = {}, ships = {}, helis = {}},
+                stats        = {
+                    bldRecorded   = 0,
+                    plotsRecorded = 0,
+                    zonesRecorded = 0,
+                    rigsRecorded  = 0,
+                    unitsLive     = 0,
+                    lastEventAt   = 0,
+                    lastSaveAt    = 0,
+                    diskLoaded    = false,
+                },
+            }
+        end
+        local rec = host._BNC_STREAM_REC
+        if type(rec.plotsBySlot) ~= "table" then rec.plotsBySlot = {} end
+        if type(rec.plotsByOwner) ~= "table" then rec.plotsByOwner = {} end
+        if type(rec.enemyBlds) ~= "table" then rec.enemyBlds = {} end
+        if type(rec.units) ~= "table" then rec.units = {trucks = {}, squads = {}, ships = {}, helis = {}} end
+        if type(rec.stats) ~= "table" then rec.stats = {} end
+        D.streamRec = rec
+        return rec
+    end
+
+    function H756.recountStats()
+        local rec = H756.getStreamRec()
+        local bCnt, pCnt, zCnt, rCnt, uCnt = 0, 0, 0, 0, 0
+        for _, bmap in pairs(rec.enemyBlds) do
+            if type(bmap) == "table" then
+                for _ in pairs(bmap) do bCnt = bCnt + 1 end
+            end
+        end
+        for _, p in pairs(rec.plotsBySlot) do
+            if type(p) == "table" and (tonumber(p.ownerId) or 0) > 0 then pCnt = pCnt + 1 end
+        end
+        for id, z in pairs(D.landZonePosCache or {}) do
+            if type(z) == "table" and typeof(z.pos) == "Vector3" then zCnt = zCnt + 1 end
+        end
+        for zn in pairs(D.RIG_ZONES or {}) do
+            local rc = D.rigPosCache and D.rigPosCache[zn]
+            if type(rc) == "table" and typeof(rc.pos) == "Vector3" then rCnt = rCnt + 1 end
+        end
+        for _, bucket in pairs(rec.units) do
+            if type(bucket) == "table" then
+                for _ in pairs(bucket) do uCnt = uCnt + 1 end
+            end
+        end
+        rec.stats.bldRecorded   = bCnt
+        rec.stats.plotsRecorded = pCnt
+        rec.stats.zonesRecorded = zCnt
+        rec.stats.rigsRecorded  = rCnt
+        rec.stats.unitsLive     = uCnt
+        return rec.stats
+    end
+
+    function H756.isDecorTpl(tpl)
+        if type(tpl) ~= "string" or tpl == "" then return true end
+        local low = string.lower(tpl)
+        if low == "road" or string.sub(low, 1, 4) == "road"
+            or string.find(low, "tree", 1, true)
+            or string.find(low, "bush", 1, true)
+            or string.find(low, "lamp", 1, true)
+            or string.find(low, "fence", 1, true)
+            or string.find(low, "sidewalk", 1, true)
+            or string.find(low, "hedge", 1, true) then
+            return true
+        end
+        if type(F.isNonTargetBuildingTpl) == "function" then
+            local ok, res = pcall(F.isNonTargetBuildingTpl, tpl, nil)
+            if ok and res == true then return true end
+        end
+        return false
+    end
+
+    -- ========================================================================
+    -- [1] PERSISTENT DISK SAVE / HYDRATE (RIGS + LAND ZONES + PLOTS + ENEMY BLDS)
+    -- ========================================================================
+    function H756.saveCacheToDisk(force)
+        if not (S.caps and S.caps.writefile) then return false end
+        local now = os.clock()
+        if (not force) and (not M756.diskDirty) then return false end
+        if (not force) and (now - M756.lastDiskSaveAt) < 25.0 then return false end
+        if (not force) and D.netQueueHigh and #D.netQueueHigh > 0 then return false end
+
+        local rec = H756.getStreamRec()
+        local jobKey = H756.getJobKey()
+        local rigs = {}
+        for zn, ri in pairs(D.rigPosCache or {}) do
+            if type(ri) == "table" and typeof(ri.pos) == "Vector3" then
+                rigs[zn] = {x = ri.pos.X, y = ri.pos.Y, z = ri.pos.Z, r = tonumber(ri.radius) or 75}
+            end
+        end
+        local landZones = (type(F.serializeLandZonesCache) == "function") and F.serializeLandZonesCache() or {}
+
+        local plotsArr = {}
+        for slot, p in pairs(rec.plotsBySlot) do
+            if type(p) == "table" and typeof(p.pos) == "Vector3" then
+                plotsArr[#plotsArr + 1] = {
+                    slot = tostring(slot),
+                    ownerId = tonumber(p.ownerId) or 0,
+                    country = tostring(p.countryName or ""),
+                    x = p.pos.X, y = p.pos.Y, z = p.pos.Z,
+                    sx = typeof(p.size) == "Vector3" and p.size.X or 1600,
+                    sz = typeof(p.size) == "Vector3" and p.size.Z or 1600,
+                }
+            end
+        end
+
+        -- Kumpulkan gedung musuh prioritas tertinggi (cap 1200 agar JSON ringan & cepat)
+        local flatBlds = {}
+        for oid, bmap in pairs(rec.enemyBlds) do
+            if type(oid) == "number" and oid > 0 and Players:GetPlayerByUserId(oid) and type(bmap) == "table" then
+                for k, b in pairs(bmap) do
+                    if type(b) == "table" and typeof(b.pos) == "Vector3" and (now - (tonumber(b.seenAt) or 0)) <= M756.enemyBldTtl then
+                        flatBlds[#flatBlds + 1] = {
+                            o = oid, k = tostring(k), t = tostring(b.tpl or ""),
+                            l = tostring(b.label or b.tpl or ""),
+                            s = tonumber(b.stage) or 5, w = tonumber(b.subWeight) or 0,
+                            c = tonumber(b.cost) or 0,
+                            x = math.floor(b.pos.X * 10 + 0.5) * 0.1,
+                            y = math.floor(b.pos.Y * 10 + 0.5) * 0.1,
+                            z = math.floor(b.pos.Z * 10 + 0.5) * 0.1,
+                        }
+                    end
+                end
+            end
+        end
+        if #flatBlds > M756.maxDiskEnemyBld then
+            table.sort(flatBlds, function(a, b)
+                if a.s ~= b.s then return a.s < b.s end
+                return a.w > b.w
+            end)
+            while #flatBlds > M756.maxDiskEnemyBld do flatBlds[#flatBlds] = nil end
+        end
+
+        local okE, enc = pcall(HS.JSONEncode, HS, {
+            ver       = 756,
+            jobKey    = jobKey,
+            placeId   = game.PlaceId,
+            savedAt   = os.time(),
+            rigs      = rigs,
+            landZones = landZones,
+            plots     = plotsArr,
+            enemyBlds = flatBlds,
+        })
+        if okE and type(enc) == "string" then
+            local fileName = D.HS_CACHE_FILE_742 or "BNC_HardScan_MapCache.json"
+            local okW = pcall(writefile, fileName, enc)
+            if okW then
+                M756.diskDirty      = false
+                M756.lastDiskSaveAt = now
+                rec.stats.lastSaveAt = now
+                return true
+            end
+        end
+        return false
+    end
+
+    function H756.hydrateFromDisk()
+        local rec = H756.getStreamRec()
+        if rec.stats.diskLoaded then return 0 end
+        rec.stats.diskLoaded = true
+        if not (S.caps and S.caps.readfile) then return 0 end
+
+        local fileName = D.HS_CACHE_FILE_742 or "BNC_HardScan_MapCache.json"
+        if type(isfile) == "function" then
+            local okI, exists = pcall(isfile, fileName)
+            if not (okI and exists) then return 0 end
+        end
+        local okR, raw = pcall(readfile, fileName)
+        if not (okR and type(raw) == "string" and #raw > 2) then return 0 end
+        local okD, data = pcall(HS.JSONDecode, HS, raw)
+        if not (okD and type(data) == "table") then return 0 end
+        if data.placeId ~= nil and tonumber(data.placeId) ~= game.PlaceId then return 0 end
+
+        local now = os.clock()
+        local sameServer = (tostring(data.jobKey or "") == H756.getJobKey())
+        local loaded = 0
+
+        -- 1. Oil Rigs (lintas server!)
+        if type(data.rigs) == "table" then
+            for zn, rp in pairs(data.rigs) do
+                if D.RIG_ZONES and D.RIG_ZONES[zn] and type(rp) == "table"
+                    and type(rp.x) == "number" and type(rp.y) == "number" and type(rp.z) == "number" then
+                    if not (D.rigPosCache[zn] and typeof(D.rigPosCache[zn].pos) == "Vector3") then
+                        D.rigPosCache[zn] = {pos = Vector3.new(rp.x, rp.y, rp.z), radius = math.clamp(tonumber(rp.r) or 75, 40, 160)}
+                        loaded = loaded + 1
+                    end
+                end
+            end
+        end
+
+        -- 2. Mainland Land CaptureZones (lintas server!)
+        if type(data.landZones) == "table" and type(F.hydrateLandZonesCache) == "function" then
+            local okL, nL = pcall(F.hydrateLandZonesCache, data.landZones, sameServer)
+            if okL and type(nL) == "number" then loaded = loaded + nL end
+        end
+
+        -- 3. Plots & Enemy Buildings (khusus server yang sama!)
+        if sameServer then
+            if type(data.plots) == "table" then
+                for _, p in ipairs(data.plots) do
+                    if type(p) == "table" and type(p.x) == "number" and type(p.z) == "number" then
+                        local slot = tostring(p.slot or "")
+                        local oid  = tonumber(p.ownerId) or 0
+                        if slot ~= "" and (oid == 0 or Players:GetPlayerByUserId(oid)) then
+                            local pRec = {
+                                slot        = slot,
+                                ownerId     = oid,
+                                countryName = tostring(p.country or ""),
+                                pos         = Vector3.new(p.x, tonumber(p.y) or 2, p.z),
+                                size        = Vector3.new(tonumber(p.sx) or 1600, 10, tonumber(p.sz) or 1600),
+                                seenAt      = now,
+                            }
+                            if not rec.plotsBySlot[slot] then rec.plotsBySlot[slot] = pRec; loaded = loaded + 1 end
+                            if oid > 0 and not rec.plotsByOwner[oid] then rec.plotsByOwner[oid] = pRec end
+                        end
+                    end
+                end
+            end
+
+            if type(data.enemyBlds) == "table" then
+                for _, b in ipairs(data.enemyBlds) do
+                    if type(b) == "table" and type(b.o) == "number" and b.o > 0 and (not H756.isOwnUid(b.o))
+                        and Players:GetPlayerByUserId(b.o) and type(b.x) == "number" and type(b.z) == "number"
+                        and type(b.k) == "string" and b.k ~= "" then
+                        rec.enemyBlds[b.o] = rec.enemyBlds[b.o] or {}
+                        D.enemyBldCache[b.o] = D.enemyBldCache[b.o] or {}
+                        if not rec.enemyBlds[b.o][b.k] then
+                            local entry = {
+                                key       = b.k,
+                                model     = nil,
+                                instance  = nil,
+                                tpl       = tostring(b.t or ""),
+                                label     = tostring(b.l or b.t or ""),
+                                pos       = Vector3.new(b.x, tonumber(b.y) or 2, b.z),
+                                stage     = math.clamp(tonumber(b.s) or 5, 1, 5),
+                                subWeight = tonumber(b.w) or 0,
+                                hpRatio   = 1,
+                                cost      = tonumber(b.c) or 0,
+                                seenAt    = now,
+                            }
+                            rec.enemyBlds[b.o][b.k] = entry
+                            if not D.enemyBldCache[b.o][b.k] then
+                                D.enemyBldCache[b.o][b.k] = entry
+                            end
+                            loaded = loaded + 1
+                        end
+                    end
+                end
+            end
+        end
+
+        H756.recountStats()
+        return loaded
+    end
+
+    -- ========================================================================
+    -- [2] PASSIVE AUTO-RECORD HELPERS (BUILDINGS, PLOTS, ZONES, UNITS, SECTORS)
+    -- ========================================================================
+    function H756.recordPlotPart(pl)
+        if not (pl and pl.Parent and pl:IsA("BasePart")) then return false end
+        local rec = H756.getStreamRec()
+        local slot = tostring(pl:GetAttribute("IslandSlotName") or pl.Name)
+        local oid  = tonumber(pl:GetAttribute("OwnerUserId")) or 0
+        local cn   = tostring(pl:GetAttribute("CountryName") or "")
+        local prev = rec.plotsBySlot[slot]
+        if prev and prev.ownerId and prev.ownerId > 0 and prev.ownerId ~= oid then
+            if rec.plotsByOwner[prev.ownerId] == prev then rec.plotsByOwner[prev.ownerId] = nil end
+        end
+        local pRec = {
+            slot        = slot,
+            ownerId     = oid,
+            countryName = cn,
+            pos         = pl.Position,
+            size        = pl.Size,
+            part        = pl,
+            seenAt      = os.clock(),
+        }
+        rec.plotsBySlot[slot] = pRec
+        if oid > 0 then rec.plotsByOwner[oid] = pRec end
+        rec.stats.lastEventAt = os.clock()
+        M756.diskDirty = true
+
+        if not M756.watchedPlots[pl] then
+            M756.watchedPlots[pl] = true
+            F.trackConn(pl:GetAttributeChangedSignal("OwnerUserId"):Connect(function()
+                if F.isStillActive() then H756.recordPlotPart(pl) end
+            end))
+            F.trackConn(pl:GetAttributeChangedSignal("CountryName"):Connect(function()
+                if F.isStillActive() then H756.recordPlotPart(pl) end
+            end))
+        end
+        return true
+    end
+
+    function H756.recordZoneCandidate(inst)
+        if not (inst and inst.Parent) then return false end
+        local nm = inst.Name
+        if D.RIG_ZONES and D.RIG_ZONES[nm] then
+            local pos, rad = nil, 75
+            if inst:IsA("BasePart") then
+                pos = inst.Position; rad = math.max(inst.Size.X, inst.Size.Z) * 0.5
+            elseif inst:IsA("Model") then
+                local okCf, cf, sz = pcall(function() return inst:GetBoundingBox() end)
+                if okCf and cf then pos = cf.Position; if sz then rad = math.max(sz.X, sz.Z) * 0.5 end end
+            end
+            if pos then
+                D.rigPosCache[nm] = {pos = pos, radius = math.clamp(rad, 40, 160)}
+                M756.diskDirty = true
+                return true
+            end
+        elseif (D.LAND_ZONE_NAMES and D.LAND_ZONE_NAMES[nm]) or string.sub(nm, 1, 11) == "CaptureZone" then
+            if type(F.harvestLandCaptureZones) == "function" then
+                pcall(F.harvestLandCaptureZones)
+                M756.diskDirty = true
+                return true
+            end
+        end
+        return false
+    end
+
+    function H756.recordPlacedModel(m)
+        if not (m and m.Parent and m:IsA("Model")) then return false end
+        local ownerId = tonumber(m:GetAttribute("PlacementOwnerUserId")) or 0
+        if ownerId <= 0 or H756.isOwnUid(ownerId) then return false end
+
+        local tpl = m:GetAttribute("RoadTemplateName") or m:GetAttribute("TemplateName")
+        if type(tpl) ~= "string" or tpl == "" then
+            tpl = (type(F.normalizeTemplateName) == "function") and F.normalizeTemplateName(m.Name) or m.Name
+        end
+        if H756.isDecorTpl(tpl) then return false end
+
+        local rec = H756.getStreamRec()
+        local bmap = rec.enemyBlds[ownerId]
+
+        if m:GetAttribute("Destroyed") == true or m:GetAttribute("UnderConstruction") == true then
+            local pos = (type(F.getExactBuildingPos) == "function") and F.getExactBuildingPos(m) or nil
+            if pos and type(F.getEnemyBuildingKey) == "function" then
+                local k = F.getEnemyBuildingKey(m, tpl, pos)
+                if bmap then bmap[k] = nil end
+                if D.enemyBldCache[ownerId] then D.enemyBldCache[ownerId][k] = nil end
+            end
+            return false
+        end
+
+        if type(F.upsertEnemyBldCache) == "function" then
+            local okU, cRec = pcall(F.upsertEnemyBldCache, ownerId, m, tpl)
+            if okU and type(cRec) == "table" and cRec.key then
+                if not bmap then bmap = {}; rec.enemyBlds[ownerId] = bmap end
+                bmap[cRec.key] = {
+                    key       = cRec.key,
+                    model     = m,
+                    instance  = m,
+                    tpl       = cRec.tpl or tpl,
+                    label     = cRec.label or tpl,
+                    pos       = cRec.pos,
+                    stage     = cRec.stage or 5,
+                    subWeight = cRec.subWeight or 0,
+                    hpRatio   = cRec.hpRatio or 1,
+                    cost      = cRec.cost or 0,
+                    seenAt    = os.clock(),
+                }
+                rec.stats.lastEventAt = os.clock()
+                M756.diskDirty = true
+
+                if not M756.watchedBlds[m] then
+                    M756.watchedBlds[m] = true
+                    local bKey = cRec.key
+                    local bOwn = ownerId
+                    F.trackConn(m:GetAttributeChangedSignal("Destroyed"):Connect(function()
+                        if not F.isStillActive() then return end
+                        if m:GetAttribute("Destroyed") == true then
+                            local r2 = H756.getStreamRec()
+                            if r2.enemyBlds[bOwn] then r2.enemyBlds[bOwn][bKey] = nil end
+                            if D.enemyBldCache[bOwn] then D.enemyBldCache[bOwn][bKey] = nil end
+                            M756.diskDirty = true
+                        end
+                    end))
+                end
+                return true
+            end
+        end
+        return false
+    end
+
+    function H756.enqueueBld(ch)
+        if not (ch and ch.Parent and ch:IsA("Model")) then return end
+        if M756.pendingSet[ch] then return end
+        local pendingCount = #M756.pendingBlds - M756.pendingHead + 1
+        if pendingCount >= M756.maxPendingBlds then return end
+        M756.pendingSet[ch] = true
+        M756.pendingBlds[#M756.pendingBlds + 1] = ch
+    end
+
+    function H756.recordSingleUnit(bucketName, m)
+        if not (m and m.Parent and m:IsA("Model")) then return false end
+        if m:GetAttribute("Destroyed") == true then return false end
+        local pos = nil
+        if bucketName == "ships" then
+            local ss = m:GetAttribute("ShipState")
+            if typeof(ss) == "Vector3" then pos = Vector3.new(ss.X, -5.5, ss.Y) end
+        elseif bucketName == "helis" then
+            local hs = m:GetAttribute("HeliState")
+            if typeof(hs) == "Vector3" then pos = hs end
+        end
+        if not pos then
+            local okP, p = pcall(function() return m:GetPivot().Position end)
+            if okP and typeof(p) == "Vector3" then pos = p end
+        end
+        if not pos then return false end
+
+        local oid = tonumber(m:GetAttribute("OwnerUserId") or m:GetAttribute("PlacementOwnerUserId")) or 0
+        local uKind = tostring(
+            m:GetAttribute("VehicleKind") or m:GetAttribute("ShipKind")
+            or m:GetAttribute("HeliKind") or m:GetAttribute("SquadKind") or m.Name
+        )
+        local uidAttr = m:GetAttribute("UnitId") or m:GetAttribute("VehicleId") or m:GetAttribute("ShipId")
+            or m:GetAttribute("HeliId") or m:GetAttribute("SquadId") or m:GetAttribute("Id")
+        local key = uidAttr and tostring(uidAttr) or (m.Name .. "_" .. tostring(oid))
+
+        local hp = tonumber(m:GetAttribute("Health") or m:GetAttribute("VehicleHealth") or m:GetAttribute("ShipHealth"))
+        local mhp = tonumber(m:GetAttribute("MaxHealth") or m:GetAttribute("VehicleHealthMax") or m:GetAttribute("ShipMaxHealth"))
+        local hpPct = (hp and mhp and mhp > 0) and math.clamp(math.floor((hp / mhp) * 100 + 0.5), 0, 100) or 100
+
+        local rec = H756.getStreamRec()
+        rec.units[bucketName] = rec.units[bucketName] or {}
+        rec.units[bucketName][key] = {
+            id       = key,
+            kind     = bucketName,
+            ownerId  = oid,
+            isOwn    = H756.isOwnUid(oid),
+            unitKind = uKind,
+            pos      = pos,
+            hpPct    = hpPct,
+            model    = m,
+            seenAt   = os.clock(),
+        }
+        return true
+    end
+
+    function H756.snapshotUnitsBounded(budgetSec)
+        local rec = H756.getStreamRec()
+        local now = os.clock()
+        local t0  = now
+        local lim = budgetSec or 0.0018
+        local folderMap = {
+            {name = "MilitaryTrucks", bucket = "trucks"},
+            {name = "Squads",         bucket = "squads"},
+            {name = "Ships",          bucket = "ships"},
+            {name = "Helicopters",    bucket = "helis"},
+        }
+        for _, fm in ipairs(folderMap) do
+            if (os.clock() - t0) >= lim then break end
+            local f = Workspace:FindFirstChild(fm.name)
+            if f then
+                local kids = f:GetChildren()
+                for i = 1, #kids do
+                    if (i % 32) == 0 and (os.clock() - t0) >= lim then break end
+                    H756.recordSingleUnit(fm.bucket, kids[i])
+                end
+            end
+        end
+
+        -- Prune unit kadaluarsa (> 60s) atau sudah hancur
+        for _, bucket in pairs(rec.units) do
+            if type(bucket) == "table" then
+                for k, u in pairs(bucket) do
+                    local dead = (u.model and u.model.Parent and u.model:GetAttribute("Destroyed") == true)
+                    if dead or (now - (tonumber(u.seenAt) or 0)) > M756.unitTtl then
+                        bucket[k] = nil
+                    end
+                end
+            end
+        end
+    end
+
+    function H756.stampCameraSector()
+        local cam = Workspace.CurrentCamera
+        if not cam then return end
+        local cp = cam.CFrame.Position
+        local store = H756.getHsCache()
+        local jobKey = H756.getJobKey()
+        local sec = store.sectorsByJob[jobKey]
+        if type(sec) ~= "table" then sec = {}; store.sectorsByJob[jobKey] = sec end
+        local sk = string.format("%d,%d", math.floor(cp.X / 500 + 0.5), math.floor(cp.Z / 500 + 0.5))
+        sec[sk] = os.clock()
+    end
+
+    function H756.watchFolder(folder, kind)
+        if not (folder and folder.Parent) or M756.watchedFolders[folder] then return end
+        M756.watchedFolders[folder] = true
+
+        if kind == "PlacedRoads" then
+            F.trackConn(folder.ChildAdded:Connect(function(ch)
+                if F.isStillActive() then H756.enqueueBld(ch) end
+            end))
+            if not M756.initDone then
+                M756.initKids = folder:GetChildren()
+                M756.initIdx  = 1
+            end
+        elseif kind == "Plots" then
+            for _, pl in ipairs(folder:GetChildren()) do H756.recordPlotPart(pl) end
+            F.trackConn(folder.ChildAdded:Connect(function(ch)
+                if F.isStillActive() then H756.recordPlotPart(ch) end
+            end))
+        elseif kind == "CaptureZones" then
+            for _, z in ipairs(folder:GetChildren()) do H756.recordZoneCandidate(z) end
+            F.trackConn(folder.ChildAdded:Connect(function(ch)
+                if F.isStillActive() then H756.recordZoneCandidate(ch) end
+            end))
+        elseif kind == "trucks" or kind == "squads" or kind == "ships" or kind == "helis" then
+            F.trackConn(folder.ChildAdded:Connect(function(ch)
+                if F.isStillActive() then H756.recordSingleUnit(kind, ch) end
+            end))
+        end
+    end
+
+    function H756.attachAllWatchers()
+        local pr = Workspace:FindFirstChild("PlacedRoads")
+        if pr then H756.watchFolder(pr, "PlacedRoads") end
+        local pl = Workspace:FindFirstChild("Plots")
+        if pl then H756.watchFolder(pl, "Plots") end
+        local cz = Workspace:FindFirstChild("CaptureZones")
+        if cz then H756.watchFolder(cz, "CaptureZones") end
+        local mt = Workspace:FindFirstChild("MilitaryTrucks")
+        if mt then H756.watchFolder(mt, "trucks") end
+        local sq = Workspace:FindFirstChild("Squads")
+        if sq then H756.watchFolder(sq, "squads") end
+        local sh = Workspace:FindFirstChild("Ships")
+        if sh then H756.watchFolder(sh, "ships") end
+        local he = Workspace:FindFirstChild("Helicopters")
+        if he then H756.watchFolder(he, "helis") end
+
+        -- Cek CaptureZone* langsung di Workspace
+        for zn in pairs(D.RIG_ZONES or {}) do
+            local z = Workspace:FindFirstChild(zn)
+            if z then H756.recordZoneCandidate(z) end
+        end
+        for zn in pairs(D.LAND_ZONE_NAMES or {}) do
+            local z = Workspace:FindFirstChild(zn)
+            if z then H756.recordZoneCandidate(z) end
+        end
+
+        if not M756.watchedFolders[Workspace] then
+            M756.watchedFolders[Workspace] = true
+            F.trackConn(Workspace.ChildAdded:Connect(function(ch)
+                if not F.isStillActive() then return end
+                local nm = ch.Name
+                if nm == "PlacedRoads" or nm == "Plots" or nm == "CaptureZones" then
+                    H756.watchFolder(ch, nm)
+                elseif nm == "MilitaryTrucks" then
+                    H756.watchFolder(ch, "trucks")
+                elseif nm == "Squads" then
+                    H756.watchFolder(ch, "squads")
+                elseif nm == "Ships" then
+                    H756.watchFolder(ch, "ships")
+                elseif nm == "Helicopters" then
+                    H756.watchFolder(ch, "helis")
+                elseif (D.RIG_ZONES and D.RIG_ZONES[nm]) or (D.LAND_ZONE_NAMES and D.LAND_ZONE_NAMES[nm]) or string.sub(nm, 1, 11) == "CaptureZone" then
+                    H756.recordZoneCandidate(ch)
+                end
+            end))
+        end
+
+        F.trackConn(Players.PlayerRemoving:Connect(function(plr)
+            if not (plr and plr.UserId) then return end
+            local uid = plr.UserId
+            local rec = H756.getStreamRec()
+            rec.enemyBlds[uid] = nil
+            if D.enemyBldCache then D.enemyBldCache[uid] = nil end
+            local pRec = rec.plotsByOwner[uid]
+            if pRec then
+                pRec.ownerId = 0
+                pRec.countryName = ""
+                rec.plotsByOwner[uid] = nil
+            end
+            for _, bucket in pairs(rec.units) do
+                if type(bucket) == "table" then
+                    for k, u in pairs(bucket) do
+                        if u.ownerId == uid then bucket[k] = nil end
+                    end
+                end
+            end
+            M756.diskDirty = true
+        end))
+    end
+
+    -- Proses antrean rekaman dengan budget CPU ketat (<= 2.2ms) -> 0 FPS drop!
+    function H756.flushRecordBurst(maxItems, budgetSec)
+        local t0 = os.clock()
+        local lim = budgetSec or 0.0022
+        local cap = maxItems or 180
+        local done = 0
+
+        -- 1. Antrean live ChildAdded
+        while M756.pendingHead <= #M756.pendingBlds and done < cap do
+            if (done % 16) == 0 and (os.clock() - t0) >= lim then break end
+            local m = M756.pendingBlds[M756.pendingHead]
+            M756.pendingBlds[M756.pendingHead] = nil
+            M756.pendingHead = M756.pendingHead + 1
+            if m then
+                M756.pendingSet[m] = nil
+                H756.recordPlacedModel(m)
+            end
+            done = done + 1
+        end
+        if M756.pendingHead > #M756.pendingBlds then
+            table.clear(M756.pendingBlds)
+            M756.pendingHead = 1
+        end
+
+        -- 2. Initial time-sliced sweep gedung yang sudah ter-load saat boot
+        if (not M756.initDone) and type(M756.initKids) == "table" then
+            local kids = M756.initKids
+            while M756.initIdx <= #kids and done < cap do
+                if (done % 24) == 0 and (os.clock() - t0) >= lim then break end
+                local m = kids[M756.initIdx]
+                M756.initIdx = M756.initIdx + 1
+                H756.recordPlacedModel(m)
+                done = done + 1
+            end
+            if M756.initIdx > #kids then
+                M756.initKids = nil
+                M756.initDone = true
+                H756.recountStats()
+            end
+        end
+        return done
+    end
+
+    -- Rekam snapshot penuh di titik waypoint HardScan (gedung musuh + plot + rig + zona + unit)
+    function F.recordLiveStreamSnapshot756(stage)
+        pcall(function()
+            H756.flushRecordBurst(900, 0.008)
+            local pr = Workspace:FindFirstChild("PlacedRoads")
+            if pr then
+                local kids = pr:GetChildren()
+                local t0 = os.clock()
+                for i = 1, #kids do
+                    if (i % 120) == 0 and (os.clock() - t0) >= 0.006 then
+                        task.wait()
+                        t0 = os.clock()
+                    end
+                    local m = kids[i]
+                    if m and m.Parent and m:IsA("Model") then
+                        local oid = tonumber(m:GetAttribute("PlacementOwnerUserId")) or 0
+                        if oid > 0 and (not H756.isOwnUid(oid)) then
+                            H756.recordPlacedModel(m)
+                        end
+                    end
+                end
+            end
+            local plF = Workspace:FindFirstChild("Plots")
+            if plF then
+                for _, pl in ipairs(plF:GetChildren()) do H756.recordPlotPart(pl) end
+            end
+            if stage == "Oil Rig" or (type(F.countCachedRigs) == "function" and F.countCachedRigs() < 3) then
+                if type(F.getRigZones) == "function" then pcall(F.getRigZones) end
+            end
+            if type(F.harvestLandCaptureZones) == "function" then pcall(F.harvestLandCaptureZones) end
+            H756.snapshotUnitsBounded(0.0035)
+            H756.recountStats()
+        end)
+    end
+
+    -- ========================================================================
+    -- [3] HARDSCAN v2 OVERHAUL (5-POINT PLOT SWEEP + 3/3 RIGS + FULL RECORD)
+    -- ========================================================================
+    function H756.flushHsUi()
+        local p = S.hs756UiPending
+        if not (p and p.dirty) then return true end
+        local ok = pcall(function()
+            if p.hasHud and type(F.updateRescanHud) == "function" then
+                F.updateRescanHud(p.pct, p.stg, p.det, p.col or M_CYAN, p.showCan)
+            end
+            if p.btnText ~= nil and UI.hardScanBtn then
+                UI.hardScanBtn.Text = p.btnText
+                if p.btnCol then UI.hardScanBtn.BackgroundColor3 = p.btnCol end
+            end
+            if p.rescanText ~= nil and UI.rescanBtn then
+                UI.rescanBtn.Text = p.rescanText
+                if p.rescanCol then UI.rescanBtn.BackgroundColor3 = p.rescanCol end
+            end
+            if p.toastMsg and type(F.showToast) == "function" then
+                F.showToast(p.toastMsg, p.toastCol or C.good)
+            end
+            if p.hideHudSeq and type(F.scheduleHideRescanHud) == "function" then
+                F.scheduleHideRescanHud(p.hideDelay or 2.6, p.hideHudSeq)
+            end
+        end)
+        if ok then
+            p.dirty      = false
+            p.toastMsg   = nil
+            p.hideHudSeq = nil
+        end
+        return ok
+    end
+
+    function H756.queueHsUi(patch)
+        local p = S.hs756UiPending
+        if type(p) ~= "table" then p = {}; S.hs756UiPending = p end
+        for k, v in pairs(patch) do p[k] = v end
+        p.dirty = true
+        return H756.flushHsUi()
+    end
+
+    function H756.hideTravelGui()
+        pcall(function()
+            local pg = LP:FindFirstChildOfClass("PlayerGui")
+            local tlg = pg and pg:FindFirstChild("TravelLoadingGui")
+            if tlg and tlg:IsA("ScreenGui") then tlg.Enabled = false end
+        end)
+    end
+
+    function H756.findTravelId(travelRows, ownerUid, countryName)
+        local plr = (type(ownerUid) == "number" and ownerUid > 0) and Players:GetPlayerByUserId(ownerUid) or nil
+        local pName = plr and plr.Name or nil
+        for _, r in ipairs(travelRows or {}) do
+            if type(r) == "table" and r.kind == "plot" and r.occupied then
+                local rUid = tonumber(r.ownerUserId or r.userId)
+                if (ownerUid and H756.isOwnUid(ownerUid) and r.mine == true)
+                    or (ownerUid and rUid and rUid == ownerUid)
+                    or (pName and type(r.ownerName) == "string" and r.ownerName ~= "" and r.ownerName == pName)
+                    or (type(countryName) == "string" and countryName ~= "" and r.name == countryName) then
+                    return r.id
+                end
+            end
+        end
+        return nil
+    end
+
+    function H756.requestMissingTemplates(maxReq)
+        local btiF = ReplicatedStorage:FindFirstChild("BuildTemplateInterestRemotes")
+        local reqRem = (btiF and btiF:FindFirstChild("RequestTemplate")) or R.RequestTemplate
+        if not (reqRem and reqRem:IsA("RemoteEvent")) then return 0 end
+        local pr = Workspace:FindFirstChild("PlacedRoads")
+        local pd = ReplicatedStorage:FindFirstChild("PlacedDetail")
+        if not pr then return 0 end
+
+        local limit = math.min(tonumber(maxReq) or 18, 18)
+        local asked, sent, t0 = {}, 0, os.clock()
+        local kids = pr:GetChildren()
+        for i = 1, #kids do
+            if sent >= limit or (not F.isStillActive()) then break end
+            local m = kids[i]
+            if m:IsA("Model") then
+                local db = m:FindFirstChild("DetailBounds")
+                local det = db and db:GetAttribute("DetailTemplate")
+                if type(det) == "string" and det ~= "" and (not asked[det]) and ((not pd) or (not pd:FindFirstChild(det))) then
+                    asked[det] = true
+                    pcall(function() reqRem:FireServer(det) end)
+                    sent = sent + 1
+                    if (sent % 3) == 0 then
+                        task.wait(0.06)
+                        t0 = os.clock()
+                    end
+                end
+            end
+            if (i % 400) == 0 or (os.clock() - t0) >= 0.004 then
+                task.wait()
+                t0 = os.clock()
+            end
+        end
+        return sent
+    end
+
+    function H756.executeHardScanBody(isForce, myRunId, mySeq, myHudSeq)
+        local store  = H756.getHsCache()
+        local rec    = H756.getStreamRec()
+        local jobKey = H756.getJobKey()
+
+        local function cancelled()
+            return (not F.isStillActive()) or S.runSeq ~= mySeq or S.hsRunId ~= myRunId or S.hardScanCancelReq or S.rescanCancelReq
+        end
+
+        local function hud(pct, stg, det, col, showCan)
+            local pctInt = math.clamp(math.floor((tonumber(pct) or 0) + 0.5), 0, 100)
+            H756.queueHsUi({
+                hasHud  = true,
+                pct     = pct,
+                stg     = stg,
+                det     = det,
+                col     = col or M_CYAN,
+                showCan = showCan,
+                btnText = S.hardScanBusy and string.format("%d%%", pctInt) or nil,
+            })
+        end
+
+        local okRun, errRun = pcall(function()
+            -- === STAGE 1/4 (0% -> 14%): FARVIEW + TRAVEL SNAPSHOT + RUTE LENGKAP ===
+            hud(4, "HardScan v2 [1/4] Memetakan Seluruh Server...",
+                "Sinkron FarView, Travel Snapshot, Plot Musuh, Oil Rig & Mainland...", M_CYAN, true)
+
+            local cfvF = ReplicatedStorage:FindFirstChild("CityFarViewRemotes")
+            local cfvR = (cfvF and cfvF:FindFirstChild("Ready")) or R.CityFarViewReady
+            if cfvR and cfvR:IsA("RemoteEvent") then pcall(function() cfvR:FireServer(true) end) end
+            local vrF = ReplicatedStorage:FindFirstChild("VisualReplicationRemotes")
+            local vrR = (vrF and vrF:FindFirstChild("Ready")) or R.VisRepReady
+            if vrR and vrR:IsA("RemoteEvent") then pcall(function() vrR:FireServer() end) end
+
+            local travelRows = {}
+            if type(F.fetchTravelSnapshot742) == "function" then
+                local okT, rows = pcall(F.fetchTravelSnapshot742, true, 2.2)
+                if okT and type(rows) == "table" then travelRows = rows end
+            end
+            if cancelled() then return end
+
+            local secCache = store.sectorsByJob[jobKey]
+            if type(secCache) ~= "table" then secCache = {}; store.sectorsByJob[jobKey] = secCache end
+            local now = os.clock()
+            local targets, skipped, seenKey = {}, 0, {}
+
+            local function addTarget(stage, pos, desc, ttl, travelId, isEnemyPlot, isRigProbe)
+                if typeof(pos) ~= "Vector3" then return end
+                local sk = string.format("%d,%d", math.floor(pos.X / 500 + 0.5), math.floor(pos.Z / 500 + 0.5))
+                if seenKey[sk] then return end
+                seenKey[sk] = true
+                if (not isForce) and (secCache[sk] or 0) > 0 and (now - secCache[sk]) < (ttl or 150) then
+                    skipped = skipped + 1
+                    return
+                end
+                targets[#targets + 1] = {
+                    stage       = stage,
+                    pos         = pos,
+                    desc        = desc,
+                    sk          = sk,
+                    travelId    = travelId,
+                    isEnemyPlot = isEnemyPlot == true,
+                    isRigProbe  = isRigProbe == true,
+                }
+            end
+
+            -- 1A. Kumpulkan semua Plot Terisi (Workspace.Plots + Passive Cache + SavedPlotOriginX/Z)
+            local plotByOwner = {}
+            local ownTravelId = nil
+            local plotsF = Workspace:FindFirstChild("Plots")
+            if plotsF then
+                for _, pl in ipairs(plotsF:GetChildren()) do
+                    if pl:IsA("BasePart") then
+                        H756.recordPlotPart(pl)
+                        local oid = tonumber(pl:GetAttribute("OwnerUserId")) or 0
+                        if oid > 0 then
+                            plotByOwner[oid] = {
+                                oid     = oid,
+                                pos     = pl.Position,
+                                size    = pl.Size,
+                                country = tostring(pl:GetAttribute("CountryName") or ""),
+                                slot    = tostring(pl:GetAttribute("IslandSlotName") or pl.Name),
+                            }
+                        end
+                    end
+                end
+            end
+            for oid, pRec in pairs(rec.plotsByOwner) do
+                if type(oid) == "number" and oid > 0 and Players:GetPlayerByUserId(oid) and (not plotByOwner[oid])
+                    and type(pRec) == "table" and typeof(pRec.pos) == "Vector3" then
+                    plotByOwner[oid] = {
+                        oid = oid, pos = pRec.pos, size = pRec.size or Vector3.new(1600, 10, 1600),
+                        country = tostring(pRec.countryName or ""), slot = tostring(pRec.slot or "Plot"),
+                    }
+                end
+            end
+            for _, plr in ipairs(Players:GetPlayers()) do
+                if plr and plr.UserId and (not plotByOwner[plr.UserId]) then
+                    local ox = tonumber(plr:GetAttribute("SavedPlotOriginX"))
+                    local oz = tonumber(plr:GetAttribute("SavedPlotOriginZ"))
+                    if ox and oz then
+                        plotByOwner[plr.UserId] = {
+                            oid = plr.UserId, pos = Vector3.new(ox, 4, oz),
+                            size = Vector3.new(1600, 10, 1600),
+                            country = tostring(plr:GetAttribute("CountryName") or plr.Name),
+                            slot = plr.Name,
+                        }
+                    end
+                end
+            end
+
+            -- 5-Point Sweep untuk setiap Plot Musuh (Center + 4 Sudut) & 3-Point untuk Plot Sendiri
+            for oid, pInfo in pairs(plotByOwner) do
+                local isMe = H756.isOwnUid(oid)
+                local tid  = H756.findTravelId(travelRows, oid, pInfo.country)
+                if isMe then ownTravelId = tid end
+                local lbl = (pInfo.country ~= "" and pInfo.country or pInfo.slot) .. (isMe and " (Sendiri)" or " (Musuh)")
+                local qx  = math.clamp((pInfo.size.X or 1600) * 0.28, 220, 520)
+                local qz  = math.clamp((pInfo.size.Z or 1600) * 0.28, 220, 520)
+                local ttl = isMe and 60 or 75
+                addTarget("Plot", pInfo.pos, lbl, ttl, tid, not isMe, false)
+                addTarget("Plot", pInfo.pos + Vector3.new( qx, 0,  qz), lbl .. " NE", ttl + 20, nil, not isMe, false)
+                addTarget("Plot", pInfo.pos + Vector3.new(-qx, 0, -qz), lbl .. " SW", ttl + 20, nil, not isMe, false)
+                if not isMe then
+                    addTarget("Plot", pInfo.pos + Vector3.new(-qx, 0,  qz), lbl .. " NW", ttl + 20, nil, true, false)
+                    addTarget("Plot", pInfo.pos + Vector3.new( qx, 0, -qz), lbl .. " SE", ttl + 20, nil, true, false)
+                end
+            end
+
+            -- 1B. Semua 3 Oil Rig (pakai cache + fallback 10 probe laut bila belum lengkap 3/3)
+            if type(F.getRigZones) == "function" then pcall(F.getRigZones) end
+            for zn, zLbl in pairs(D.RIG_ZONES or {}) do
+                local rc = D.rigPosCache and D.rigPosCache[zn]
+                if type(rc) == "table" and typeof(rc.pos) == "Vector3" then
+                    addTarget("Oil Rig", rc.pos, zLbl, 120, nil, false, false)
+                end
+            end
+            local rigCntNow = (type(F.countCachedRigs) == "function") and F.countCachedRigs() or 0
+            if rigCntNow < 3 then
+                local seaY = (type(F.getSeaLevel) == "function") and F.getSeaLevel() or 0
+                for idx, pt in ipairs(M756.rigProbes) do
+                    addTarget("Oil Rig", Vector3.new(pt.X, seaY + 12, pt.Z), "Cari Rig #" .. idx, 90, nil, false, true)
+                end
+            end
+
+            -- 1C. Semua Mainland Resource Sites + CaptureZone Darat (termasuk Airport Zone / CaptureZone2!)
+            if type(F.harvestLandCaptureZones) == "function" then pcall(F.harvestLandCaptureZones) end
+            for _, s in ipairs(D.VIS_MAINLAND_SITES or {}) do
+                addTarget("Mainland", Vector3.new(s.x, (tonumber(s.y) or 0) + 8, s.z), tostring(s.name or s.id), 160, nil, false, false)
+            end
+            for zId, zInfo in pairs(D.landZonePosCache or {}) do
+                if type(zInfo) == "table" and typeof(zInfo.pos) == "Vector3" then
+                    addTarget("Mainland", zInfo.pos + Vector3.new(0, 8, 0), tostring(zInfo.name or zId), 160, nil, false, false)
+                end
+            end
+
+            hud(14, string.format("HardScan v2 [2/4] Stream & Rekam (%d titik | Cache:%d)", #targets, skipped),
+                string.format("Travel:%d | Mode:%s | Auto-Rec: ON", #travelRows, S.hsUseTravelHop and "Travel-Hop" or "Dual-Remote"),
+                M_CYAN, true)
+
+            -- === STAGE 2/4 (14% -> 66%): STREAM + ADAPTIVE SETTLE + FULL RECORD ===
+            local visited, didTravelHop = 0, false
+            local prFolder = Workspace:FindFirstChild("PlacedRoads")
+
+            for i, tgt in ipairs(targets) do
+                if cancelled() then break end
+                if tgt.isRigProbe and type(F.countCachedRigs) == "function" and F.countCachedRigs() >= 3 then
+                    skipped = skipped + 1
+                else
+                    local pct = 14 + (i / math.max(#targets, 1)) * 52
+                    local stNow = rec.stats
+                    hud(pct, string.format("HardScan v2 [2/4] %s (%d/%d)", tgt.stage, i, #targets),
+                        string.format("%s | Rec Bld:%d | Rig:%d/3 | Zona:%d",
+                            tgt.desc, stNow.bldRecorded or 0, stNow.rigsRecorded or 0, stNow.zonesRecorded or 0),
+                        M_PURPLE, true)
+
+                    if S.hsUseTravelHop and tgt.travelId and type(F.travelToDestinationNative742) == "function" then
+                        didTravelHop = true
+                        S.hs756TravelAckAt = 0
+                        pcall(F.travelToDestinationNative742, tgt.travelId, tgt.desc, true)
+                        local tW = os.clock()
+                        while (os.clock() - tW) < 1.6 and S.hs756TravelAckAt == 0 and (S.hsTravelAckAt or 0) == 0 and (not cancelled()) do
+                            H756.hideTravelGui()
+                            task.wait(0.06)
+                        end
+                        H756.hideTravelGui()
+                    end
+
+                    local beforeKids = prFolder and #prFolder:GetChildren() or 0
+                    if type(F.safeRequestStream) == "function" then
+                        pcall(F.safeRequestStream, tgt.pos, tgt.isEnemyPlot and 0.68 or 0.48)
+                    elseif type(F.sendPlotInterestPos) == "function" then
+                        pcall(F.sendPlotInterestPos, tgt.pos)
+                    end
+
+                    -- Adaptive settle wait: tunggu sedikit lebih lama jika gedung musuh sedang aktif stream-in
+                    task.wait(tgt.isEnemyPlot and 0.28 or 0.18)
+                    if tgt.isEnemyPlot and prFolder and (not cancelled()) then
+                        local afterKids = #prFolder:GetChildren()
+                        if afterKids > beforeKids then
+                            task.wait(0.28)
+                        end
+                    end
+
+                    if type(F.processPendingIndexQueue) == "function" then pcall(F.processPendingIndexQueue, 800) end
+                    F.recordLiveStreamSnapshot756(tgt.stage)
+                    secCache[tgt.sk] = os.clock()
+                    visited = visited + 1
+                end
+            end
+
+            if didTravelHop and ownTravelId and (not cancelled()) and type(F.travelToDestinationNative742) == "function" then
+                pcall(F.travelToDestinationNative742, ownTravelId, "Home", true)
+                local tH = os.clock()
+                while (os.clock() - tH) < 1.8 and (S.hsTravelAckAt or 0) == 0 and (not cancelled()) do
+                    H756.hideTravelGui()
+                    task.wait(0.06)
+                end
+                H756.hideTravelGui()
+            end
+            if type(F.restorePlotInterestToCamera) == "function" then pcall(F.restorePlotInterestToCamera) end
+            if cancelled() then return end
+
+            -- === STAGE 3/4 (66% -> 88%): TEMPLATE INTEREST + ASSET VAULT + BOUNDED PRELOAD ===
+            hud(68, "HardScan v2 [3/4] Template Interest & Asset Vault...",
+                "Meminta 3D detail kurang & menyusun katalog aset game...", M_CYAN, true)
+            local reqTpls = H756.requestMissingTemplates(18)
+
+            local vaultDone = false
+            if type(F.scanAssetVaultAsync742) == "function" then
+                pcall(F.scanAssetVaultAsync742, function() vaultDone = true end)
+                local vDl = os.clock() + 3.5
+                while (not vaultDone) and os.clock() < vDl and (not cancelled()) do task.wait(0.05) end
+            end
+            if cancelled() then return end
+
+            local env = F.getGlobalEnv()
+            local vStore = (type(env) == "table" and type(env._BNC_ASSET_VAULT) == "table") and env._BNC_ASSET_VAULT or {items = {}, totalItems = 0, assetIdCnt = 0}
+            local batch, preCnt, pStart = {}, 0, os.clock()
+            for _, it in ipairs(vStore.items or {}) do
+                if cancelled() or (os.clock() - pStart) >= 3.0 then break end
+                if it.source == "RS" and it.inst and it.inst.Parent and it.assetId ~= "" and (not store.preloadedIds[it.assetId]) then
+                    batch[#batch + 1] = it.inst
+                    store.preloadedIds[it.assetId] = true
+                    store.preloadedCnt = store.preloadedCnt + 1
+                    if #batch >= 24 then
+                        local bDone = false
+                        local curB = batch; batch = {}
+                        task.spawn(function() pcall(function() ContentProvider:PreloadAsync(curB) end); bDone = true end)
+                        local bDl = os.clock() + 1.0
+                        while (not bDone) and os.clock() < bDl and (not cancelled()) do task.wait(0.03) end
+                        preCnt = preCnt + #curB
+                        hud(74 + math.min(preCnt / 160, 1) * 14,
+                            "HardScan v2 [3/4] Preload Aset Vault...",
+                            string.format("Vault:%d (%d ID) | ReqTpl:%d | Preload:+%d",
+                                vStore.totalItems or 0, vStore.assetIdCnt or 0, reqTpls, preCnt),
+                            M_CYAN, true)
+                    end
+                end
+            end
+            if #batch > 0 and (os.clock() - pStart) < 3.0 and (not cancelled()) then
+                local bDone = false
+                task.spawn(function() pcall(function() ContentProvider:PreloadAsync(batch) end); bDone = true end)
+                local bDl = os.clock() + 0.9
+                while (not bDone) and os.clock() < bDl and (not cancelled()) do task.wait(0.03) end
+                preCnt = preCnt + #batch
+            end
+            if cancelled() then return end
+
+            -- === STAGE 4/4 (88% -> 100%): SINKRON INDEX + SIMPAN CACHE PENUH KE DISK ===
+            hud(90, "HardScan v2 [4/4] Sinkron Indeks & Simpan Cache...",
+                "Menyegarkan seluruh tab & menyimpan rekaman map ke JSON...", C.warn, false)
+
+            if type(F.rebuildPlacedIndexAsync) == "function" then
+                local iDone = false
+                task.spawn(function() pcall(F.rebuildPlacedIndexAsync, true); iDone = true end)
+                local iDl = os.clock() + 4.0
+                while (not iDone) and os.clock() < iDl and F.isStillActive() do task.wait(0.05) end
+            end
+            if type(F.getRigZones) == "function" then pcall(F.getRigZones) end
+            if type(F.harvestLandCaptureZones) == "function" then pcall(F.harvestLandCaptureZones) end
+            if type(F.scanVisualizerWorldAsync741) == "function" then pcall(F.scanVisualizerWorldAsync741) end
+            if type(F.scanCity) == "function" then pcall(F.scanCity, 0) end
+            if type(F.scanPorts) == "function" then pcall(F.scanPorts, 0) end
+            if type(F.scanAirBases) == "function" then pcall(F.scanAirBases, 0) end
+
+            local st = H756.recountStats()
+            H756.saveCacheToDisk(true)
+
+            S.visMapDirty = true; S.vaultDirty = true; S.visDirty = true
+            F.markDirty("all")
+            if type(F.safeRender) == "function" then pcall(F.safeRender, true) end
+
+            local summary = string.format("Titik:%d (Skip:%d) | Rec Bld:%d | Plot:%d | Rig:%d/3 | Zona:%d | Unit:%d",
+                visited, skipped, st.bldRecorded or 0, st.plotsRecorded or 0, st.rigsRecorded or 0, st.zonesRecorded or 0, st.unitsLive or 0)
+            H756.queueHsUi({
+                hasHud   = true,
+                pct      = 100,
+                stg      = "HardScan v2 100% SELESAI!",
+                det      = summary,
+                col      = C.good,
+                showCan  = false,
+                toastMsg = "[HardScan v2] Selesai! " .. summary,
+                toastCol = C.good,
+            })
+        end)
+
+        -- GUARANTEED FINALIZER (simpan hasil parsial walau dibatalkan + zero stuck!)
+        pcall(function()
+            if type(F.restorePlotInterestToCamera) == "function" then F.restorePlotInterestToCamera() end
+            H756.hideTravelGui()
+            H756.recountStats()
+            H756.saveCacheToDisk(true)
+        end)
+        S.hardScanBusy      = false
+        S.hardScanCancelReq = false
+        S.rescanBusy        = false
+        S.rescanCancelReq   = false
+        local finalPatch = {
+            btnText    = "HardScan",
+            btnCol     = Color3.fromRGB(147, 51, 234),
+            rescanText = "Rescan",
+            rescanCol  = Color3.fromRGB(29, 78, 216),
+            hideHudSeq = myHudSeq,
+            hideDelay  = 2.6,
+        }
+        if not okRun then
+            finalPatch.hasHud  = true
+            finalPatch.pct     = 100
+            finalPatch.stg     = "HardScan v2 Error"
+            finalPatch.det     = tostring(errRun)
+            finalPatch.col     = C.bad
+            finalPatch.showCan = false
+        end
+        H756.queueHsUi(finalPatch)
+    end
+
+    function F.runHardScan(forceFull)
+        local isForce = (forceFull == true)
+        if (not isForce) and os.clock() < (S._hardScanSuppressClickUntil or 0) then return end
+        if S.hardScanBusy or S.rescanBusy then
+            S.hardScanCancelReq = true
+            S.rescanCancelReq   = true
+            pcall(function()
+                if type(F.showToast) == "function" then F.showToast("[HardScan v2] Membatalkan HardScan...", C.warn) end
+            end)
+            return
+        end
+
+        local store  = H756.getHsCache()
+        local jobKey = H756.getJobKey()
+        if isForce then
+            store.sectorsByJob[jobKey] = {}
+            table.clear(store.preloadedIds)
+            store.preloadedCnt = 0
+            pcall(function()
+                if type(F.showToast) == "function" then F.showToast("[HardScan v2] Force Full 100% Scan dimulai...", M_PURPLE) end
+            end)
+        end
+
+        S.hsRunId           = (tonumber(S.hsRunId) or 0) + 1
+        local myRunId       = S.hsRunId
+        local mySeq         = S.runSeq
+        S.hardScanBusy      = true
+        S.hardScanCancelReq = false
+        S.rescanBusy        = true
+        S.rescanCancelReq   = false
+        S.rescanHudSeq      = (tonumber(S.rescanHudSeq) or 0) + 1
+        local myHudSeq      = S.rescanHudSeq
+
+        H756.queueHsUi({
+            hasHud  = false,
+            btnText = "0%",
+            btnCol  = isForce and C.bad or C.warn,
+        })
+
+        if M756.bootSeq == mySeq then
+            S.hs756LaunchReq = {isForce = isForce, runId = myRunId, seq = mySeq, hudSeq = myHudSeq}
+        else
+            task.spawn(H756.executeHardScanBody, isForce, myRunId, mySeq, myHudSeq)
+        end
+    end
+
+    -- ========================================================================
+    -- [4] PASSIVE AUTO-RECORDER ENGINE BOOT + HOOKS (0 WHILE-TRUE, 0 LAG)
+    -- ========================================================================
+    function F.startPassiveStreamRecorder756()
+        local mySeq = S.runSeq
+        if M756.bootSeq == mySeq then return end
+        M756.bootSeq = mySeq
+
+        H756.getStreamRec()
+        H756.hydrateFromDisk()
+        H756.attachAllWatchers()
+        if type(F.getRigZones) == "function" then pcall(F.getRigZones) end
+        if type(F.harvestLandCaptureZones) == "function" then pcall(F.harvestLandCaptureZones) end
+        H756.recountStats()
+
+        -- 1 Heartbeat terpadu (throttled 0.20s, budget <= 2.2ms) -> 0 FPS drop!
+        F.trackConn(RunService.Heartbeat:Connect(function()
+            if (not F.isStillActive()) or S.runSeq ~= mySeq then return end
+
+            -- Launch HardScan v2 di top-level capability thread
+            local req = S.hs756LaunchReq
+            if req then
+                S.hs756LaunchReq = nil
+                if req.seq == mySeq then
+                    task.spawn(H756.executeHardScanBody, req.isForce, req.runId, req.seq, req.hudSeq)
+                end
+            end
+
+            if S.hs756UiPending and S.hs756UiPending.dirty then H756.flushHsUi() end
+
+            local now = os.clock()
+            if (now - M756.lastPumpAt) < 0.20 then return end
+            M756.lastPumpAt = now
+
+            if #M756.pendingBlds >= M756.pendingHead or (not M756.initDone) then
+                H756.flushRecordBurst(180, 0.0022)
+            end
+            if (now - M756.lastCamRecAt) >= 1.50 then
+                M756.lastCamRecAt = now
+                H756.stampCameraSector()
+            end
+            if (now - M756.lastUnitSnapAt) >= 3.50 then
+                M756.lastUnitSnapAt = now
+                H756.snapshotUnitsBounded(0.0018)
+                H756.recountStats()
+            end
+            if M756.diskDirty and (now - M756.lastDiskSaveAt) >= 25.0 and (not S.hardScanBusy) then
+                H756.saveCacheToDisk(false)
+            end
+        end))
+    end
+
+    -- Sync otomatis D.enemyBldCache <-> Passive Stream Recorder (tahan 30 menit + hormati ghost-pruning!)
+    if type(F.collectEnemyTargets) == "function" then
+        local prevCollect756 = F.collectEnemyTargets
+        function F.collectEnemyTargets(targetEnemies, priorityMode, minSpacing, neededCount)
+            local rec = H756.getStreamRec()
+            local now = os.clock()
+            local eUids = {}
+            for _, e in ipairs(targetEnemies or {}) do
+                if type(e) == "table" and type(e.userId) == "number" and e.userId > 0 then
+                    eUids[e.userId] = true
+                    if Players:GetPlayerByUserId(e.userId) then
+                        local src = rec.enemyBlds[e.userId]
+                        if type(src) == "table" then
+                            D.enemyBldCache[e.userId] = D.enemyBldCache[e.userId] or {}
+                            local dst = D.enemyBldCache[e.userId]
+                            for k, b in pairs(src) do
+                                if type(b) == "table" and typeof(b.pos) == "Vector3" then
+                                    local age = now - (tonumber(b.seenAt) or 0)
+                                    if age <= M756.enemyBldTtl then
+                                        local cur = dst[k]
+                                        if not cur then
+                                            dst[k] = {
+                                                key = b.key or k, model = b.model, instance = b.model,
+                                                tpl = b.tpl, label = b.label, pos = b.pos,
+                                                stage = b.stage, subWeight = b.subWeight,
+                                                hpRatio = b.hpRatio, cost = b.cost,
+                                                seenAt = math.max(tonumber(b.seenAt) or 0, now - 30),
+                                            }
+                                        elseif (now - (tonumber(cur.seenAt) or 0)) > 150 then
+                                            cur.seenAt = now - 30
+                                        end
+                                    else
+                                        src[k] = nil
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+
+            local r1, r2, r3, r4 = prevCollect756(targetEnemies, priorityMode, minSpacing, neededCount)
+
+            -- Sinkron balik: jika collectEnemyTargets mem-prune gedung hancur/ghosted -> hapus juga dari rec.enemyBlds
+            for uid in pairs(eUids) do
+                local dst = D.enemyBldCache[uid]
+                local src = rec.enemyBlds[uid]
+                if type(src) == "table" then
+                    for k in pairs(src) do
+                        if not (type(dst) == "table" and dst[k] ~= nil) then
+                            src[k] = nil
+                            M756.diskDirty = true
+                        end
+                    end
+                end
+                if type(dst) == "table" then
+                    rec.enemyBlds[uid] = rec.enemyBlds[uid] or {}
+                    for k, v in pairs(dst) do
+                        if type(v) == "table" and typeof(v.pos) == "Vector3" then
+                            rec.enemyBlds[uid][k] = v
+                        end
+                    end
+                end
+            end
+            return r1, r2, r3, r4
+        end
+    end
+
+    -- Tampilkan status Passive Auto-Record langsung di header Asset Vault & HardScan (0 overlap!)
+    if type(F.renderAssetVault742) == "function" then
+        local prevRenderVault756 = F.renderAssetVault742
+        function F.renderAssetVault742(force)
+            prevRenderVault756(force)
+            pcall(function()
+                if not UI.visVaultHeadLbl then return end
+                local st = H756.recountStats()
+                UI.visVaultHeadLbl.Text = string.format(
+                    "Auto-Rec ON | Bld:%d | Plot:%d | Rig:%d/3 | Zona:%d | Unit:%d | Hop:%s",
+                    st.bldRecorded or 0, st.plotsRecorded or 0, st.rigsRecorded or 0,
+                    st.zonesRecorded or 0, st.unitsLive or 0, S.hsUseTravelHop and "ON" or "OFF"
+                )
+            end)
+        end
+    end
+
+    local prevUpdHdr756 = F.updateHeaderAndIndicators
+    function F.updateHeaderAndIndicators(warEnemies, brokenCount)
+        if S.hs756UiPending and S.hs756UiPending.dirty then H756.flushHsUi() end
+        if type(prevUpdHdr756) == "function" then return prevUpdHdr756(warEnemies, brokenCount) end
+        return nil
+    end
+
+    local prevStartSched756 = F.startMainScheduler
+    function F.startMainScheduler()
+        prevStartSched756()
+        F.startPassiveStreamRecorder756()
+    end
+
+    local prevCleanup756 = F.cleanupAll
+    function F.cleanupAll()
+        pcall(function() H756.saveCacheToDisk(true) end)
+        M756.bootSeq       = 0
+        M756.initKids      = nil
+        M756.initDone      = false
+        M756.pendingHead   = 1
+        table.clear(M756.pendingBlds)
+        S.hs756LaunchReq   = nil
+        S.hs756UiPending   = nil
+        return prevCleanup756()
+    end
+    local env756 = F.getGlobalEnv()
+    if type(env756) == "table" then env756._BNC_ALLINONE_CLEANUP = F.cleanupAll end
+end
+-- ==================== AKHIR PATCH v7.5.6 (PASSIVE AUTO-RECORD + HARDSCAN v2) ====================
+-- ============================================================================
 -- HARDENED SINGLE BOOT ENTRYPOINT v7.0 (ZERO DEAD PANEL + INSTANT READY)
 -- ============================================================================
 function F.init()
