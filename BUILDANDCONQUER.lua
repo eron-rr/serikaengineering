@@ -4705,11 +4705,14 @@ function F.buildPagesMilitary2()
 
         UI.landGroundWrap = F.make("Frame", {BackgroundTransparency = 1, Position = UDim2.fromOffset(0, 36), Size = UDim2.new(1, 0, 1, -36), Visible = false}, UI.pageLand)
 
-        UI.mlShipBtn = F.makeBtn(UI.landGroundWrap, "Transport Kapal: OFF", UDim2.new(0, 10, 0, 0), UDim2.new(0.5, -13, 0, 32), C.cardAlt, 11)
+        UI.mlShipBtn = F.makeBtn(UI.landGroundWrap, "Transport: OFF", UDim2.new(0, 10, 0, 0), UDim2.new(0.37, -10, 0, 32), C.cardAlt, 10)
         UI.mlShipStroke = F.addStroke(UI.mlShipBtn, C.border, 1.5, 0.25)
 
-        UI.mlLandBtn = F.makeBtn(UI.landGroundWrap, "Pasukan Mainland: OFF", UDim2.new(0.5, 3, 0, 0), UDim2.new(0.5, -13, 0, 32), C.cardAlt, 11)
+        UI.mlLandBtn = F.makeBtn(UI.landGroundWrap, "Pasukan: OFF", UDim2.new(0.37, 4, 0, 0), UDim2.new(0.39, -6, 0, 32), C.cardAlt, 10)
         UI.mlLandStroke = F.addStroke(UI.mlLandBtn, C.border, 1.5, 0.25)
+
+        UI.mlRecallBtn = F.makeBtn(UI.landGroundWrap, "Recall [N]", UDim2.new(0.76, 2, 0, 0), UDim2.new(0.24, -12, 0, 32), Color3.fromRGB(153, 27, 27), 10)
+        UI.mlRecallStroke = F.addStroke(UI.mlRecallBtn, C.bad, 1.4, 0.35)
 
         UI.mlPresetBtn = F.makeBtn(UI.landGroundWrap, "Preset: Armored (Tank + Marder)   [v]", UDim2.fromOffset(10, 36), UDim2.new(1, -20, 0, 24), Color3.fromRGB(22, 30, 44), 10)
         UI.mlPresetBtn.TextXAlignment = Enum.TextXAlignment.Left
@@ -9658,34 +9661,273 @@ end
 -- ============================================================================
 -- [TAB 9] MAINLAND CONQUEST (PASUKAN DARAT + PATROLI KAPAL LAUT FULL SALVO)
 -- ============================================================================
-function F.getMainlandSites()
-    local sites = {}
-    local uid = LocalPlayer.UserId
-    local resStates = ReplicatedStorage:FindFirstChild("ResourceSiteStates")
-    local catSites = (R.ResourceSiteCatalog and type(R.ResourceSiteCatalog.Sites) == "table") and R.ResourceSiteCatalog.Sites or {}
-    for _, s in ipairs(catSites) do
-        if s.enabled ~= false and s.id and s.x and s.z then
-            local stObj = resStates and resStates:FindFirstChild(s.id)
-            local ownerId = tonumber(stObj and stObj:GetAttribute("CaptureOwnerUserId")) or 0
-            local state = tostring((stObj and stObj:GetAttribute("CaptureState")) or "")
-            if state == "" then state = (ownerId > 0) and "Captured" or "Uncaptured" end
-            table.insert(sites, {
-                id = s.id, name = s.name or s.id, pos = Vector3.new(s.x, tonumber(s.y) or 0, s.z),
-                isMine = (ownerId == uid) and (state == "Captured"), isContested = (state == "Contested"),
-            })
+-- Hard Blacklist Anti-Oil-Rig (laut = hanya Tab Oil Rig!)
+function F.isRigZoneIdOrName(id, name)
+    local idStr = tostring(id or "")
+    if idStr ~= "" then
+        if D.RIG_ZONES and D.RIG_ZONES[idStr] ~= nil then return true end
+        local lowId = string.lower(idStr)
+        if string.sub(lowId, 1, 4) == "rig_" then return true end
+        if string.find(lowId, "oil rig", 1, true) ~= nil then return true end
+    end
+    if name ~= nil then
+        local lowNm = string.lower(tostring(name))
+        if string.find(lowNm, "oil rig", 1, true) ~= nil then return true end
+    end
+    return false
+end
+
+-- Harvest & Cache Semua CaptureZone Darat Mainland (tahan StreamingEnabled & re-execute, 0 Oil Rig)
+function F.harvestLandCaptureZones()
+    local env = (type(F.getGlobalEnv) == "function") and F.getGlobalEnv() or nil
+    local wc = (type(env) == "table") and env._BNC_WORLD_CACHE or nil
+    if type(wc) ~= "table" and type(env) == "table" then
+        wc = {}
+        env._BNC_WORLD_CACHE = wc
+    end
+    if type(wc) == "table" and type(wc.landZonePosCache) ~= "table" then
+        wc.landZonePosCache = {}
+    end
+    if type(D.landZonePosCache) ~= "table" then
+        D.landZonePosCache = (type(wc) == "table" and wc.landZonePosCache) or {}
+    end
+
+    local now = os.clock()
+    local seenInst, harvested = {}, 0
+
+    local function inspectZoneInst(inst)
+        if (not inst) or (not inst.Parent) or seenInst[inst] then return end
+        seenInst[inst] = true
+        local id = tostring(inst.Name or "")
+        if id == "" then return end
+        local zoneNm = (D.LAND_ZONE_NAMES and D.LAND_ZONE_NAMES[id])
+            or tostring(inst:GetAttribute("ZoneName") or id)
+        if F.isRigZoneIdOrName(id, zoneNm) then return end
+
+        local pos, rad = nil, nil
+        if inst:IsA("BasePart") then
+            pos = inst.Position
+            rad = math.max(inst.Size.X, inst.Size.Z) * 0.5
+        elseif inst:IsA("Model") then
+            local okB, cf, sz = pcall(function() return inst:GetBoundingBox() end)
+            if okB and typeof(cf) == "CFrame" then
+                pos = cf.Position
+                if typeof(sz) == "Vector3" then rad = math.max(sz.X, sz.Z) * 0.5 end
+            else
+                local okP, pcf = pcall(function() return inst:GetPivot() end)
+                if okP and typeof(pcf) == "CFrame" then pos = pcf.Position end
+            end
+        end
+        if typeof(pos) ~= "Vector3" then return end
+
+        -- Pastikan di area Mainland & bukan di dalam Plot player
+        if pos.X < -2800 or pos.X > 2400 or pos.Z < -1700 or pos.Z > 3700 then return end
+        if type(F.isPointInsideAnyPlotSafe) == "function" and F.isPointInsideAnyPlotSafe(pos) then return end
+
+        local attrRad = tonumber(inst:GetAttribute("CaptureRadius")) or tonumber(inst:GetAttribute("Radius"))
+        if attrRad and attrRad > 0 then rad = attrRad end
+        rad = math.clamp(tonumber(rad) or 45, 35, 95)
+
+        local ownerId = tonumber(inst:GetAttribute("CaptureOwnerUserId")) or 0
+        local ownerName = tostring(inst:GetAttribute("CaptureOwnerName") or "")
+        local state = tostring(inst:GetAttribute("CaptureState") or "")
+        if state == "" then state = (ownerId > 0) and "Captured" or "Uncaptured" end
+
+        local rec = {
+            pos       = pos,
+            radius    = rad,
+            name      = zoneNm,
+            ownerId   = ownerId,
+            ownerName = ownerName,
+            state     = state,
+            seenAt    = now,
+        }
+        D.landZonePosCache[id] = rec
+        if type(wc) == "table" then wc.landZonePosCache[id] = rec end
+        harvested = harvested + 1
+    end
+
+    local czFolder = Workspace:FindFirstChild("CaptureZones")
+    if czFolder then
+        for _, inst in ipairs(czFolder:GetChildren()) do
+            inspectZoneInst(inst)
         end
     end
     local okT, tagged = pcall(function() return CollectionService:GetTagged("CaptureZone") end)
     if okT and type(tagged) == "table" then
         for _, inst in ipairs(tagged) do
-            if inst and inst.Parent and D.LAND_ZONE_NAMES[inst.Name] then
-                local pos = inst:IsA("BasePart") and inst.Position or nil
-                if (not pos) and inst:IsA("Model") then local okC, cf = pcall(function() return inst:GetBoundingBox() end); if okC and cf then pos = cf.Position end end
-                if pos then
-                    local ownerId = tonumber(inst:GetAttribute("CaptureOwnerUserId")) or 0
-                    local state = tostring(inst:GetAttribute("CaptureState") or "")
-                    if state == "" then state = (ownerId > 0) and "Captured" or "Uncaptured" end
-                    table.insert(sites, {id = inst.Name, name = D.LAND_ZONE_NAMES[inst.Name], pos = pos, isMine = (ownerId == uid) and (state == "Captured"), isContested = (state == "Contested")})
+            inspectZoneInst(inst)
+        end
+    end
+
+    -- Bersihkan jaga-jaga jika pernah ada Rig terselip di cache darat
+    for k, v in pairs(D.landZonePosCache) do
+        if F.isRigZoneIdOrName(k, type(v) == "table" and v.name or nil) then
+            D.landZonePosCache[k] = nil
+            if type(wc) == "table" then wc.landZonePosCache[k] = nil end
+        end
+    end
+    return D.landZonePosCache, harvested
+end
+
+function F.serializeLandZonesCache()
+    local out = {}
+    if type(D.landZonePosCache) ~= "table" then return out end
+    for id, info in pairs(D.landZonePosCache) do
+        if type(info) == "table" and typeof(info.pos) == "Vector3" and (not F.isRigZoneIdOrName(id, info.name)) then
+            local p = info.pos
+            if p.X >= -2800 and p.X <= 2400 and p.Z >= -1700 and p.Z <= 3700 then
+                out[id] = {
+                    x       = p.X,
+                    y       = p.Y,
+                    z       = p.Z,
+                    radius  = math.clamp(tonumber(info.radius) or 45, 35, 95),
+                    name    = tostring(info.name or (D.LAND_ZONE_NAMES and D.LAND_ZONE_NAMES[id]) or id),
+                    ownerId = tonumber(info.ownerId) or 0,
+                    state   = tostring(info.state or ""),
+                }
+            end
+        end
+    end
+    return out
+end
+
+function F.hydrateLandZonesCache(landMap, sameServer)
+    if type(landMap) ~= "table" then return 0 end
+    local env = (type(F.getGlobalEnv) == "function") and F.getGlobalEnv() or nil
+    local wc = (type(env) == "table") and env._BNC_WORLD_CACHE or nil
+    if type(wc) ~= "table" and type(env) == "table" then wc = {}; env._BNC_WORLD_CACHE = wc end
+    if type(wc) == "table" and type(wc.landZonePosCache) ~= "table" then wc.landZonePosCache = {} end
+    if type(D.landZonePosCache) ~= "table" then
+        D.landZonePosCache = (type(wc) == "table" and wc.landZonePosCache) or {}
+    end
+    local loaded, now = 0, os.clock()
+    for id, p in pairs(landMap) do
+        if type(p) == "table" and type(p.x) == "number" and type(p.y) == "number" and type(p.z) == "number" then
+            local nm = tostring(p.name or (D.LAND_ZONE_NAMES and D.LAND_ZONE_NAMES[id]) or id)
+            if (not F.isRigZoneIdOrName(id, nm)) and p.x >= -2800 and p.x <= 2400 and p.z >= -1700 and p.z <= 3700 then
+                local ex = D.landZonePosCache[id]
+                if not (ex and typeof(ex.pos) == "Vector3") then
+                    local rec = {
+                        pos       = Vector3.new(p.x, p.y, p.z),
+                        radius    = math.clamp(tonumber(p.radius) or 45, 35, 95),
+                        name      = nm,
+                        ownerId   = sameServer and (tonumber(p.ownerId) or 0) or 0,
+                        ownerName = "",
+                        state     = sameServer and tostring(p.state or "") or "Uncaptured",
+                        seenAt    = now,
+                    }
+                    D.landZonePosCache[id] = rec
+                    if type(wc) == "table" then wc.landZonePosCache[id] = rec end
+                    loaded = loaded + 1
+                end
+            end
+        end
+    end
+    return loaded
+end
+
+function F.getMainlandSites()
+    pcall(F.harvestLandCaptureZones)
+    local sites, byId = {}, {}
+    local uid = (type(F.getEffectiveOwnerUid) == "function") and F.getEffectiveOwnerUid() or LocalPlayer.UserId
+    local resStates = ReplicatedStorage:FindFirstChild("ResourceSiteStates")
+
+    local function isDupPos(pos)
+        for _, ex in ipairs(sites) do
+            local dx, dz = ex.pos.X - pos.X, ex.pos.Z - pos.Z
+            if (dx * dx + dz * dz) < (80 * 80) then return true end
+        end
+        return false
+    end
+
+    local function addSite(id, name, pos, ownerId, state, checkDup)
+        if (not id) or id == "" or typeof(pos) ~= "Vector3" or byId[id] then return end
+        if F.isRigZoneIdOrName(id, name) then return end
+        if checkDup and isDupPos(pos) then return end
+        ownerId = tonumber(ownerId) or 0
+        state = tostring(state or "")
+        if state == "" then state = (ownerId > 0) and "Captured" or "Uncaptured" end
+        local rec = {
+            id = id, name = tostring(name or id), pos = pos,
+            isMine = ((ownerId == uid or ownerId == LocalPlayer.UserId) and state == "Captured"),
+            isContested = (state == "Contested"),
+        }
+        byId[id] = rec
+        table.insert(sites, rec)
+    end
+
+    local catSites = (R.ResourceSiteCatalog and type(R.ResourceSiteCatalog.Sites) == "table") and R.ResourceSiteCatalog.Sites or {}
+    for _, s in ipairs(catSites) do
+        if s.enabled ~= false and s.id and s.x and s.z and (not F.isRigZoneIdOrName(s.id, s.name)) then
+            local stObj = resStates and resStates:FindFirstChild(s.id)
+            local ownerId = tonumber(stObj and stObj:GetAttribute("CaptureOwnerUserId")) or 0
+            local state = tostring((stObj and stObj:GetAttribute("CaptureState")) or "")
+            addSite(s.id, s.name or s.id, Vector3.new(s.x, tonumber(s.y) or 0, s.z), ownerId, state, false)
+        end
+    end
+
+    -- Fallback Pure-Lua 14 Resource Sites jika R.ResourceSiteCatalog gagal/kosong
+    if type(D.ML_SITES_744) == "table" then
+        for _, def in ipairs(D.ML_SITES_744) do
+            if not byId[def.id] then
+                local stObj = resStates and resStates:FindFirstChild(def.id)
+                local ownerId = tonumber(stObj and stObj:GetAttribute("CaptureOwnerUserId")) or 0
+                local state = tostring((stObj and stObj:GetAttribute("CaptureState")) or "")
+                addSite(def.id, def.name, Vector3.new(def.x, def.y, def.z), ownerId, state, false)
+            end
+        end
+    end
+
+    -- Semua CaptureZone darat (live + cache D.landZonePosCache, 0 Oil Rig, dedup < 80 stud)
+    local liveMap = {}
+    local czFolder = Workspace:FindFirstChild("CaptureZones")
+    if czFolder then
+        for _, inst in ipairs(czFolder:GetChildren()) do
+            if inst and inst.Parent then liveMap[inst.Name] = inst end
+        end
+    end
+    local okT, tagged = pcall(function() return CollectionService:GetTagged("CaptureZone") end)
+    if okT and type(tagged) == "table" then
+        for _, inst in ipairs(tagged) do
+            if inst and inst.Parent and (not liveMap[inst.Name]) then liveMap[inst.Name] = inst end
+        end
+    end
+
+    local candIds = {}
+    for k in pairs(liveMap) do candIds[k] = true end
+    for k in pairs(D.landZonePosCache or {}) do candIds[k] = true end
+    for k in pairs(D.LAND_ZONE_NAMES or {}) do candIds[k] = true end
+
+    for id in pairs(candIds) do
+        if not byId[id] then
+            local inst = liveMap[id]
+            local cRec = D.landZonePosCache and D.landZonePosCache[id]
+            local nm = (D.LAND_ZONE_NAMES and D.LAND_ZONE_NAMES[id])
+                or (inst and tostring(inst:GetAttribute("ZoneName") or id))
+                or (cRec and cRec.name) or id
+            if not F.isRigZoneIdOrName(id, nm) then
+                local pos = nil
+                if inst and inst.Parent then
+                    if inst:IsA("BasePart") then pos = inst.Position
+                    elseif inst:IsA("Model") then
+                        local okC, cf = pcall(function() return inst:GetBoundingBox() end)
+                        if okC and cf then pos = cf.Position end
+                    end
+                end
+                if (not pos) and type(cRec) == "table" and typeof(cRec.pos) == "Vector3" then
+                    pos = cRec.pos
+                end
+                if pos and pos.X >= -2800 and pos.X <= 2400 and pos.Z >= -1700 and pos.Z <= 3700
+                    and (not (type(F.isPointInsideAnyPlotSafe) == "function" and F.isPointInsideAnyPlotSafe(pos))) then
+                    local stObj = resStates and resStates:FindFirstChild(id)
+                    local ownerId = (inst and tonumber(inst:GetAttribute("CaptureOwnerUserId")))
+                        or (stObj and tonumber(stObj:GetAttribute("CaptureOwnerUserId")))
+                        or (cRec and tonumber(cRec.ownerId)) or 0
+                    local state = (inst and tostring(inst:GetAttribute("CaptureState") or "")) or ""
+                    if state == "" and stObj then state = tostring(stObj:GetAttribute("CaptureState") or "") end
+                    if state == "" and cRec then state = tostring(cRec.state or "") end
+                    addSite(id, nm, pos, ownerId, state, true)
                 end
             end
         end
@@ -15780,21 +16022,24 @@ do
         return string.format("%d,%d", math.floor(pos.X / 420 + 0.5), math.floor(pos.Z / 420 + 0.5))
     end
 
-    -- 2. Disk Cache untuk Bounds & Posisi 3 Oil Rig di Server Aktif (JobId sama)
+    -- 2. Disk Cache untuk Bounds, Posisi 3 Oil Rig & Semua CaptureZone Darat Mainland
     local function saveMapCacheToDisk(jobKey, bounds)
         if not S.caps.writefile then return end
+        if type(F.harvestLandCaptureZones) == "function" then pcall(F.harvestLandCaptureZones) end
         local rigs = {}
         for zName, info in pairs(D.rigPosCache or {}) do
             if type(info) == "table" and typeof(info.pos) == "Vector3" then
                 rigs[zName] = {x = info.pos.X, y = info.pos.Y, z = info.pos.Z}
             end
         end
+        local landZones = (type(F.serializeLandZonesCache) == "function") and F.serializeLandZonesCache() or {}
         local payload = {
-            jobKey  = jobKey,
-            placeId = tonumber(game.PlaceId) or 0,
-            savedAt = os.time(),
-            bounds  = bounds,
-            rigs    = rigs,
+            jobKey    = jobKey,
+            placeId   = tonumber(game.PlaceId) or 0,
+            savedAt   = os.time(),
+            bounds    = bounds,
+            rigs      = rigs,
+            landZones = landZones,
         }
         local okE, enc = pcall(HttpService.JSONEncode, HttpService, payload)
         if okE and type(enc) == "string" then
@@ -15812,7 +16057,12 @@ do
         if not (okD and type(cfg) == "table") then return end
 
         local curJob = getJobKey()
-        if tostring(cfg.jobKey or "") ~= curJob then return end
+        local sameJob = (tostring(cfg.jobKey or "") == curJob)
+        local samePlace = (tonumber(cfg.placeId) == tonumber(game.PlaceId))
+        if type(cfg.landZones) == "table" and (sameJob or samePlace) and type(F.hydrateLandZonesCache) == "function" then
+            pcall(F.hydrateLandZonesCache, cfg.landZones, sameJob)
+        end
+        if not sameJob then return end
 
         local store = getHardScanCacheStore()
         store.mapMetaByJob[curJob] = store.mapMetaByJob[curJob] or {}
@@ -19527,12 +19777,14 @@ do
         return pickedId, total
     end
 
-    -- 2. Scanner Semua Zona Mainland (ResourceSiteCatalog + ResourceSiteStates + CaptureZones)
+    -- 2. Scanner Semua Zona Darat Mainland (ResourceSiteCatalog + Pure-Lua D.ML_SITES_744 + CaptureZones + Cache, 0 Oil Rig)
     function F.scanMainlandCaptureZones(maxAge)
         local ttl = (maxAge ~= nil) and maxAge or 1.0
         local now = os.clock()
         local cached = D.scanCache.htZones
         if ttl > 0 and cached and (now - cached.at) <= ttl then return cached.zones, cached.byId end
+
+        if type(F.harvestLandCaptureZones) == "function" then pcall(F.harvestLandCaptureZones) end
 
         local zones, byId = {}, {}
         local effUid = (type(F.getEffectiveOwnerUid) == "function") and F.getEffectiveOwnerUid() or LocalPlayer.UserId
@@ -19540,21 +19792,30 @@ do
         local resStates = ReplicatedStorage:FindFirstChild("ResourceSiteStates")
         local catSites = (R.ResourceSiteCatalog and type(R.ResourceSiteCatalog.Sites) == "table") and R.ResourceSiteCatalog.Sites or {}
 
-        local function pushZone(id, name, pos, radius, ownerId, ownerName, state, isPeaceful)
-            if not id or typeof(pos) ~= "Vector3" or byId[id] then return end
-            -- Pastikan bukan zona laut / Oil Rig
-            if D.RIG_ZONES[id] or string.sub(id, 1, 4) == "rig_" then return end
+        local function isNearExisting(pos)
+            for _, ex in ipairs(zones) do
+                local dx, dz = ex.pos.X - pos.X, ex.pos.Z - pos.Z
+                if (dx * dx + dz * dz) < (80 * 80) then return true end
+            end
+            return false
+        end
+
+        local function pushZone(id, name, pos, radius, ownerId, ownerName, state, isPeaceful, checkDup)
+            if not id or id == "" or typeof(pos) ~= "Vector3" or byId[id] then return end
+            -- Blacklist keras anti Oil Rig / zona laut
+            if F.isRigZoneIdOrName(id, name) then return end
+            if checkDup and isNearExisting(pos) then return end
             ownerId = tonumber(ownerId) or 0
             state = tostring(state or "")
             if state == "" then state = (ownerId > 0) and "Captured" or "Uncaptured" end
-            local isMine = (ownerId == effUid) and (state == "Captured")
+            local isMine = ((ownerId == effUid or ownerId == LocalPlayer.UserId) and state == "Captured")
             local isNeutral = (ownerId == 0) or (state == "Uncaptured")
             local isContested = (state == "Contested")
-            local isAlly = (ownerId > 0 and ownerId ~= effUid and allied[ownerId] == true)
-            local isClaimedEnemy = (ownerId > 0 and ownerId ~= effUid and (not isAlly))
+            local isAlly = (ownerId > 0 and ownerId ~= effUid and ownerId ~= LocalPlayer.UserId and allied[ownerId] == true)
+            local isClaimedEnemy = (ownerId > 0 and ownerId ~= effUid and ownerId ~= LocalPlayer.UserId and (not isAlly))
             local rec = {
                 id = id, name = tostring(name or id), pos = pos,
-                radius = math.clamp(tonumber(radius) or 40, 20, 90),
+                radius = math.clamp(tonumber(radius) or 40, 20, 95),
                 ownerId = ownerId, ownerName = tostring(ownerName or ""),
                 state = state, isMine = isMine, isNeutral = isNeutral,
                 isContested = isContested, isAlly = isAlly,
@@ -19564,35 +19825,87 @@ do
             table.insert(zones, rec)
         end
 
+        -- Bagian A1: ResourceSiteCatalog (jika tersedia)
         for _, s in ipairs(catSites) do
-            if s.enabled ~= false and s.id and s.x and s.z then
+            if s.enabled ~= false and s.id and s.x and s.z and (not F.isRigZoneIdOrName(s.id, s.name)) then
                 local stObj = resStates and resStates:FindFirstChild(s.id)
                 local oid = stObj and stObj:GetAttribute("CaptureOwnerUserId") or 0
                 local onm = stObj and stObj:GetAttribute("CaptureOwnerName") or ""
                 local st  = stObj and stObj:GetAttribute("CaptureState") or ""
-                pushZone(s.id, s.name or s.id, Vector3.new(s.x, tonumber(s.y) or 0, s.z), s.radius, oid, onm, st, s.peaceful)
+                pushZone(s.id, s.name or s.id, Vector3.new(s.x, tonumber(s.y) or 0, s.z), s.radius, oid, onm, st, s.peaceful, false)
             end
         end
 
+        -- Bagian A2: Fallback Pure-Lua 14 Resource Sites (D.ML_SITES_744 -> 100% aman meski require gagal!)
+        if type(D.ML_SITES_744) == "table" then
+            for _, def in ipairs(D.ML_SITES_744) do
+                if not byId[def.id] then
+                    local stObj = resStates and resStates:FindFirstChild(def.id)
+                    local oid = stObj and stObj:GetAttribute("CaptureOwnerUserId") or 0
+                    local onm = stObj and stObj:GetAttribute("CaptureOwnerName") or ""
+                    local st  = stObj and stObj:GetAttribute("CaptureState") or ""
+                    pushZone(def.id, def.name, Vector3.new(def.x, def.y, def.z), def.radius, oid, onm, st, false, false)
+                end
+            end
+        end
+
+        -- Bagian B: Semua CaptureZone darat (Workspace.CaptureZones + CollectionService + D.landZonePosCache, dedup < 80 stud, 0 Oil Rig)
+        local liveById = {}
+        local czFolder = Workspace:FindFirstChild("CaptureZones")
+        if czFolder then
+            for _, inst in ipairs(czFolder:GetChildren()) do
+                if inst and inst.Parent then liveById[inst.Name] = inst end
+            end
+        end
         local okT, tagged = pcall(function() return CollectionService:GetTagged("CaptureZone") end)
         if okT and type(tagged) == "table" then
             for _, inst in ipairs(tagged) do
-                if inst and inst.Parent and D.LAND_ZONE_NAMES[inst.Name] and (not D.RIG_ZONES[inst.Name]) then
-                    local pos = inst:IsA("BasePart") and inst.Position or nil
-                    if (not pos) and inst:IsA("Model") then
-                        local okB, cf = pcall(function() return inst:GetBoundingBox() end)
-                        if okB and cf then pos = cf.Position end
+                if inst and inst.Parent and (not liveById[inst.Name]) then liveById[inst.Name] = inst end
+            end
+        end
+
+        local candIds = {}
+        for k in pairs(liveById) do candIds[k] = true end
+        for k in pairs(D.landZonePosCache or {}) do candIds[k] = true end
+        for k in pairs(D.LAND_ZONE_NAMES or {}) do candIds[k] = true end
+
+        for id in pairs(candIds) do
+            if not byId[id] then
+                local inst = liveById[id]
+                local cRec = D.landZonePosCache and D.landZonePosCache[id]
+                local nm = (D.LAND_ZONE_NAMES and D.LAND_ZONE_NAMES[id])
+                    or (inst and tostring(inst:GetAttribute("ZoneName") or id))
+                    or (cRec and cRec.name) or id
+                if not F.isRigZoneIdOrName(id, nm) then
+                    local pos, rad = nil, (cRec and tonumber(cRec.radius)) or 45
+                    if inst and inst.Parent then
+                        if inst:IsA("BasePart") then
+                            pos = inst.Position
+                            rad = math.max(inst.Size.X, inst.Size.Z) * 0.5
+                        elseif inst:IsA("Model") then
+                            local okB, cf, sz = pcall(function() return inst:GetBoundingBox() end)
+                            if okB and typeof(cf) == "CFrame" then
+                                pos = cf.Position
+                                if typeof(sz) == "Vector3" then rad = math.max(sz.X, sz.Z) * 0.5 end
+                            end
+                        end
                     end
-                    if pos then
-                        -- Hindari duplikat terlalu dekat (<90 studs) dengan site katalog
-                        local dup = false
-                        for _, ex in ipairs(zones) do
-                            if ((ex.pos.X - pos.X) ^ 2 + (ex.pos.Z - pos.Z) ^ 2) < (90 * 90) then dup = true; break end
-                        end
-                        if not dup then
-                            pushZone(inst.Name, D.LAND_ZONE_NAMES[inst.Name], pos, 45,
-                                inst:GetAttribute("CaptureOwnerUserId"), inst:GetAttribute("CaptureOwnerName"), inst:GetAttribute("CaptureState"), false)
-                        end
+                    if (not pos) and type(cRec) == "table" and typeof(cRec.pos) == "Vector3" then
+                        pos = cRec.pos
+                    end
+                    if pos and pos.X >= -2800 and pos.X <= 2400 and pos.Z >= -1700 and pos.Z <= 3700
+                        and (not (type(F.isPointInsideAnyPlotSafe) == "function" and F.isPointInsideAnyPlotSafe(pos))) then
+                        local stObj = resStates and resStates:FindFirstChild(id)
+                        local oid = (inst and tonumber(inst:GetAttribute("CaptureOwnerUserId")))
+                            or (stObj and tonumber(stObj:GetAttribute("CaptureOwnerUserId")))
+                            or (cRec and tonumber(cRec.ownerId)) or 0
+                        local onm = (inst and tostring(inst:GetAttribute("CaptureOwnerName") or "")) or ""
+                        if onm == "" and stObj then onm = tostring(stObj:GetAttribute("CaptureOwnerName") or "") end
+                        if onm == "" and cRec then onm = tostring(cRec.ownerName or "") end
+                        local st = (inst and tostring(inst:GetAttribute("CaptureState") or "")) or ""
+                        if st == "" and stObj then st = tostring(stObj:GetAttribute("CaptureState") or "") end
+                        if st == "" and cRec then st = tostring(cRec.state or "") end
+                        pushZone(id, nm, pos, math.clamp(tonumber(rad) or 45, 35, 95), oid, onm, st, false, true)
                     end
                 end
             end
@@ -30038,10 +30351,12 @@ do
             end
         end
         if type(F.getRigZones) == "function" then pcall(F.getRigZones) end
+        if type(F.harvestLandCaptureZones) == "function" then pcall(F.harvestLandCaptureZones) end
     end
 
     local function saveMapCacheFile735(bounds, jobKey)
         if not (S.caps and S.caps.writefile) then return end
+        if type(F.harvestLandCaptureZones) == "function" then pcall(F.harvestLandCaptureZones) end
         local rigsOut = {}
         if type(D.rigPosCache) == "table" then
             for k, v in pairs(D.rigPosCache) do
@@ -30050,12 +30365,14 @@ do
                 end
             end
         end
+        local landOut = (type(F.serializeLandZonesCache) == "function") and F.serializeLandZonesCache() or {}
         local payload = {
-            bounds  = bounds,
-            rigs    = rigsOut,
-            placeId = game.PlaceId,
-            savedAt = os.time(),
-            jobKey  = jobKey,
+            bounds    = bounds,
+            rigs      = rigsOut,
+            landZones = landOut,
+            placeId   = game.PlaceId,
+            savedAt   = os.time(),
+            jobKey    = jobKey,
         }
         local okE, raw = pcall(HttpService.JSONEncode, HttpService, payload)
         if okE and type(raw) == "string" then
@@ -30067,23 +30384,31 @@ do
         local hsCache = getHsCache735()
         local jobKey = getJobKey735()
         local meta = hsCache.mapMetaByJob[jobKey]
-        if type(meta) == "table" and type(meta.bounds) == "table" then
-            return meta.bounds
-        end
         if S.caps and S.caps.readfile and S.caps.isfile then
             local okEx, ex = pcall(isfile, HS_CACHE_FILE)
             if okEx and ex then
                 local okR, raw = pcall(readfile, HS_CACHE_FILE)
                 if okR and type(raw) == "string" and #raw > 0 then
                     local okD, dec = pcall(HttpService.JSONDecode, HttpService, raw)
-                    if okD and type(dec) == "table" and type(dec.bounds) == "table" then
-                        return dec.bounds
+                    if okD and type(dec) == "table" then
+                        local sameJob = (tostring(dec.jobKey or "") == jobKey)
+                        local samePlace = (tonumber(dec.placeId) == tonumber(game.PlaceId))
+                        if type(dec.landZones) == "table" and (sameJob or samePlace) and type(F.hydrateLandZonesCache) == "function" then
+                            pcall(F.hydrateLandZonesCache, dec.landZones, sameJob)
+                        end
+                        if type(dec.bounds) == "table" then
+                            return dec.bounds
+                        end
                     end
                 end
             end
         end
+        if type(meta) == "table" and type(meta.bounds) == "table" then
+            return meta.bounds
+        end
         return {minX = -8748, maxX = 7212, minZ = -6956, maxZ = 9004, step = 1450, cols = 11, rows = 11}
     end
+    pcall(loadMapCacheBounds735)
 
     -- ========================================================================
     -- [4] REBUILT F.runHardScan: 100% ANTI-STUCK, ZERO FPS DROP, GUARANTEED 100%
@@ -37736,6 +38061,7 @@ do
                 task.wait(0.18)
                 if type(F.processPendingIndexQueue) == "function" then pcall(F.processPendingIndexQueue, 400) end
                 if tgt.stage == "Oil Rig" and type(F.getRigZones) == "function" then pcall(F.getRigZones) end
+                if type(F.harvestLandCaptureZones) == "function" then pcall(F.harvestLandCaptureZones) end
                 secCache[tgt.sk] = os.clock()
                 visited = visited + 1
             end
@@ -37808,12 +38134,13 @@ do
                 while (not iDone) and os.clock() < iDl and F.isStillActive() do task.wait(0.05) end
             end
             pcall(F.getRigZones)
+            if type(F.harvestLandCaptureZones) == "function" then pcall(F.harvestLandCaptureZones) end
             if type(F.scanVisualizerWorldAsync741) == "function" then pcall(F.scanVisualizerWorldAsync741) end
             if type(F.scanCity) == "function" then pcall(F.scanCity, 0) end
             if type(F.scanPorts) == "function" then pcall(F.scanPorts, 0) end
             if type(F.scanAirBases) == "function" then pcall(F.scanAirBases, 0) end
 
-            -- Simpan cache disk JSON
+            -- Simpan cache disk JSON (rigs + landZones Mainland!)
             if S.caps and S.caps.writefile then
                 local rigs = {}
                 for zn, ri in pairs(D.rigPosCache or {}) do
@@ -37821,7 +38148,14 @@ do
                         rigs[zn] = {x = ri.pos.X, y = ri.pos.Y, z = ri.pos.Z}
                     end
                 end
-                local okE, enc = pcall(HS.JSONEncode, HS, {jobKey = jobKey, placeId = game.PlaceId, savedAt = os.time(), rigs = rigs})
+                local landZones = (type(F.serializeLandZonesCache) == "function") and F.serializeLandZonesCache() or {}
+                local okE, enc = pcall(HS.JSONEncode, HS, {
+                    jobKey    = jobKey,
+                    placeId   = game.PlaceId,
+                    savedAt   = os.time(),
+                    rigs      = rigs,
+                    landZones = landZones,
+                })
                 if okE and type(enc) == "string" then pcall(writefile, D.HS_CACHE_FILE_742, enc) end
             end
 
@@ -39854,6 +40188,13 @@ do
     S.mlZoneGuard         = {}
     S.mlGuardGhost        = {}
     S.mlUnitNav           = setmetatable({}, {__mode = "k"})
+    S.mlUnitSweep         = setmetatable({}, {__mode = "k"})
+    S.mlPatrolIdx         = 1
+    S.mlPatrolAt          = 0
+    S.mlRecallEnabled     = false
+    S.mlRecallStoreCd     = setmetatable({}, {__mode = "k"})
+    S.mlRecallRtbDone     = false
+    S.mlRecallStartedAt   = 0
     S.mlUnitStanceDone    = setmetatable({}, {__mode = "k"})
     S.mlAdSwitchCd        = setmetatable({}, {__mode = "k"})
     S.mlArtyFireCd        = setmetatable({}, {__mode = "k"})
@@ -39941,7 +40282,7 @@ do
     end)
 
     local function syncGroundMasterFlag744()
-        S.landGroundEnabled = (S.mlShipTransportEnabled == true) or (S.mlLandOpsEnabled == true)
+        S.landGroundEnabled = (S.mlShipTransportEnabled == true) or (S.mlLandOpsEnabled == true) or (S.mlRecallEnabled == true)
     end
     local function getPreset744()
         return D.ML_PRESETS_BY_ID[S.mlGroundPresetId] or D.ML_PRESETS[1]
@@ -39980,6 +40321,7 @@ do
         R.DeployResult     = R.DeployResult     or g("TankStorageRemotes", "DeployResult")
         R.VehicleAdSwitch  = R.VehicleAdSwitch  or g("VehicleAirDefenceRemotes", "Switch")
         R.VehicleJamSwitch = R.VehicleJamSwitch or g("VehicleJammerRemotes", "Switch")
+        R.RecallVehicle    = R.RecallVehicle    or g("TruckRemotes", "RecallVehicle")
         R.PlotInterestCam  = R.PlotInterestCam  or g("PlotInterestRemotes", "CameraPosition")
         R.RemoteViewFocus  = R.RemoteViewFocus  or ReplicatedStorage:FindFirstChild("RemoteViewFocus")
     end
@@ -40713,23 +41055,144 @@ do
     end
 
     local function scanZones744()
+        if type(F.harvestLandCaptureZones) == "function" then pcall(F.harvestLandCaptureZones) end
         local uid, allied = effUid744(), alliedMap744()
         local rss = ReplicatedStorage:FindFirstChild("ResourceSiteStates")
         local zones, byId = {}, {}
-        for _, def in ipairs(D.ML_SITES_744) do
-            local stObj = rss and rss:FindFirstChild(def.id) or nil
-            local oid = tonumber(stObj and stObj:GetAttribute("CaptureOwnerUserId")) or 0
-            local st = tostring((stObj and stObj:GetAttribute("CaptureState")) or "")
-            if st == "" then st = (oid > 0) and "Captured" or "Uncaptured" end
-            local z = {
-                id = def.id, name = def.name, pos = Vector3.new(def.x, def.y, def.z),
-                radius = def.radius, ownerId = oid, state = st,
-                isMine = ((oid == uid or oid == LP.UserId) and st == "Captured"),
-                isAlly = (oid > 0 and allied[oid] == true and st == "Captured"),
-                isContested = (st == "Contested"),
-            }
-            table.insert(zones, z); byId[z.id] = z
+
+        local function isNearExisting744(pos)
+            for _, ex in ipairs(zones) do
+                if distXZ744(ex.pos, pos) < 80 then return true end
+            end
+            return false
         end
+
+        -- Bagian A1: 14 Resource Sites Pure-Lua (D.ML_SITES_744)
+        for _, def in ipairs(D.ML_SITES_744) do
+            if not F.isRigZoneIdOrName(def.id, def.name) then
+                local stObj = rss and rss:FindFirstChild(def.id) or nil
+                local oid = tonumber(stObj and stObj:GetAttribute("CaptureOwnerUserId")) or 0
+                local st = tostring((stObj and stObj:GetAttribute("CaptureState")) or "")
+                if st == "" then st = (oid > 0) and "Captured" or "Uncaptured" end
+                local z = {
+                    id = def.id, name = def.name, pos = Vector3.new(def.x, def.y, def.z),
+                    radius = def.radius, ownerId = oid, state = st,
+                    isMine = ((oid == uid or oid == LP.UserId) and st == "Captured"),
+                    isAlly = (oid > 0 and allied[oid] == true and st == "Captured"),
+                    isContested = (st == "Contested"),
+                }
+                table.insert(zones, z); byId[z.id] = z
+            end
+        end
+
+        -- Bagian A2: Tambahan site aktif dari R.ResourceSiteCatalog.Sites jika ada (non-Rig)
+        local catSites = (R.ResourceSiteCatalog and type(R.ResourceSiteCatalog.Sites) == "table") and R.ResourceSiteCatalog.Sites or nil
+        if catSites then
+            for _, s in ipairs(catSites) do
+                if s.enabled ~= false and s.id and s.x and s.z and (not byId[s.id]) and (not F.isRigZoneIdOrName(s.id, s.name)) then
+                    local pos = Vector3.new(s.x, tonumber(s.y) or 0, s.z)
+                    if pos.X >= -2800 and pos.X <= 2400 and pos.Z >= -1700 and pos.Z <= 3700
+                        and (not inAnyPlot744(pos)) and (not isNearExisting744(pos)) then
+                        local stObj = rss and rss:FindFirstChild(s.id) or nil
+                        local oid = tonumber(stObj and stObj:GetAttribute("CaptureOwnerUserId")) or 0
+                        local st = tostring((stObj and stObj:GetAttribute("CaptureState")) or "")
+                        if st == "" then st = (oid > 0) and "Captured" or "Uncaptured" end
+                        local rad = math.clamp(tonumber(s.radius) or 40, 35, 95)
+                        local z = {
+                            id = s.id, name = tostring(s.name or s.id), pos = pos,
+                            radius = rad, ownerId = oid, state = st,
+                            isMine = ((oid == uid or oid == LP.UserId) and st == "Captured"),
+                            isAlly = (oid > 0 and allied[oid] == true and st == "Captured"),
+                            isContested = (st == "Contested"),
+                        }
+                        table.insert(zones, z); byId[z.id] = z
+                        D.ML_SITES_BY_ID[z.id] = {id = z.id, name = z.name, x = pos.X, y = pos.Y, z = pos.Z, radius = rad}
+                    end
+                end
+            end
+        end
+
+        -- Bagian B: Semua CaptureZone Darat non-Rig (live Workspace.CaptureZones + CollectionService + D.landZonePosCache, dedup < 80 stud)
+        local liveById = {}
+        local czFolder = Workspace:FindFirstChild("CaptureZones")
+        if czFolder then
+            for _, inst in ipairs(czFolder:GetChildren()) do
+                if inst and inst.Parent then liveById[inst.Name] = inst end
+            end
+        end
+        local okT, tagged = pcall(function() return CollectionService:GetTagged("CaptureZone") end)
+        if okT and type(tagged) == "table" then
+            for _, inst in ipairs(tagged) do
+                if inst and inst.Parent and (not liveById[inst.Name]) then liveById[inst.Name] = inst end
+            end
+        end
+
+        local candList, candSeen = {}, {}
+        local function addCandId(id)
+            if type(id) == "string" and id ~= "" and (not candSeen[id]) and (not byId[id]) then
+                candSeen[id] = true
+                table.insert(candList, id)
+            end
+        end
+        for id in pairs(D.LAND_ZONE_NAMES or {}) do addCandId(id) end
+        for id in pairs(liveById) do addCandId(id) end
+        for id in pairs(D.landZonePosCache or {}) do addCandId(id) end
+        table.sort(candList)
+
+        for _, id in ipairs(candList) do
+            local inst = liveById[id]
+            local cRec = D.landZonePosCache and D.landZonePosCache[id]
+            local nm = (D.LAND_ZONE_NAMES and D.LAND_ZONE_NAMES[id])
+                or (inst and tostring(inst:GetAttribute("ZoneName") or id))
+                or (cRec and cRec.name) or id
+            if not F.isRigZoneIdOrName(id, nm) then
+                local pos, rad = nil, (cRec and tonumber(cRec.radius)) or 45
+                if inst and inst.Parent then
+                    if inst:IsA("BasePart") then
+                        pos = inst.Position
+                        rad = math.max(inst.Size.X, inst.Size.Z) * 0.5
+                    elseif inst:IsA("Model") then
+                        local okB, cf, sz = pcall(function() return inst:GetBoundingBox() end)
+                        if okB and typeof(cf) == "CFrame" then
+                            pos = cf.Position
+                            if typeof(sz) == "Vector3" then rad = math.max(sz.X, sz.Z) * 0.5 end
+                        end
+                    end
+                    local aRad = tonumber(inst:GetAttribute("CaptureRadius")) or tonumber(inst:GetAttribute("Radius"))
+                    if aRad and aRad > 0 then rad = aRad end
+                end
+                if (not pos) and type(cRec) == "table" and typeof(cRec.pos) == "Vector3" then
+                    pos = cRec.pos
+                end
+                if pos and pos.X >= -2800 and pos.X <= 2400 and pos.Z >= -1700 and pos.Z <= 3700
+                    and (not inAnyPlot744(pos)) and (not isNearExisting744(pos)) then
+                    local stObj = rss and rss:FindFirstChild(id) or nil
+                    local oid = (inst and tonumber(inst:GetAttribute("CaptureOwnerUserId")))
+                        or (stObj and tonumber(stObj:GetAttribute("CaptureOwnerUserId")))
+                        or (cRec and tonumber(cRec.ownerId)) or 0
+                    local st = (inst and tostring(inst:GetAttribute("CaptureState") or "")) or ""
+                    if st == "" and stObj then st = tostring(stObj:GetAttribute("CaptureState") or "") end
+                    if st == "" and cRec then st = tostring(cRec.state or "") end
+                    if st == "" then st = (oid > 0) and "Captured" or "Uncaptured" end
+                    rad = math.clamp(tonumber(rad) or 45, 35, 95)
+                    local z = {
+                        id = id, name = nm, pos = pos,
+                        radius = rad, ownerId = oid, state = st,
+                        isMine = ((oid == uid or oid == LP.UserId) and st == "Captured"),
+                        isAlly = (oid > 0 and allied[oid] == true and st == "Captured"),
+                        isContested = (st == "Contested"),
+                        isLandZone = true,
+                    }
+                    table.insert(zones, z); byId[z.id] = z
+                    D.ML_SITES_BY_ID[z.id] = {
+                        id = z.id, name = z.name,
+                        x = pos.X, y = pos.Y, z = pos.Z,
+                        radius = rad, isLandZone = true,
+                    }
+                end
+            end
+        end
+
         S.mlLastZonesCache = zones
         return zones, byId
     end
@@ -40843,9 +41306,17 @@ do
             return true
         end
         local nearSites = {}
-        for _, s in ipairs(D.ML_SITES_744) do
-            local sp = Vector3.new(s.x, s.y, s.z)
-            table.insert(nearSites, {s = s, pos = sp, d = distXZ744(plotPos, sp)})
+        local allZ = scanZones744()
+        if allZ and #allZ > 0 then
+            for _, z in ipairs(allZ) do
+                local sRec = D.ML_SITES_BY_ID[z.id] or {id = z.id, name = z.name, x = z.pos.X, y = z.pos.Y, z = z.pos.Z, radius = z.radius}
+                table.insert(nearSites, {s = sRec, pos = z.pos, d = distXZ744(plotPos, z.pos)})
+            end
+        else
+            for _, s in ipairs(D.ML_SITES_744) do
+                local sp = Vector3.new(s.x, s.y, s.z)
+                table.insert(nearSites, {s = s, pos = sp, d = distXZ744(plotPos, sp)})
+            end
         end
         table.sort(nearSites, function(a, b) return a.d < b.d end)
         local primaryList = nearSites
@@ -40974,9 +41445,17 @@ do
                     end
                 else
                     local nearSites = {}
-                    for _, s in ipairs(D.ML_SITES_744) do
-                        local sp = Vector3.new(s.x, s.y, s.z)
-                        table.insert(nearSites, {s = s, pos = sp, d = distXZ744(plotPos, sp)})
+                    local allZ = scanZones744()
+                    if allZ and #allZ > 0 then
+                        for _, z in ipairs(allZ) do
+                            local sRec = D.ML_SITES_BY_ID[z.id] or {id = z.id, name = z.name, x = z.pos.X, y = z.pos.Y, z = z.pos.Z, radius = z.radius}
+                            table.insert(nearSites, {s = sRec, pos = z.pos, d = distXZ744(plotPos, z.pos)})
+                        end
+                    else
+                        for _, s in ipairs(D.ML_SITES_744) do
+                            local sp = Vector3.new(s.x, s.y, s.z)
+                            table.insert(nearSites, {s = s, pos = sp, d = distXZ744(plotPos, sp)})
+                        end
                     end
                     table.sort(nearSites, function(a, b) return a.d < b.d end)
                     local primaryList = nearSites
@@ -42184,6 +42663,135 @@ do
     end
 
     -- ========================================================================
+    -- 5B. CELL-SWEEP HELPER & RECALL REVERSE SHUTTLE ENGINE
+    -- ========================================================================
+    local function getZoneSweepPoint744(z, stepIdx)
+        local r = math.clamp(tonumber(z.radius) or 40, 24, 75)
+        local ringCount = (r >= 50) and 6 or 4
+        local totalPts = ringCount + 1
+        local idx = ((stepIdx - 1) % totalPts) + 1
+        local cx, cz = z.pos.X, z.pos.Z
+        local centerPt = Vector3.new(cx, groundY744(cx, cz, z.pos.Y), cz)
+        if idx == 1 then
+            return centerPt, totalPts
+        end
+        local ang = ((idx - 2) / ringCount) * math.pi * 2 + 0.35
+        local ringR = r * 0.68
+        local gx, gz = cx + math.cos(ang) * ringR, cz + math.sin(ang) * ringR
+        local isDry, hy = probeTerrain744(gx, gz, false)
+        if isDry then
+            return Vector3.new(gx, hy, gz), totalPts
+        end
+        local innerR = ringR * 0.42
+        local ix, iz = cx + math.cos(ang) * innerR, cz + math.sin(ang) * innerR
+        local isDry2, hy2 = probeTerrain744(ix, iz, false)
+        if isDry2 then
+            return Vector3.new(ix, hy2, iz), totalPts
+        end
+        return centerPt, totalPts
+    end
+
+    local function tickRecallMainland744()
+        local now = os.clock()
+        local uid = effUid744()
+        ensureRemotes744()
+
+        -- Pastikan semua kapal transport di luar port langsung RTB 1x
+        if not S.mlRecallRtbDone then
+            S.mlRecallRtbDone = true
+            recallAllTransportShips744()
+        end
+
+        if not R.RecallVehicle then
+            S.mlStats.phase, S.mlStats.target, S.mlStats.shipPhaseTxt = "RECALL", "ERR Remote", "RTB"
+            S.landGroundPhase, S.landGroundTargetName, S.landGroundTargetPos = "RECALL", "ERR Remote", nil
+            setMlStatus744("[RECALL N] ERR: TruckRemotes.RecallVehicle tidak ditemukan!", C.bad)
+            return
+        end
+
+        -- Pindai HANYA Workspace.MilitaryTrucks milik sendiri di luar Plot sendiri (0% sentuh Infantry)
+        local totalOutside, recallingCnt, batch = 0, 0, {}
+        local mt = Workspace:FindFirstChild("MilitaryTrucks")
+        if mt then
+            for _, m in ipairs(mt:GetChildren()) do
+                if m:IsA("Model") and m.Parent == mt and m:GetAttribute("Destroyed") ~= true then
+                    local own = tonumber(m:GetAttribute("OwnerUserId")) or 0
+                    if own == uid or own == LP.UserId then
+                        local pos = posOf744(m)
+                        if pos and (not isInOwnPlot744(pos)) then
+                            totalOutside = totalOutside + 1
+                            if m:GetAttribute("Recalling") == true then
+                                recallingCnt = recallingCnt + 1
+                            elseif m:GetAttribute("CargoSquadId") == nil
+                                and m:GetAttribute("LandingHeld") ~= true
+                                and m:GetAttribute("InWellDeck") ~= true
+                                and now >= (S.mlRecallStoreCd[m] or 0) then
+                                table.insert(batch, m)
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
+        -- Kirim Instant Key-N Recall dalam potongan aman maks 15 model per FireServer
+        local sentNow = 0
+        for i = 1, #batch, 15 do
+            local chunk = {}
+            for j = i, math.min(i + 14, #batch) do
+                local m = batch[j]
+                if m and m.Parent == mt then
+                    table.insert(chunk, m)
+                    S.mlRecallStoreCd[m] = now + 4.5
+                end
+            end
+            if #chunk > 0 then
+                local okR, errR = pcall(function() R.RecallVehicle:FireServer(chunk) end)
+                if okR then
+                    sentNow = sentNow + #chunk
+                else
+                    warn("[BNC_ML] RecallVehicleErr:", errR)
+                end
+            end
+        end
+
+        -- Cek selesai otomatis (tahan StreamingEnabled bila kamera jauh dari Mainland)
+        local _, seenVeh = countSeenByKind744()
+        local cam = Workspace.CurrentCamera
+        local camPos = cam and cam.CFrame.Position or nil
+        local camInMainland = (camPos ~= nil) and isAtMainlandBox744(camPos)
+        if totalOutside == 0 and (seenVeh == 0 or camInMainland or (now - (S.mlRecallStartedAt or 0)) >= 16.0) then
+            for k, rec in pairs(S.mlSeenUids) do
+                if (type(rec) == "table" and rec.kind == "veh") or string.sub(tostring(k), 1, 2) == "v_" then
+                    S.mlSeenUids[k] = nil
+                end
+            end
+            S.mlRecallEnabled = false
+            S.mlRecallRtbDone = false
+            syncGroundMasterFlag744()
+            S.mlStats.mlLiveVeh, S.mlStats.guards, S.mlStats.strike = 0, 0, 0
+            S.mlStats.phase, S.mlStats.target, S.mlStats.shipPhaseTxt = "OFF", "Selesai", "RTB"
+            S.landGroundPhase, S.landGroundTargetName, S.landGroundTargetPos = "IDLE", "Selesai", nil
+            setMlStatus744("RECALL [N] SELESAI! Semua kendaraan Mainland sudah ditarik pulang!", C.good)
+            setMlLog744("Recall [N] selesai: 0 kendaraan tersisa di Mainland.")
+            F.markDirty("land"); F.markDirty("quick")
+            pcall(F.renderMainlandGroundV83, true)
+            pcall(F.updateHeaderAndIndicators)
+            return
+        end
+
+        local remDisp = math.max(totalOutside, seenVeh)
+        S.mlStats.mlLiveVeh = totalOutside
+        S.mlStats.guards, S.mlStats.strike = 0, remDisp
+        S.mlStats.phase, S.mlStats.target, S.mlStats.shipPhaseTxt = "RECALL", "Recall [N] (" .. remDisp .. ")", "RTB"
+        S.landGroundPhase, S.landGroundTargetName, S.landGroundTargetPos = "RECALL", "Recall [N]", nil
+        setMlStatus744(string.format("[RECALL N] Mengirim: %d | Returning: %d | Sisa Mainland: %d", sentNow, recallingCnt, remDisp), C.warn)
+        if sentNow > 0 then
+            setMlLog744(string.format("Recall [N] FireServer -> %d unit | Returning: %d | Sisa: %d", sentNow, recallingCnt, remDisp))
+        end
+    end
+
+    -- ========================================================================
     -- 6. ENGINE TICK UTAMA (F.runMainlandGroundV83Tick)
     -- ========================================================================
     function F.runMainlandGroundV83Tick()
@@ -42299,6 +42907,7 @@ do
         end
         local wantMicroStream = (S.mlLandOpsEnabled and ((S.mlTrackedTotal > vehs.mlLiveAll + 2) or (vehs.mlLiveVeh == 0) or (S.mlDropMode == "player_plot") or #unclaimed > 0))
             or (S.mlShipTransportEnabled and (S.mlTrackedTotal > vehs.mlLiveAll + 2))
+            or (S.mlRecallEnabled and ((S.mlTrackedTotal > vehs.mlLiveAll) or (vehs.mlLiveVeh == 0)))
         if (not camInTarget) and wantMicroStream
             and (not S.mlStreamBusy) and (not S.mlDropStreamBusy) and (not S.mlStartupSweepBusy)
             and (not isOtherStreamBusy744()) and (now - (S.mlDropStreamLastAt or 0)) >= 12.0 then
@@ -42326,7 +42935,11 @@ do
             end
         end
 
-        -- BLOK A: TRANSPORT KAPAL (Deploy + Kirim + Auto-Pause 60/60)
+        -- BLOK A: TRANSPORT KAPAL (Deploy + Kirim + Auto-Pause 60/60) / MODE RECALL [N]
+        if S.mlRecallEnabled then
+            tickRecallMainland744()
+            return
+        end
         local moveOrders = {}
         if S.mlShipTransportEnabled then
             if S.mlTrackedTotal >= D.ML_MAINLAND_CAP then
@@ -42573,6 +43186,7 @@ do
                 S.mlZoneGuard[zId], S.mlGuardGhost[zId] = nil, nil
             elseif u then
                 reservedGuards[gM] = z; guardCount = guardCount + 1
+                S.mlUnitSweep[gM] = nil
                 S.mlGuardGhost[zId] = {uid = u.uid, at = now}
             else
                 if gM and gM:GetAttribute("Destroyed") == true then S.mlGuardGhost[zId] = nil end
@@ -42587,6 +43201,7 @@ do
                 local u = uidToUnit[gh.uid]
                 if not reservedGuards[u.model] then
                     S.mlZoneGuard[zId] = u.model
+                    S.mlUnitSweep[u.model] = nil
                     reservedGuards[u.model] = z; guardCount = guardCount + 1; gh.at = now
                 end
             end
@@ -42605,6 +43220,7 @@ do
                 end
                 if bestU then
                     S.mlZoneGuard[z.id] = bestU.model
+                    S.mlUnitSweep[bestU.model] = nil
                     S.mlGuardGhost[z.id] = {uid = bestU.uid, at = now}
                     reservedGuards[bestU.model] = z; guardCount = guardCount + 1
                 end
@@ -42618,7 +43234,7 @@ do
         end
         setAggressive744(allModels)
 
-        local strikeCenter, targetPos, targetRad = nil, nil, 40
+        local strikeCenter, targetPos, targetRad, targetZone = nil, nil, 40, nil
         targetName, phase = "-", "HOLD"
         if #freeUnits > 0 then
             local cx, cz = 0, 0
@@ -42639,7 +43255,7 @@ do
                     end
                 end
                 if bestZ then
-                    targetPos, targetName, targetRad, phase = bestZ.pos, bestZ.name, bestZ.radius, bestZ.isContested and "CONTEST" or "CONQUEST"
+                    targetPos, targetName, targetRad, targetZone, phase = bestZ.pos, bestZ.name, bestZ.radius, bestZ, bestZ.isContested and "CONTEST" or "CONQUEST"
                     local nearE, nearED = nil, 185
                     for _, e in ipairs(enemies) do
                         local md = math.min(distXZ744(e.pos, bestZ.pos), distXZ744(e.pos, strikeCenter))
@@ -42656,8 +43272,29 @@ do
                     if d < bestD then bestD, bestE = d, e end
                 end
                 if bestE then targetPos, targetName, phase = bestE.pos, "Sapu: " .. bestE.name, "SWEEP" end
+            elseif #zones > 0 then
+                local pIdx = ((S.mlPatrolIdx or 1) - 1) % #zones + 1
+                local pZone = zones[pIdx]
+                if (S.mlPatrolAt or 0) <= 0 then S.mlPatrolAt = now end
+                local nearP = (pZone ~= nil) and (distXZ744(strikeCenter, pZone.pos) <= 45)
+                if (not nearP) and pZone then
+                    for _, fu in ipairs(freeUnits) do
+                        if distXZ744(fu.pos, pZone.pos) <= 45 then nearP = true; break end
+                    end
+                end
+                if (nearP and (now - (S.mlPatrolAt or 0)) >= 3.0) or ((now - (S.mlPatrolAt or 0)) >= 18.0) then
+                    pIdx = (pIdx % #zones) + 1
+                    S.mlPatrolIdx = pIdx
+                    S.mlPatrolAt = now
+                    pZone = zones[pIdx]
+                end
+                if pZone then
+                    phase, targetPos, targetRad, targetName = "PATROL", pZone.pos, pZone.radius, "Patroli: " .. pZone.name
+                else
+                    phase, targetName = "100% AMAN", "Semua " .. tostring(#zones) .. " Zona Darat Captured"
+                end
             else
-                phase, targetName = "100% AMAN", "Semua 14 Site Captured"
+                phase, targetName = "100% AMAN", "Semua " .. tostring(#zones) .. " Zona Darat Captured"
             end
         else
             phase = S.mlShippingPaused and "GUARDING" or ((cargoTotal > 0) and "SAIL_LAND" or ((#combat == 0) and "WAIT_DROP" or "GUARDING"))
@@ -42754,27 +43391,55 @@ do
                 if bIdx then
                     local ch = table.remove(freeUnits, bIdx)
                     S.mlZoneGuard[z.id] = ch.model
+                    S.mlUnitSweep[ch.model] = nil
                     S.mlGuardGhost[z.id] = {uid = ch.uid, at = now}
                     reservedGuards[ch.model] = z; guardCount = guardCount + 1
-                    if not busyFiringSet[ch.model] then
-                        queueSmartMove744(moveOrders, ch.model, ch.pos, Vector3.new(z.pos.X, groundY744(z.pos.X, z.pos.Z, z.pos.Y), z.pos.Z), math.min(z.radius * 0.5, 20), 25, 6.0)
+                    local guardRad = math.min(z.radius * 0.55, 22)
+                    if (not busyFiringSet[ch.model]) and distXZ744(ch.pos, z.pos) > guardRad then
+                        queueSmartMove744(moveOrders, ch.model, ch.pos, Vector3.new(z.pos.X, groundY744(z.pos.X, z.pos.Z, z.pos.Y), z.pos.Z), guardRad, 25, 6.0)
                     end
                 end
             end
         end
         for gM, z in pairs(reservedGuards) do
+            S.mlUnitSweep[gM] = nil
             local u = cSet[gM]
             if u and (not busyFiringSet[gM]) then
-                queueSmartMove744(moveOrders, gM, u.pos, Vector3.new(z.pos.X, groundY744(z.pos.X, z.pos.Z, z.pos.Y), z.pos.Z), math.min(z.radius * 0.55, 22), 28, 6.5)
+                local guardRad = math.min(z.radius * 0.55, 22)
+                if distXZ744(u.pos, z.pos) > guardRad then
+                    queueSmartMove744(moveOrders, gM, u.pos, Vector3.new(z.pos.X, groundY744(z.pos.X, z.pos.Z, z.pos.Y), z.pos.Z), guardRad, 28, 6.5)
+                end
             end
         end
         if #freeUnits > 0 and targetPos then
+            local isCapturePhase = (phase == "CONQUEST" or phase == "CONTEST") and (targetZone ~= nil) and (not (targetZone.isMine and (not targetZone.isContested)))
+            local rZ = isCapturePhase and math.clamp(tonumber(targetZone.radius) or 40, 24, 75) or 40
+            local totalPts = ((rZ >= 50) and 6 or 4) + 1
+            local zoneRad = isCapturePhase and (tonumber(targetZone.radius) or 40) or 40
             local gy, maxSp = groundY744(targetPos.X, targetPos.Z, targetPos.Y), math.min(targetRad * 0.78, 36)
             for idx, u in ipairs(freeUnits) do
                 if not busyFiringSet[u.model] then
-                    local sp = (idx == 1) and 0 or math.min(10 + math.sqrt(idx - 1) * 7.5, maxSp)
-                    local ang = (idx - 1) * 2.3999632
-                    queueSmartMove744(moveOrders, u.model, u.pos, Vector3.new(targetPos.X + math.cos(ang) * sp, gy, targetPos.Z + math.sin(ang) * sp), 18, 42, 6.5)
+                    if (not isCapturePhase) or distXZ744(u.pos, targetZone.pos) > (zoneRad + 15) then
+                        -- KONDISI A: masih di luar zona / bukan fase capture -> hapus sweep & jalan lurus normal
+                        S.mlUnitSweep[u.model] = nil
+                        local sp = (idx == 1) and 0 or math.min(10 + math.sqrt(idx - 1) * 7.5, maxSp)
+                        local ang = (idx - 1) * 2.3999632
+                        queueSmartMove744(moveOrders, u.model, u.pos, Vector3.new(targetPos.X + math.cos(ang) * sp, gy, targetPos.Z + math.sin(ang) * sp), 18, 42, 6.5)
+                    else
+                        -- KONDISI B: sudah masuk di dalam zona -> aktifkan Cell-Sweep keliling
+                        local sw = S.mlUnitSweep[u.model]
+                        if (not sw) or sw.zoneId ~= targetZone.id then
+                            local startIdx = ((idx - 1) % totalPts) + 1
+                            local pt = getZoneSweepPoint744(targetZone, startIdx)
+                            sw = {zoneId = targetZone.id, idx = startIdx, pt = pt, lastAdvanceAt = now}
+                            S.mlUnitSweep[u.model] = sw
+                        elseif distXZ744(u.pos, sw.pt) <= 14 or (now - (sw.lastAdvanceAt or 0)) >= 2.6 then
+                            sw.idx = (sw.idx % totalPts) + 1
+                            sw.pt = getZoneSweepPoint744(targetZone, sw.idx)
+                            sw.lastAdvanceAt = now
+                        end
+                        queueSmartMove744(moveOrders, u.model, u.pos, sw.pt, 10, 14, 3.5)
+                    end
                 end
             end
         end
@@ -43009,7 +43674,7 @@ do
 
         addOpt(
             "Mainland: Auto (Terdekat Plot Sendiri)",
-            "Scan pantai Mainland terdekat + Conquest Cascade 14 Site",
+            "Scan pantai Mainland terdekat + Conquest Cascade Semua Zona Darat",
             C.cyan, (S.mlDropMode == "auto_mainland"),
             function() setDropTarget744("auto_mainland", "") end
         )
@@ -43037,12 +43702,14 @@ do
         end
 
         addOpt(
-            "Mainland: Pilih dari Daftar 14 Site di bawah",
-            "Klik tombol [Land] pada salah satu baris 14 Site Mainland",
+            "Mainland: Pilih dari Daftar Semua Zona Darat (Tanpa Rig)",
+            "Klik tombol [Land] pada salah satu baris Zona Darat Mainland di bawah",
             C.good, (S.mlDropMode == "site_mainland"),
             function()
                 if S.mlDropMode ~= "site_mainland" then
-                    local pickId = (S.mlTargetSiteId ~= "" and D.ML_SITES_BY_ID[S.mlTargetSiteId]) and S.mlTargetSiteId or D.ML_SITES_744[1].id
+                    local curZ = S.mlLastZonesCache or scanZones744()
+                    local firstId = (curZ and curZ[1] and curZ[1].id) or D.ML_SITES_744[1].id
+                    local pickId = (S.mlTargetSiteId ~= "" and D.ML_SITES_BY_ID[S.mlTargetSiteId]) and S.mlTargetSiteId or firstId
                     setDropTarget744("site_mainland", pickId)
                 else
                     setDropMenuOpen744(false)
@@ -43116,6 +43783,10 @@ do
         setDropdownOpen744(false)
         setDropMenuOpen744(false)
         S.mlShipTransportEnabled = not S.mlShipTransportEnabled
+        if S.mlShipTransportEnabled then
+            S.mlRecallEnabled = false
+            S.mlRecallRtbDone = false
+        end
         syncGroundMasterFlag744()
         S.mlShippingPaused, S.mlServerCapPaused, S.mlServerCapLostCnt, S.mlShipPauseReason, S.mlActiveLoader = false, false, 0, "", nil
         table.clear(S.mlPendingDrops); table.clear(S.mlRecentNewUids)
@@ -43130,7 +43801,7 @@ do
             else
                 setMlStatus744("Transport Kapal DIMATIKAN (semua kapal sudah di port).", C.muted)
             end
-            if not S.mlLandOpsEnabled then
+            if not S.landGroundEnabled then
                 S.mlDropWaveSeq = (S.mlDropWaveSeq or 0) + 1
                 S.mlStreamEpoch = (S.mlStreamEpoch or 0) + 1
                 S.mlStartupSweepBusy = false
@@ -43163,14 +43834,20 @@ do
         setDropdownOpen744(false)
         setDropMenuOpen744(false)
         S.mlLandOpsEnabled = not S.mlLandOpsEnabled
+        if S.mlLandOpsEnabled then
+            S.mlRecallEnabled = false
+            S.mlRecallRtbDone = false
+        end
         syncGroundMasterFlag744()
         table.clear(S.mlZoneGuard); table.clear(S.mlGuardGhost); table.clear(S.mlSeenSiteAt)
         for k in pairs(S.mlUnitNav) do S.mlUnitNav[k] = nil end
+        for k in pairs(S.mlUnitSweep) do S.mlUnitSweep[k] = nil end
+        S.mlPatrolIdx, S.mlPatrolAt = 1, 0
         for k in pairs(S.mlFreshDrop) do S.mlFreshDrop[k] = nil end
 
         if not S.mlLandOpsEnabled then
             S.mlStartupSweepBusy = false
-            if not S.mlShipTransportEnabled then
+            if not S.landGroundEnabled then
                 S.mlDropWaveSeq = (S.mlDropWaveSeq or 0) + 1
                 S.mlStreamEpoch = (S.mlStreamEpoch or 0) + 1
                 S.landGroundPhase = "IDLE"
@@ -43202,6 +43879,45 @@ do
         pcall(F.updateHeaderAndIndicators)
     end
 
+    local function toggleRecall744()
+        setDropdownOpen744(false)
+        setDropMenuOpen744(false)
+        S.mlRecallEnabled = not S.mlRecallEnabled
+        table.clear(S.mlZoneGuard); table.clear(S.mlGuardGhost); table.clear(S.mlSeenSiteAt)
+        for k in pairs(S.mlUnitSweep) do S.mlUnitSweep[k] = nil end
+        S.mlPatrolIdx, S.mlPatrolAt = 1, 0
+        for k in pairs(S.mlUnitNav) do S.mlUnitNav[k] = nil end
+        for k in pairs(S.mlFreshDrop) do S.mlFreshDrop[k] = nil end
+        for k in pairs(S.mlRecallStoreCd) do S.mlRecallStoreCd[k] = nil end
+
+        if S.mlRecallEnabled then
+            S.mlShipTransportEnabled = false
+            S.mlLandOpsEnabled = false
+            S.mlShippingPaused = false
+            S.mlActiveLoader = nil
+            S.mlRecallRtbDone = true
+            S.mlRecallStartedAt = os.clock()
+            syncGroundMasterFlag744()
+            S.mlDropStreamLastAt = 0
+            ensureDualWatchers744()
+            recallAllTransportShips744()
+            tickRecallMainland744()
+        else
+            S.mlRecallRtbDone = false
+            syncGroundMasterFlag744()
+            S.mlDropWaveSeq = (S.mlDropWaveSeq or 0) + 1
+            S.mlStreamEpoch = (S.mlStreamEpoch or 0) + 1
+            if not S.landGroundEnabled then
+                S.landGroundPhase = "IDLE"
+                restoreCamStream744()
+            end
+            setMlStatus744("Recall [N] DIMATIKAN.", C.muted)
+        end
+        F.markDirty("land"); F.markDirty("quick")
+        pcall(F.renderMainlandGroundV83, true)
+        pcall(F.updateHeaderAndIndicators)
+    end
+
     local function bindControls744()
         if S.mlControlsBoundSeq == S.runSeq then return end
         if not (UI.mlShipBtn and UI.mlLandBtn and UI.mlPresetBtn) then return end
@@ -43209,6 +43925,9 @@ do
         populatePresetMenu744()
         F.trackConn(UI.mlShipBtn.MouseButton1Click:Connect(toggleShipTransport744))
         F.trackConn(UI.mlLandBtn.MouseButton1Click:Connect(toggleLandOps744))
+        if UI.mlRecallBtn then
+            F.trackConn(UI.mlRecallBtn.MouseButton1Click:Connect(toggleRecall744))
+        end
         F.trackConn(UI.mlPresetBtn.MouseButton1Click:Connect(function()
             setDropdownOpen744(not S.mlPresetOpen)
         end))
@@ -43336,27 +44055,39 @@ do
 
         pcall(function()
             if S.mlShipTransportEnabled and S.mlShippingPaused then
-                UI.mlShipBtn.Text = string.format("Transport: PAUSED (%d/%d)", tot, D.ML_MAINLAND_CAP)
+                UI.mlShipBtn.Text = string.format("Transport: PAUSE (%d/%d)", tot, D.ML_MAINLAND_CAP)
                 UI.mlShipBtn.BackgroundColor3 = C.warn
                 if UI.mlShipStroke then UI.mlShipStroke.Color = C.warn end
             elseif S.mlShipTransportEnabled then
-                UI.mlShipBtn.Text = string.format("Transport Kapal: ON (%d/%d)", tot, D.ML_MAINLAND_CAP)
+                UI.mlShipBtn.Text = string.format("Transport: ON (%d/%d)", tot, D.ML_MAINLAND_CAP)
                 UI.mlShipBtn.BackgroundColor3 = C.cyan
                 if UI.mlShipStroke then UI.mlShipStroke.Color = C.cyan end
             else
-                UI.mlShipBtn.Text = "Transport Kapal: OFF"
+                UI.mlShipBtn.Text = "Transport: OFF"
                 UI.mlShipBtn.BackgroundColor3 = C.cardAlt
                 if UI.mlShipStroke then UI.mlShipStroke.Color = C.border end
             end
 
             if S.mlLandOpsEnabled then
-                UI.mlLandBtn.Text = string.format("Pasukan Mainland: ON (Veh:%d)", vCnt)
+                UI.mlLandBtn.Text = string.format("Pasukan: ON (V:%d)", vCnt)
                 UI.mlLandBtn.BackgroundColor3 = C.good
                 if UI.mlLandStroke then UI.mlLandStroke.Color = C.good end
             else
-                UI.mlLandBtn.Text = "Pasukan Mainland: OFF"
+                UI.mlLandBtn.Text = "Pasukan: OFF"
                 UI.mlLandBtn.BackgroundColor3 = C.cardAlt
                 if UI.mlLandStroke then UI.mlLandStroke.Color = C.border end
+            end
+
+            if UI.mlRecallBtn then
+                if S.mlRecallEnabled then
+                    UI.mlRecallBtn.Text = string.format("Recall [N]: %d", vCnt)
+                    UI.mlRecallBtn.BackgroundColor3 = Color3.fromRGB(234, 88, 12)
+                    if UI.mlRecallStroke then UI.mlRecallStroke.Color = C.warn end
+                else
+                    UI.mlRecallBtn.Text = "Recall [N]"
+                    UI.mlRecallBtn.BackgroundColor3 = Color3.fromRGB(153, 27, 27)
+                    if UI.mlRecallStroke then UI.mlRecallStroke.Color = C.bad end
+                end
             end
 
             if UI.mlPresetBtn then
@@ -43370,7 +44101,7 @@ do
                 end
             end
             if UI.mlSumL1 then
-                UI.mlSumL1.Text = string.format("Mainland: %d/%d (Veh:%d + Inf:%d) | Site: %d/%d | Guard:%d | Serbu:%d | Musuh:%d",
+                UI.mlSumL1.Text = string.format("Mainland: %d/%d (Veh:%d + Inf:%d) | Zona: %d/%d | Guard:%d | Serbu:%d | Musuh:%d",
                     tot, D.ML_MAINLAND_CAP, vCnt, sCnt, st.zonesMine, st.zonesTotal, st.guards, st.strike, st.enemies)
                 UI.mlSumL1.TextColor3 = (tot >= D.ML_MAINLAND_CAP) and C.warn or C.good
             end
@@ -43391,7 +44122,7 @@ do
             local tInfo = getTargetPlotInfo744(S.mlTargetPlotUid)
             local bldgs = (#S.mlTargetBldgCache > 0) and S.mlTargetBldgCache or scanTargetPlotBuildings744(S.mlTargetPlotUid)
             local sigP = {
-                "plot", tostring(S.mlShipTransportEnabled), tostring(S.mlLandOpsEnabled),
+                "plot", tostring(S.mlShipTransportEnabled), tostring(S.mlLandOpsEnabled), tostring(S.mlRecallEnabled),
                 tostring(S.mlTargetPlotUid), tostring(st.enemies), tostring(#bldgs), tostring(st.beachTxt),
             }
             local sig = "gnd83|" .. table.concat(sigP, "|")
@@ -43448,7 +44179,7 @@ do
 
         local zones = S.mlLastZonesCache or scanZones744()
         local sigP = {
-            tostring(S.mlShipTransportEnabled), tostring(S.mlLandOpsEnabled),
+            tostring(S.mlShipTransportEnabled), tostring(S.mlLandOpsEnabled), tostring(S.mlRecallEnabled),
             tostring(S.mlShippingPaused), tostring(tot), tostring(vCnt), tostring(sCnt),
             S.mlGroundPresetId, S.mlDropMode, S.mlTargetSiteId,
         }
@@ -43528,8 +44259,9 @@ do
         local nav = UI.navItems and UI.navItems.land
         if nav and nav.dot and S.landGroundEnabled then
             pcall(function()
-                nav.dot.BackgroundColor3 = (S.mlShipTransportEnabled and S.mlShippingPaused and not S.mlLandOpsEnabled) and C.warn
-                    or (S.mlLandOpsEnabled and C.good or C.cyan)
+                nav.dot.BackgroundColor3 = S.mlRecallEnabled and C.warn
+                    or ((S.mlShipTransportEnabled and S.mlShippingPaused and not S.mlLandOpsEnabled) and C.warn
+                    or (S.mlLandOpsEnabled and C.good or C.cyan))
             end)
         end
         return res
@@ -43537,12 +44269,18 @@ do
 
     local prevStopAll744 = F.stopAllAutos
     function F.stopAllAutos()
-        local wasShipOn = S.mlShipTransportEnabled
+        local wasShipOn = S.mlShipTransportEnabled or S.mlRecallEnabled
         S.mlShipTransportEnabled = false
         S.mlLandOpsEnabled = false
+        S.mlRecallEnabled = false
+        S.mlRecallRtbDone = false
+        S.mlRecallStartedAt = 0
         S.landGroundEnabled = false
         S.mlShippingPaused, S.mlServerCapPaused, S.mlServerCapLostCnt, S.mlShipPauseReason = false, false, 0, ""
         S.mlActiveLoader, S.mlStartupSweepBusy = nil, false
+        S.mlPatrolIdx, S.mlPatrolAt = 1, 0
+        for k in pairs(S.mlUnitSweep) do S.mlUnitSweep[k] = nil end
+        for k in pairs(S.mlRecallStoreCd) do S.mlRecallStoreCd[k] = nil end
         S.mlDropWaveSeq = (S.mlDropWaveSeq or 0) + 1
         S.mlStreamEpoch = (S.mlStreamEpoch or 0) + 1
         S.landGroundPhase = "IDLE"
@@ -43557,6 +44295,9 @@ do
     function F.cleanupAll()
         S.mlShipTransportEnabled = false
         S.mlLandOpsEnabled = false
+        S.mlRecallEnabled = false
+        S.mlRecallRtbDone = false
+        S.mlRecallStartedAt = 0
         S.landGroundEnabled = false
         S.mlDropMenuOpen = false
         table.clear(S.mlTargetBldgCache)
@@ -43569,6 +44310,9 @@ do
         table.clear(S.mlSeenUids); table.clear(S.mlZoneGuard); table.clear(S.mlGuardGhost)
         table.clear(S.mlPendingDrops); table.clear(S.mlRecentNewUids)
         table.clear(S.mlDropBeaches); table.clear(S.mlSeenSiteAt)
+        S.mlPatrolIdx, S.mlPatrolAt = 1, 0
+        for k in pairs(S.mlUnitSweep) do S.mlUnitSweep[k] = nil end
+        for k in pairs(S.mlRecallStoreCd) do S.mlRecallStoreCd[k] = nil end
         if R.RemoteViewFocus then pcall(function() R.RemoteViewFocus:FireServer(nil) end) end
         return prevCleanup744()
     end
@@ -46289,6 +47033,7825 @@ do
     if type(env748) == "table" then env748._BNC_ALLINONE_CLEANUP = F.cleanupAll end
 end
 -- ==================== AKHIR PATCH v7.4.8 (MIL HQ UNLIMITED-SCALE DISPATCHER) ====================
+-- ============================================================================
+-- PATCH v7.4.9: INSTANT RECALL INFANTRY [N] (SUB-TAB HELI TRANSPORT TERPISAH)
+-- Verified PlaceVersion 4064 (MultiSelect:1506-1541):
+--   * Remote: ReplicatedStorage.TruckRemotes.RecallVehicle:FireServer(chunk)
+--   * HANYA me-recall Workspace.Squads (Infantry) di luar Plot sendiri
+--   * 0% menyentuh Workspace.MilitaryTrucks maupun flag Pasukan Darat (S.ml*)
+--   * 0 top-level local baru | 0 require() baru | Pure ASCII | Zero FPS Drop
+-- ============================================================================
+do
+    local Players749 = Players or game:GetService("Players")
+    local LP749      = LocalPlayer or Players749.LocalPlayer
+
+    S.htRecallAllInf = false
+    S.htRecallInfCd  = setmetatable({}, {__mode = "k"})
+    S.ht749BoundSeq  = 0
+    S.htCounts       = S.htCounts or {}
+
+    local function ensureRecallRemote749()
+        if not R.RecallVehicle then
+            local tf = ReplicatedStorage:FindFirstChild("TruckRemotes")
+            R.RecallVehicle = tf and tf:FindFirstChild("RecallVehicle") or nil
+        end
+        return R.RecallVehicle
+    end
+
+    local function getEffUid749()
+        if type(F.getEffectiveOwnerUid) == "function" then
+            local okU, u = pcall(F.getEffectiveOwnerUid)
+            if okU and tonumber(u) then return tonumber(u) end
+        end
+        return (LP749 and (tonumber(LP749:GetAttribute("CoopAs")) or LP749.UserId)) or 0
+    end
+
+    local function distXZ749(a, b)
+        local dx, dz = a.X - b.X, a.Z - b.Z
+        return math.sqrt(dx * dx + dz * dz)
+    end
+
+    local function isInOwnPlot749(pos)
+        if typeof(pos) ~= "Vector3" then return false end
+        local uid = getEffUid749()
+        local lpUid = LP749 and LP749.UserId or 0
+
+        local pf = Workspace:FindFirstChild("Plots")
+        if pf then
+            for _, p in ipairs(pf:GetChildren()) do
+                if p:IsA("BasePart") then
+                    local pOwn = tonumber(p:GetAttribute("OwnerUserId")) or 0
+                    if pOwn == uid or pOwn == lpUid then
+                        local loc = p.CFrame:PointToObjectSpace(pos)
+                        local hs = p.Size * 0.5
+                        if math.abs(loc.X) <= hs.X + 24 and math.abs(loc.Z) <= hs.Z + 24 then
+                            return true
+                        end
+                    end
+                end
+            end
+        end
+
+        if type(F.findEnemyPlot) == "function" then
+            local okP, ep = pcall(F.findEnemyPlot, lpUid)
+            if okP and ep then
+                local ePos = (typeof(ep) == "Instance" and ep:IsA("BasePart")) and ep.Position
+                    or (type(ep) == "table" and ep.pos) or nil
+                if typeof(ePos) == "Vector3" and distXZ749(pos, ePos) <= 520 then
+                    return true
+                end
+            end
+        end
+
+        if LP749 then
+            local ox = tonumber(LP749:GetAttribute("SavedPlotOriginX"))
+            local oz = tonumber(LP749:GetAttribute("SavedPlotOriginZ"))
+            if ox and oz and distXZ749(pos, Vector3.new(ox, 0, oz)) <= 520 then
+                return true
+            end
+        end
+        if uid ~= lpUid and uid > 0 then
+            local hostPlr = Players749:GetPlayerByUserId(uid)
+            if hostPlr then
+                local hx = tonumber(hostPlr:GetAttribute("SavedPlotOriginX"))
+                local hz = tonumber(hostPlr:GetAttribute("SavedPlotOriginZ"))
+                if hx and hz and distXZ749(pos, Vector3.new(hx, 0, hz)) <= 520 then
+                    return true
+                end
+            end
+        end
+
+        return false
+    end
+
+    local function tickRecallInfantry749()
+        local now = os.clock()
+        local uid = getEffUid749()
+        local lpUid = LP749 and LP749.UserId or 0
+        local rem = ensureRecallRemote749()
+
+        local totalOutside, recallingCnt, readyList = 0, 0, {}
+        local sqF = Workspace:FindFirstChild("Squads")
+        if sqF then
+            for _, m in ipairs(sqF:GetChildren()) do
+                if m:IsA("Model") and m.Parent == sqF
+                    and m:GetAttribute("Faction") ~= "Hostile"
+                    and m:GetAttribute("Destroyed") ~= true
+                    and m:GetAttribute("LandingHeld") ~= true
+                    and m:GetAttribute("InWellDeck") ~= true then
+                    local own = tonumber(m:GetAttribute("OwnerUserId")) or 0
+                    if own == uid or own == lpUid then
+                        local okCf, cf = pcall(function() return m:GetPivot() end)
+                        local pos = (okCf and typeof(cf) == "CFrame") and cf.Position or nil
+                        if pos and (not isInOwnPlot749(pos)) then
+                            totalOutside = totalOutside + 1
+                            if m:GetAttribute("Recalling") == true then
+                                recallingCnt = recallingCnt + 1
+                            elseif now >= (S.htRecallInfCd[m] or 0) then
+                                table.insert(readyList, m)
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
+        local sentCnt = 0
+        if not rem then
+            S.htCounts.squadsLand = totalOutside
+            S.htPhase = "RECALL INF [N]"
+            if type(F.setHtStatus) == "function" then
+                F.setHtStatus("[RECALL INF N] ERR: TruckRemotes.RecallVehicle tidak ditemukan!", C.bad)
+            end
+            return
+        end
+
+        for i = 1, #readyList, 15 do
+            local chunk = {}
+            for j = i, math.min(i + 14, #readyList) do
+                local m = readyList[j]
+                if m and m.Parent == sqF then
+                    table.insert(chunk, m)
+                    S.htRecallInfCd[m] = now + 4.5
+                end
+            end
+            if #chunk > 0 then
+                local okR, errR = pcall(function() rem:FireServer(chunk) end)
+                if okR then
+                    sentCnt = sentCnt + #chunk
+                else
+                    warn("[BNC_HeliTrans749] RecallInfErr:", errR)
+                end
+            end
+        end
+
+        S.htCounts.squadsLand = totalOutside
+        if totalOutside == 0 then
+            S.htRecallAllInf = false
+            S.htPhase = "IDLE"
+            if type(F.setHtStatus) == "function" then
+                F.setHtStatus("RECALL INFANTRY [N] SELESAI! Semua squad Mainland sudah pulang!", C.good)
+            end
+            F.markDirty("land"); F.markDirty("quick")
+            pcall(F.renderLand, true)
+            pcall(F.updateHeaderAndIndicators)
+            return
+        end
+
+        S.htPhase = "RECALL INF [N]"
+        if type(F.setHtStatus) == "function" then
+            F.setHtStatus(string.format("[RECALL INF N] Dikirim: %d | Returning: %d | Sisa Mainland: %d", sentCnt, recallingCnt, totalOutside), C.warn)
+        end
+        F.markDirty("land")
+        if S.mainTab == "land" and S.landSubTab == "heli" then
+            pcall(F.renderLand, true)
+        end
+    end
+
+    -- 1. Tata Ulang Row 1 (y=26, h=28) di hCard Sub-Tab Heli Transport (0 Overlap dgn Row 2 v7.4.0)
+    local prevBuildMil2_749 = F.buildPagesMilitary2
+    function F.buildPagesMilitary2()
+        prevBuildMil2_749()
+        if not (UI.htToggleBtn and UI.htCancelBtn) then return end
+        local hCard = UI.htToggleBtn.Parent
+        if not hCard or UI.htRecallInfBtn then return end
+
+        pcall(function()
+            UI.htToggleBtn.Position = UDim2.new(0, 8, 0, 26)
+            UI.htToggleBtn.Size = UDim2.new(0.44, -8, 0, 28)
+            UI.htToggleBtn.TextSize = 10
+            UI.htToggleBtn.TextTruncate = Enum.TextTruncate.AtEnd
+
+            UI.htCancelBtn.Position = UDim2.new(0.44, 2, 0, 26)
+            UI.htCancelBtn.Size = UDim2.new(0.28, -4, 0, 28)
+            UI.htCancelBtn.Text = "Cancel RTB"
+            UI.htCancelBtn.TextSize = 10
+            UI.htCancelBtn.TextTruncate = Enum.TextTruncate.AtEnd
+
+            UI.htRecallInfBtn = F.makeBtn(
+                hCard, "Recall Inf [N]",
+                UDim2.new(0.72, 0, 0, 26), UDim2.new(0.28, -8, 0, 28),
+                Color3.fromRGB(153, 27, 27), 10
+            )
+            UI.htRecallInfBtn.TextTruncate = Enum.TextTruncate.AtEnd
+            UI.htRecallInfStroke = F.addStroke(UI.htRecallInfBtn, C.bad, 1.2, 0.4)
+        end)
+    end
+
+    -- 2. Bind Tombol Recall Inf [N] & Saling Eksklusif dengan UI.htToggleBtn
+    local prevBind749 = F.bindAllTabControls
+    function F.bindAllTabControls()
+        prevBind749()
+        if S.ht749BoundSeq == S.runSeq then return end
+        if not UI.htRecallInfBtn then return end
+        S.ht749BoundSeq = S.runSeq
+
+        F.trackConn(UI.htRecallInfBtn.MouseButton1Click:Connect(function()
+            local nextOn = not S.htRecallAllInf
+            if nextOn then
+                if type(F.cancelHeliTransporterAndReturn) == "function" then
+                    pcall(F.cancelHeliTransporterAndReturn)
+                else
+                    S.htEnabled = false
+                end
+                S.htRecallAllInf = true
+                for k in pairs(S.htRecallInfCd) do S.htRecallInfCd[k] = nil end
+                if type(S.htSquadGuarding) == "table" then
+                    for k in pairs(S.htSquadGuarding) do S.htSquadGuarding[k] = nil end
+                end
+                if type(S.htPrimaryGuard) == "table" then table.clear(S.htPrimaryGuard) end
+                if type(S.htExcessQueue) == "table" then table.clear(S.htExcessQueue) end
+                S.htPhase = "RECALL INF [N]"
+                tickRecallInfantry749()
+            else
+                S.htRecallAllInf = false
+                S.htPhase = "IDLE"
+                if type(F.setHtStatus) == "function" then
+                    F.setHtStatus("Recall Infantry [N] dimatikan.", C.muted)
+                end
+            end
+            F.markDirty("land"); F.markDirty("quick")
+            pcall(F.renderLand, true)
+            pcall(F.updateHeaderAndIndicators)
+        end))
+
+        if UI.htToggleBtn then
+            F.trackConn(UI.htToggleBtn.MouseButton1Click:Connect(function()
+                if S.htEnabled and S.htRecallAllInf then
+                    S.htRecallAllInf = false
+                    for k in pairs(S.htRecallInfCd) do S.htRecallInfCd[k] = nil end
+                    F.markDirty("land"); F.markDirty("quick")
+                    pcall(F.renderLand, true)
+                    pcall(F.updateHeaderAndIndicators)
+                end
+            end))
+        end
+    end
+
+    -- 3. Hook F.tickHeliTransporter (Bypass commandMainlandSquads saat Recall Inf ON)
+    local prevTickHeli749 = F.tickHeliTransporter
+    function F.tickHeliTransporter()
+        if not F.isStillActive() then return end
+        if S.htRecallAllInf then
+            S.htEnabled = false
+            tickRecallInfantry749()
+            return
+        end
+        return prevTickHeli749()
+    end
+
+    -- 4. Hook Cancel, Render, CountAutos, HeaderDot, StopAll & Cleanup
+    local prevCancel749 = F.cancelHeliTransporterAndReturn
+    function F.cancelHeliTransporterAndReturn()
+        S.htRecallAllInf = false
+        for k in pairs(S.htRecallInfCd) do S.htRecallInfCd[k] = nil end
+        return prevCancel749()
+    end
+
+    local prevRenderLand749 = F.renderLand
+    function F.renderLand(force)
+        local res = prevRenderLand749(force)
+        if S.landSubTab == "heli" and UI.htRecallInfBtn then
+            pcall(function()
+                if S.htRecallAllInf then
+                    UI.htRecallInfBtn.Text = string.format("Recall Inf: %d", S.htCounts.squadsLand or 0)
+                    UI.htRecallInfBtn.BackgroundColor3 = Color3.fromRGB(234, 88, 12)
+                    if UI.htRecallInfStroke then UI.htRecallInfStroke.Color = C.warn end
+                else
+                    UI.htRecallInfBtn.Text = "Recall Inf [N]"
+                    UI.htRecallInfBtn.BackgroundColor3 = Color3.fromRGB(153, 27, 27)
+                    if UI.htRecallInfStroke then UI.htRecallInfStroke.Color = C.bad end
+                end
+            end)
+        end
+        return res
+    end
+
+    local prevCountAutos749 = F.countActiveAutos
+    function F.countActiveAutos()
+        local n = prevCountAutos749()
+        if S.htRecallAllInf then n = n + 1 end
+        return n
+    end
+
+    local prevUpdHdr749 = F.updateHeaderAndIndicators
+    function F.updateHeaderAndIndicators(warEnemies, brokenCount)
+        local res = prevUpdHdr749(warEnemies, brokenCount)
+        if S.htRecallAllInf and UI.navItems and UI.navItems.land and UI.navItems.land.dot then
+            pcall(function()
+                UI.navItems.land.dot.BackgroundColor3 = C.warn
+            end)
+        end
+        return res
+    end
+
+    local prevStopAll749 = F.stopAllAutos
+    function F.stopAllAutos()
+        S.htRecallAllInf = false
+        for k in pairs(S.htRecallInfCd) do S.htRecallInfCd[k] = nil end
+        return prevStopAll749()
+    end
+
+    local prevCleanup749 = F.cleanupAll
+    function F.cleanupAll()
+        S.htRecallAllInf = false
+        S.ht749BoundSeq = 0
+        for k in pairs(S.htRecallInfCd) do S.htRecallInfCd[k] = nil end
+        return prevCleanup749()
+    end
+    local env749 = F.getGlobalEnv()
+    if type(env749) == "table" then env749._BNC_ALLINONE_CLEANUP = F.cleanupAll end
+end
+-- ==================== AKHIR PATCH v7.4.9 (INSTANT RECALL INFANTRY [N]) ====================
+-- ============================================================================
+-- PATCH v7.5.0: AIR COMMAND OVERHAUL (SERANGAN UDARA + PATROLI TERPADU + V1.2 SYNC)
+--   * Fix Kritis V1.2: Stop spam "Only a jet takes a loadout." (whitelist 6 jet)
+--   * Support penuh B-52H (preset ALCM/Glide/JDAM + Apron 16 spot hugeSpots 15/16)
+--   * Limit Cap Guard via HeliRemotes.Result (jeda otomatis 45s saat limit udara)
+--   * Multi-Role Air Strike: AutoFire/Intercept/SEAD, E-7 Station, HARM SEAD,
+--     Air-to-Air, Torpedo ASW, Pallet Carrier, B-52H/Standoff/Bomb/Attack/Gun
+--   * Unified Air Patrol: 3 Scope (Mainland+Plot / Mainland / Jaga Plot CAP)
+--   * Firewall Mutlak: 0% sentuh MV22B/SuperStallion/SeahawkUtility & Ship Viper
+--   * 0 top-level local baru | 0 require() baru | Pure ASCII | Zero FPS Drop
+-- ============================================================================
+do
+    local Players750     = Players or game:GetService("Players")
+    local LP750          = LocalPlayer or Players750.LocalPlayer
+    local HttpService750 = HttpService or game:GetService("HttpService")
+
+    local LOADOUT_JETS_750 = {
+        F35B = true, F15E = true, F16V = true, A10 = true, AV8B = true, B52 = true,
+    }
+    local HELI_TRANSPORT_DENY_750 = {
+        MV22B = true, SuperStallion = true, SeahawkUtility = true,
+    }
+    local ATTACK_HELI_KINDS_750 = {
+        Viper = true, SeahawkAttack = true, SeahawkASW = true,
+    }
+    local LOADOUT_CODES_750 = {
+        F35B = true, F15E = true, F16V = true, A10 = true, AV8B = true, B52 = true,
+        F35 = true, F15 = true, F16 = true, AV8 = true,
+    }
+
+    -- Sinkronisasi B-52H & MilitaryApron 16-spot (hugeSpots 15/16)
+    if type(D.AIR_LOADOUT_JETS) == "table" then
+        local hasB52 = false
+        for _, k in ipairs(D.AIR_LOADOUT_JETS) do
+            if k == "B52" then hasB52 = true; break end
+        end
+        if not hasB52 then table.insert(D.AIR_LOADOUT_JETS, "B52") end
+    end
+    if type(D.AIR_CURATED_PRESETS) == "table" then
+        D.AIR_CURATED_PRESETS.B52 = {
+            best = {
+                [71]="ALCM",[72]="ALCM",[73]="ALCM",[74]="ALCM",[75]="ALCM",[76]="ALCM",
+                [77]="GlideBomb",[78]="GlideBomb",[79]="GlideBomb",[80]="GlideBomb",
+                [90]="GlideBomb",[91]="GlideBomb",[92]="GlideBomb",[93]="GlideBomb",
+                [94]="ALCM",[95]="ALCM",[96]="ALCM",[97]="ALCM",[98]="ALCM",[99]="ALCM",
+            },
+            sead = {
+                [71]="ALCM",[72]="ALCM",[73]="ALCM",[74]="ALCM",[75]="ALCM",[76]="ALCM",
+                [77]="GlideBomb",[78]="GlideBomb",[79]="GlideBomb",[80]="GlideBomb",
+                [90]="GlideBomb",[91]="GlideBomb",[92]="GlideBomb",[93]="GlideBomb",
+                [94]="ALCM",[95]="ALCM",[96]="ALCM",[97]="ALCM",[98]="ALCM",[99]="ALCM",
+            },
+            eco = {
+                [71]="JDAM",[72]="JDAM",[73]="JDAM",[74]="JDAM",[75]="JDAM",[76]="JDAM",
+                [77]="JDAM",[78]="JDAM",[79]="JDAM",[80]="JDAM",
+                [90]="JDAM",[91]="JDAM",[92]="JDAM",[93]="JDAM",
+                [94]="JDAM",[95]="JDAM",[96]="JDAM",[97]="JDAM",[98]="JDAM",[99]="JDAM",
+            },
+            cruise = {
+                [71]="Cruise",[72]="Cruise",[73]="Cruise",[74]="Cruise",[75]="Cruise",[76]="Cruise",
+                [77]="GlideBomb",[78]="GlideBomb",[79]="GlideBomb",[80]="GlideBomb",
+                [90]="GlideBomb",[91]="GlideBomb",[92]="GlideBomb",[93]="GlideBomb",
+                [94]="Cruise",[95]="Cruise",[96]="Cruise",[97]="Cruise",[98]="Cruise",[99]="Cruise",
+            },
+        }
+    end
+    if type(D.AIR_BASE_TEMPLATES) == "table" and type(D.AIR_BASE_TEMPLATES.MilitaryApron) == "table" then
+        D.AIR_BASE_TEMPLATES.MilitaryApron.defaultSpots = 16
+        D.AIR_BASE_TEMPLATES.MilitaryApron.hugeSpots = {[15] = true, [16] = true}
+    end
+
+    -- State & Auto-Save Config v7.5.0
+    D.AIR_750_CFG_FILE      = "BNC_Air750_Cfg.json"
+    S.airPatrolScope        = S.airPatrolScope or "both" -- "both" | "mainland" | "plot_def"
+    S.airIncludeAttackHeli  = (S.airIncludeAttackHeli == true)
+    S.airAwacsAutoStation   = (S.airAwacsAutoStation ~= false)
+    S.airSyncAllOut         = (S.airSyncAllOut ~= false)
+    S.airPatrolStartedByAllOut = false
+    S.airLastAllOutWaveAt   = 0
+    S.airDeployCapPauseUntil = 0
+    S.airDeployCapReason    = ""
+    S.air750ResSeq          = 0
+    S.air750BoundSeq        = 0
+    S.airAwacsStationCd     = setmetatable({}, {__mode = "k"})
+    S.air750PatrolBatchAt   = 0
+    S.air750CombatToggleAt  = 0
+    S.air750AwacsCnt        = 0
+    S.air750AttHeliCnt      = 0
+
+    local function loadAir750Cfg()
+        pcall(function()
+            if S.caps and S.caps.isfile and S.caps.readfile and isfile(D.AIR_750_CFG_FILE) then
+                local okD, dec = pcall(HttpService750.JSONDecode, HttpService750, readfile(D.AIR_750_CFG_FILE))
+                if okD and type(dec) == "table" then
+                    if dec.patrolScope == "both" or dec.patrolScope == "mainland" or dec.patrolScope == "plot_def" then
+                        S.airPatrolScope = dec.patrolScope
+                    end
+                    if type(dec.includeAttackHeli) == "boolean" then
+                        S.airIncludeAttackHeli = dec.includeAttackHeli
+                    end
+                    if type(dec.awacsAutoStation) == "boolean" then
+                        S.airAwacsAutoStation = dec.awacsAutoStation
+                    end
+                    if type(dec.syncAllOut) == "boolean" then
+                        S.airSyncAllOut = dec.syncAllOut
+                    end
+                end
+            end
+        end)
+    end
+    local function saveAir750Cfg()
+        pcall(function()
+            if S.caps and S.caps.writefile then
+                writefile(D.AIR_750_CFG_FILE, HttpService750:JSONEncode({
+                    patrolScope       = S.airPatrolScope,
+                    includeAttackHeli = S.airIncludeAttackHeli,
+                    awacsAutoStation  = S.airAwacsAutoStation,
+                    syncAllOut        = S.airSyncAllOut,
+                }))
+            end
+        end)
+        if type(F.saveConfig) == "function" then pcall(F.saveConfig) end
+    end
+    loadAir750Cfg()
+
+    local function ensureAirRemotes750()
+        local hf = ReplicatedStorage:FindFirstChild("HeliRemotes")
+        if hf then
+            R.HeliBase   = hf:FindFirstChild("Base")   or R.HeliBase
+            R.HeliOrder  = hf:FindFirstChild("Order")  or R.HeliOrder
+            R.HeliResult = hf:FindFirstChild("Result") or R.HeliResult
+        end
+    end
+
+    local function getEffUid750()
+        if type(F.getEffectiveOwnerUid) == "function" then
+            local okU, u = pcall(F.getEffectiveOwnerUid)
+            if okU and tonumber(u) then return tonumber(u) end
+        end
+        return (LP750 and (tonumber(LP750:GetAttribute("CoopAs")) or LP750.UserId)) or 0
+    end
+
+    local function distXZ750(a, b)
+        local dx, dz = a.X - b.X, a.Z - b.Z
+        return math.sqrt(dx * dx + dz * dz)
+    end
+
+    local function getOwnPlotCenter750()
+        local uid = getEffUid750()
+        local lpUid = LP750 and LP750.UserId or 0
+        local pf = Workspace:FindFirstChild("Plots")
+        if pf then
+            for _, p in ipairs(pf:GetChildren()) do
+                if p:IsA("BasePart") then
+                    local own = tonumber(p:GetAttribute("OwnerUserId")) or 0
+                    if own == uid or own == lpUid then return p.Position end
+                end
+            end
+        end
+        if LP750 then
+            local ox = tonumber(LP750:GetAttribute("SavedPlotOriginX"))
+            local oz = tonumber(LP750:GetAttribute("SavedPlotOriginZ"))
+            if ox and oz then return Vector3.new(ox, 2, oz) end
+        end
+        return Vector3.new(4024, 2, -3768)
+    end
+
+    local function getMainlandCenter750()
+        if type(F.getMainlandPatrolBounds) == "function" then
+            local minX, maxX, minZ, maxZ = F.getMainlandPatrolBounds()
+            if minX and maxX and minZ and maxZ then
+                return Vector3.new((minX + maxX) * 0.5, 65, (minZ + maxZ) * 0.5)
+            end
+        end
+        return Vector3.new(-200, 65, 1050)
+    end
+
+    -- ========================================================================
+    -- 1. FIREWALL MUTLAK UNIT UDARA + V1.2 LOADOUT GUARD + LIMIT CAP GUARD
+    -- ========================================================================
+    local function isShipBase750(baseModel)
+        if typeof(baseModel) ~= "Instance" or (not baseModel.Parent) then return false end
+        if baseModel:GetAttribute("ShipKind") ~= nil then return true end
+        local sf = Workspace:FindFirstChild("Ships")
+        if sf and baseModel:IsDescendantOf(sf) then return true end
+        return false
+    end
+
+    local function isHeliTransportDeny750(model, kindId)
+        local k = tostring(kindId or (typeof(model) == "Instance" and model:GetAttribute("HeliKind")) or "")
+        if HELI_TRANSPORT_DENY_750[k] then return true end
+        local low = string.lower(k .. " " .. (typeof(model) == "Instance" and model.Name or ""))
+        return string.find(low, "mv22", 1, true) ~= nil
+            or string.find(low, "osprey", 1, true) ~= nil
+            or string.find(low, "stallion", 1, true) ~= nil
+            or string.find(low, "seahawkutility", 1, true) ~= nil
+    end
+
+    local function isAirCommandUnit750(model, kindId)
+        if typeof(model) ~= "Instance" or (not model.Parent) or (not model:IsA("Model")) then return false end
+        local kId = tostring(kindId or model:GetAttribute("HeliKind") or "")
+        if isHeliTransportDeny750(model, kId) then return false end
+        local hb = model:FindFirstChild("HomeBase")
+        local base = (hb and hb:IsA("ObjectValue")) and hb.Value or nil
+        if isShipBase750(base) and (S.swEnabled == true or S.sawEnabled == true or S.nwrEnabled == true) then
+            return false
+        end
+        if F.isFixedWingPlane(model, kId) then return true end
+        if S.airIncludeAttackHeli == true and ATTACK_HELI_KINDS_750[kId] then
+            return true
+        end
+        return false
+    end
+
+    local function baseHasNonLoadoutUnit750(baseModel)
+        if typeof(baseModel) ~= "Instance" or (not baseModel.Parent) then return false end
+        local uid = getEffUid750()
+        local lpUid = LP750 and LP750.UserId or 0
+        local hf = Workspace:FindFirstChild("Helicopters")
+        if hf then
+            for _, m in ipairs(hf:GetChildren()) do
+                if m:IsA("Model") and m:GetAttribute("Destroyed") ~= true and m:GetAttribute("HeliMode") ~= "Dead" then
+                    local own = tonumber(m:GetAttribute("OwnerUserId")) or 0
+                    if own == uid or own == lpUid then
+                        local hb = m:FindFirstChild("HomeBase")
+                        if hb and hb:IsA("ObjectValue") and hb.Value == baseModel then
+                            local kId = tostring(m:GetAttribute("HeliKind") or "")
+                            if kId ~= "" and (not LOADOUT_JETS_750[kId]) then
+                                return true
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        local aw = baseModel:GetAttribute("AirWing")
+        if type(aw) == "string" and aw ~= "" then
+            local head = string.match(aw, "^([^|]*)") or aw
+            for tok in string.gmatch(head, "[^,]+") do
+                if string.sub(tok, 1, 1) ~= "L" then
+                    local code = string.match(tok, "^%d+:(%w+):")
+                    if code and (not LOADOUT_CODES_750[code]) then
+                        return true
+                    end
+                end
+            end
+        end
+        return false
+    end
+
+    -- Override F.sendOptimalLoadoutFast737: 100% Stop "Only a jet takes a loadout."
+    local prevSendOpt750 = F.sendOptimalLoadoutFast737
+    function F.sendOptimalLoadoutFast737(base, spot, kindId, useBulkAll)
+        if not LOADOUT_JETS_750[kindId] then return false end
+        if not (F.isStillActive() and S.airLdAutoBestOnExec) then return false end
+        if typeof(base) ~= "Instance" or (not base.Parent) then return false end
+        local sp = tonumber(spot)
+        if (not sp) or sp < 1 then return false end
+        ensureAirRemotes750()
+        if not (R.HeliBase and R.HeliBase:IsA("RemoteEvent")) then return false end
+
+        if useBulkAll and baseHasNonLoadoutUnit750(base) then
+            local raw = (type(F.buildJetPresetLoadout) == "function") and F.buildJetPresetLoadout(kindId, "best") or nil
+            if type(raw) ~= "string" or raw == "" or string.sub(raw, 1, 11) == "__PALLET__:" then return false end
+            local now = os.clock()
+            local uid = getEffUid750()
+            local lpUid = LP750 and LP750.UserId or 0
+            local sentAny = false
+            local hf = Workspace:FindFirstChild("Helicopters")
+            if hf then
+                for _, m in ipairs(hf:GetChildren()) do
+                    if m:IsA("Model") and m:GetAttribute("Destroyed") ~= true
+                        and tostring(m:GetAttribute("HeliMode") or "") == "Parked"
+                        and tostring(m:GetAttribute("HeliKind") or "") == kindId then
+                        local own = tonumber(m:GetAttribute("OwnerUserId")) or 0
+                        local hb = m:FindFirstChild("HomeBase")
+                        local mSp = tonumber(m:GetAttribute("HomeSpot"))
+                        if (own == uid or own == lpUid) and hb and hb:IsA("ObjectValue") and hb.Value == base and mSp and mSp >= 1 then
+                            if tostring(m:GetAttribute("JetLoadout") or "") ~= raw then
+                                local sk = tostring(base:GetAttribute("PlacementId") or base:GetAttribute("ShipId") or base) .. ":" .. tostring(mSp)
+                                if now >= ((S.v737SpotLoadoutCd and S.v737SpotLoadoutCd[sk]) or 0) then
+                                    if S.v737SpotLoadoutCd then S.v737SpotLoadoutCd[sk] = now + 1.4 end
+                                    local ok = pcall(function() R.HeliBase:FireServer(base, "Loadout", mSp, raw) end)
+                                    if ok then sentAny = true end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+            return sentAny
+        end
+
+        if type(prevSendOpt750) == "function" then
+            return prevSendOpt750(base, spot, kindId, useBulkAll)
+        end
+        return false
+    end
+
+    -- Override F.applyBulkLoadout: blokir keras non-loadout jet
+    local prevApplyBulk750 = F.applyBulkLoadout
+    function F.applyBulkLoadout(kindId, encodedStr, label)
+        if type(encodedStr) == "string" and string.sub(encodedStr, 1, 11) == "__PRESET__:" then
+            local pid = string.sub(encodedStr, 12)
+            return F.applyAllJetsPreset(pid, label or pid, nil, false)
+        end
+        if kindId == "ALL_OWNED" then
+            return F.applyAllJetsPreset("best", label or "Preset Optimal", nil, false)
+        end
+        if not LOADOUT_JETS_750[kindId] then
+            local isPalStr = (type(encodedStr) == "string" and string.sub(encodedStr, 1, 11) == "__PALLET__:")
+            if isPalStr and D.PALLET_CARRIERS and D.PALLET_CARRIERS[kindId] then
+                return prevApplyBulk750(kindId, encodedStr, label)
+            end
+            if type(F.setAirStatus) == "function" then
+                F.setAirStatus("Skip Loadout: " .. tostring(kindId) .. " tidak mendukung Loadout (hanya 6 jet loadout).", C.warn)
+            end
+            return false
+        end
+        return prevApplyBulk750(kindId, encodedStr, label)
+    end
+
+    -- Override F.applyAllJetsPreset: pastikan hanya LOADOUT_JETS_750 (Loadout) & PALLET_CARRIERS (Pallets)
+    local prevApplyAll750 = F.applyAllJetsPreset
+    function F.applyAllJetsPreset(presetId, label, onlyKind, silentIfNone)
+        if onlyKind and onlyKind ~= "ALL_OWNED" and (not LOADOUT_JETS_750[onlyKind]) then
+            if not (D.PALLET_CARRIERS and D.PALLET_CARRIERS[onlyKind]) then
+                return 0
+            end
+        end
+        return prevApplyAll750(presetId, label, onlyKind, silentIfNone)
+    end
+
+    -- Limit Cap Guard untuk Deploy & Auto-Refill
+    local prevDeployAll750 = F.deployAllEmptyAirSpots
+    function F.deployAllEmptyAirSpots(isAuto)
+        local now = os.clock()
+        if now < (S.airDeployCapPauseUntil or 0) then
+            local rem = math.max(math.ceil(S.airDeployCapPauseUntil - now), 1)
+            if (not isAuto) or S.airSubTab == "deploy" then
+                if type(F.setAirDeployStatus) == "function" then
+                    F.setAirDeployStatus(string.format("Jeda Limit Udara (%ds): %s", rem, tostring(S.airDeployCapReason or "Limit penuh")), C.warn)
+                end
+            end
+            return
+        end
+        return prevDeployAll750(isAuto)
+    end
+
+    local prevTickRefill750 = F.tickAirAutoRefill
+    function F.tickAirAutoRefill()
+        if os.clock() < (S.airDeployCapPauseUntil or 0) then return end
+        return prevTickRefill750()
+    end
+
+    -- ========================================================================
+    -- 2. OVERRIDE F.sendPlaneOrder, F.sendBatchedAirPatrol, F.scanOwnAircraft,
+    --    F.rtbAircraft & F.setAirToggles (SUPPORT ATTACK HELI + E-7 + B-52H)
+    -- ========================================================================
+    function F.sendPlaneOrder(payload)
+        ensureAirRemotes750()
+        local rem = R.HeliOrder
+        if (not rem) or (not rem.Parent) or type(payload) ~= "table" then return false end
+
+        local fwPayload, heliPayload = nil, nil
+        local function cloneWith(src, field, val)
+            local t = {}
+            for k, v in pairs(src) do t[k] = v end
+            t[field] = val
+            return t
+        end
+
+        if type(payload.units) == "table" then
+            local fwU, hlU = {}, {}
+            for _, u in ipairs(payload.units) do
+                if isAirCommandUnit750(u) then
+                    if F.isFixedWingPlane(u) then table.insert(fwU, u)
+                    else table.insert(hlU, u) end
+                end
+            end
+            if #fwU > 0 then fwPayload = cloneWith(payload, "units", fwU) end
+            if #hlU > 0 then heliPayload = cloneWith(payload, "units", hlU) end
+        elseif type(payload.orders) == "table" then
+            local fwO, hlO = {}, {}
+            for _, ord in ipairs(payload.orders) do
+                if type(ord) == "table" and isAirCommandUnit750(ord.unit) then
+                    if F.isFixedWingPlane(ord.unit) then table.insert(fwO, ord)
+                    else table.insert(hlO, ord) end
+                end
+            end
+            if #fwO > 0 then fwPayload = cloneWith(payload, "orders", fwO) end
+            if #hlO > 0 then heliPayload = cloneWith(payload, "orders", hlO) end
+        else
+            return false
+        end
+
+        local okAny = false
+        if fwPayload then
+            if F.enqueueNet(rem, fwPayload) then okAny = true end
+        end
+        if heliPayload then
+            local okH = pcall(function() rem:FireServer(heliPayload) end)
+            if okH then okAny = true end
+        end
+        return okAny
+    end
+
+    function F.sendBatchedAirPatrol(moveOrders, queueOrders)
+        local mOk, qOk = {}, {}
+        for _, o in ipairs(moveOrders or {}) do
+            if type(o) == "table" and isAirCommandUnit750(o.unit) then
+                table.insert(mOk, o)
+            end
+        end
+        for _, o in ipairs(queueOrders or {}) do
+            if type(o) == "table" and isAirCommandUnit750(o.unit) then
+                table.insert(qOk, o)
+            end
+        end
+        if #mOk == 0 then return false end
+        local sent = F.sendPlaneOrder({action = "Move", orders = mOk})
+        if #qOk > 0 then
+            local mySeq = S.runSeq
+            task.delay(0.30, function()
+                if (not F.isStillActive()) or S.runSeq ~= mySeq or (not S.airMainlandPatrol) or S.airGatherHold then return end
+                local validQ = {}
+                local nowD = os.clock()
+                for _, q in ipairs(qOk) do
+                    if q.unit and q.unit.Parent and isAirCommandUnit750(q.unit) and nowD >= (S.airPalletLockUntil[q.unit] or 0) then
+                        table.insert(validQ, q)
+                    end
+                end
+                if #validQ > 0 then F.sendPlaneOrder({action = "Queue", orders = validQ}) end
+            end)
+        end
+        return sent
+    end
+
+    function F.scanOwnAircraft(maxAge)
+        local ttl = (maxAge ~= nil) and maxAge or 1.0
+        local nowClk = os.clock()
+        local cached = D.scanCache.air
+        if ttl > 0 and cached and (nowClk - cached.at) <= ttl then
+            D.cacheStats.hits = D.cacheStats.hits + 1
+            return cached.r1, cached.r2, cached.r3, cached.r4, cached.r5, cached.r6, cached.r7
+        end
+        D.cacheStats.misses = D.cacheStats.misses + 1
+
+        local groups, allUnits = {}, {}
+        local totalOwned, totalReady, totalParked, totalFlying, totalEmpty = 0, 0, 0, 0, 0
+        local awacsCnt, attHeliCnt = 0, 0
+        local hf = Workspace:FindFirstChild("Helicopters")
+        if not hf then
+            S.air750AwacsCnt, S.air750AttHeliCnt = 0, 0
+            return groups, allUnits, 0, 0, 0, 0, 0
+        end
+
+        local uid = getEffUid750()
+        local lpUid = LP750 and LP750.UserId or 0
+        local whAlcm = (LP750 and tonumber(LP750:GetAttribute("PalletMissileTotal"))) or 0
+
+        for _, m in ipairs(hf:GetChildren()) do
+            if m:IsA("Model") and m:GetAttribute("Destroyed") ~= true and m:GetAttribute("HeliMode") ~= "Dead" then
+                local own = tonumber(m:GetAttribute("OwnerUserId")) or 0
+                if own == uid or own == lpUid then
+                    local kindId = tostring(m:GetAttribute("HeliKind") or m.Name)
+                    if isAirCommandUnit750(m, kindId) then
+                        local spec = F.lookupHeliSpec(kindId)
+                        local dispName = (spec and spec.name) or kindId
+                        local mode = tostring(m:GetAttribute("HeliMode") or "Parked")
+                        local isParked = (mode == "Parked" or mode == "Landed")
+                        local isAwacs = (kindId == "E7")
+                        local isAttackHeli = (ATTACK_HELI_KINDS_750[kindId] == true)
+                        local hasLoadout = (LOADOUT_JETS_750[kindId] == true)
+                        local ammo = F.getAircraftAmmo(m, spec)
+                        local isCar = (ammo.isPalletCarrier == true)
+                        local isBomber = (spec and spec.bomber == true)
+                            or (kindId == "B1B" or kindId == "B2" or kindId == "B52" or kindId == "Tu160")
+                        local isCombat = (not isAwacs) and (
+                            isCar or isBomber or isAttackHeli or hasLoadout or (spec == nil)
+                            or (spec.bombs ~= nil) or (spec.hellfire ~= nil) or (spec.torpedo ~= nil)
+                            or (spec.amraam ~= nil) or (spec.gun ~= nil) or ammo.totalCombat > 0
+                        )
+
+                        local isLoadingPallet, needsRearm = false, false
+                        if isCar then
+                            if isParked and ammo.palletWanted > 0 and ammo.pallet < ammo.palletWanted and whAlcm > 0 then
+                                local trk = S.airPalletLoadTrack[m]
+                                if (not trk) or trk.lastAboard ~= ammo.pallet then
+                                    S.airPalletLoadTrack[m] = {lastAboard = ammo.pallet, changedAt = nowClk}
+                                    isLoadingPallet = true
+                                elseif (nowClk - trk.changedAt) < 18.0 or ammo.pallet <= 0 then
+                                    isLoadingPallet = true
+                                end
+                            else
+                                S.airPalletLoadTrack[m] = nil
+                            end
+                            needsRearm = (not ammo.isReleasingPallet) and (ammo.pallet <= 0)
+                        elseif isCombat then
+                            needsRearm = (ammo.hasExpendableSystem and ammo.totalExpendable <= 0)
+                                or ((not ammo.hasExpendableSystem) and ammo.totalCombat <= 0)
+                        end
+
+                        local hb = m:FindFirstChild("HomeBase")
+                        local homeBase = (hb and hb:IsA("ObjectValue")) and hb.Value or nil
+                        local homeSpot = tonumber(m:GetAttribute("HomeSpot"))
+
+                        local entry = {
+                            model = m, kindId = kindId, name = dispName, spec = spec, mode = mode,
+                            isParked = isParked, hasLoadout = hasLoadout, isCombat = isCombat,
+                            isBomber = isBomber, isAwacs = isAwacs, isAttackHeli = isAttackHeli,
+                            hasSead = (m:GetAttribute("Sead") == true),
+                            isPalletCarrier = isCar, isReleasingPallet = ammo.isReleasingPallet,
+                            isLoadingPallet = isLoadingPallet, ammo = ammo, needsRearm = needsRearm,
+                            loadout = tostring(m:GetAttribute("JetLoadout") or ""),
+                            homeBase = homeBase, homeSpot = homeSpot,
+                        }
+                        table.insert(allUnits, entry)
+                        if isAwacs then awacsCnt = awacsCnt + 1 end
+                        if isAttackHeli then attHeliCnt = attHeliCnt + 1 end
+
+                        local g = groups[kindId]
+                        if not g then
+                            g = {
+                                kindId = kindId, name = dispName, hasLoadout = hasLoadout,
+                                isCombat = isCombat, isPalletCarrier = isCar, isBomber = isBomber,
+                                isAwacs = isAwacs, isAttackHeli = isAttackHeli,
+                                total = 0, ready = 0, parked = 0, flying = 0, empty = 0,
+                                units = {}, readyUnits = {}, parkedUnits = {},
+                                albm = 0, cruise = 0, harm = 0, glide = 0, bomb = 0, aa = 0,
+                                hellfire = 0, torpedo = 0, gun = 0, pallet = 0, palletMax = 0,
+                            }
+                            groups[kindId] = g
+                        end
+                        g.total = g.total + 1
+                        table.insert(g.units, entry)
+                        g.albm = g.albm + ammo.albm; g.cruise = g.cruise + ammo.cruise; g.harm = g.harm + ammo.harm
+                        g.glide = g.glide + ammo.glide; g.bomb = g.bomb + ammo.bomb
+                        g.aa = g.aa + ammo.totalAir; g.hellfire = g.hellfire + ammo.hellfire
+                        g.torpedo = g.torpedo + ammo.torpedo; g.gun = g.gun + ammo.gun
+                        if isCar then
+                            g.pallet = g.pallet + ammo.pallet
+                            g.palletMax = g.palletMax + ammo.palletWanted
+                        end
+                        if isParked then g.parked = g.parked + 1; table.insert(g.parkedUnits, entry)
+                        else g.flying = g.flying + 1 end
+
+                        if isCombat then
+                            totalOwned = totalOwned + 1
+                            if isParked then totalParked = totalParked + 1 else totalFlying = totalFlying + 1 end
+                            local isRdy = isCar and (ammo.pallet > 0) or ((not needsRearm) and ammo.totalCombat > 0)
+                            if isRdy then
+                                g.ready = g.ready + 1; table.insert(g.readyUnits, entry); totalReady = totalReady + 1
+                            else
+                                g.empty = g.empty + 1; totalEmpty = totalEmpty + 1
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
+        S.air750AwacsCnt   = awacsCnt
+        S.air750AttHeliCnt = attHeliCnt
+        D.scanCache.air = {
+            at = nowClk,
+            r1 = groups, r2 = allUnits, r3 = totalOwned, r4 = totalReady,
+            r5 = totalParked, r6 = totalFlying, r7 = totalEmpty,
+        }
+        return groups, allUnits, totalOwned, totalReady, totalParked, totalFlying, totalEmpty
+    end
+
+    function F.rtbAircraft(onlyKind, onlyEmpty)
+        if onlyEmpty and S.airGatherHold then return 0 end
+        if onlyKind and (not F.isFixedWingKindId(onlyKind)) and (not (S.airIncludeAttackHeli and ATTACK_HELI_KINDS_750[onlyKind])) then
+            return 0
+        end
+        local groups, allUnits = F.scanOwnAircraft(0)
+        local source = onlyKind and ((groups[onlyKind] and groups[onlyKind].units) or {}) or allUnits
+        local toRtb = {}
+        local strikeFocused = (S.airTargetMode ~= "air")
+
+        for _, ac in ipairs(source) do
+            if ac.model and ac.model.Parent and (not ac.isParked)
+                and ac.mode ~= "Returning" and ac.mode ~= "Landing"
+                and (not ac.isReleasingPallet) then
+                -- Jangan pernah Auto-RTB E-7 AWACS selama operasi aktif!
+                if onlyEmpty and ac.isAwacs then
+                    -- skip E7
+                else
+                    local needBack = (not onlyEmpty) or ac.needsRearm
+                    if (not needBack) and onlyEmpty and (not ac.isPalletCarrier) then
+                        local am = ac.ammo
+                        if am.totalStrike <= 0 and am.totalAir <= 0 then
+                            needBack = true
+                        elseif strikeFocused then
+                            local taskStr = string.upper(tostring(ac.model:GetAttribute("HeliTask") or ""))
+                            local canCarryStrike = ac.hasLoadout or ac.isBomber or ac.isAttackHeli
+                                or (ac.spec and (ac.spec.bombs ~= nil or ac.spec.hellfire ~= nil or ac.spec.torpedo ~= nil))
+                            if canCarryStrike and am.totalStrike <= 0 and taskStr ~= "INTERCEPT" then
+                                needBack = true
+                            end
+                        end
+                    end
+                    if needBack then table.insert(toRtb, ac.model) end
+                end
+            end
+        end
+
+        if #toRtb > 0 then
+            F.sendPlaneOrder({action = "Return", units = toRtb})
+            F.setAirStatus(string.format("RTB dikirim ke %d unit udara (%s).", #toRtb, onlyEmpty and "rearm munisi" or "pulang markas"), C.warn)
+        elseif not onlyEmpty then
+            F.setAirStatus("Semua unit udara sudah parkir atau sedang pulang.", C.muted)
+        end
+        return #toRtb
+    end
+
+    function F.setAirToggles(enabled)
+        local _, allUnits = F.scanOwnAircraft(0)
+        local afUnits, intUnits, seadUnits = {}, {}, {}
+        for _, ac in ipairs(allUnits) do
+            local m = ac.model
+            if m and m.Parent and ac.isCombat and (not ac.isPalletCarrier) and (not ac.isAwacs) then
+                if m:GetAttribute("AutoFire") ~= nil or ac.isCombat then table.insert(afUnits, m) end
+                if m:GetAttribute("Intercept") ~= nil then table.insert(intUnits, m) end
+                if m:GetAttribute("Sead") ~= nil then table.insert(seadUnits, m) end
+            end
+        end
+        if #afUnits > 0 then F.sendPlaneOrder({action = "AutoFire", units = afUnits, enabled = enabled}) end
+        if #intUnits > 0 then F.sendPlaneOrder({action = "Intercept", units = intUnits, enabled = enabled}) end
+        if #seadUnits > 0 then F.sendPlaneOrder({action = "Sead", units = seadUnits, enabled = enabled}) end
+        F.setAirStatus(string.format("AutoFire (%d) + Intercept (%d) + SEAD (%d) -> %s!",
+            #afUnits, #intUnits, #seadUnits, enabled and "ON" or "OFF"), C.good)
+    end
+
+    local function ensureCombatTogglesOn750(allUnits, now)
+        if (now - (S.air750CombatToggleAt or 0)) < 16.0 then return end
+        S.air750CombatToggleAt = now
+        local afU, intU, seadU = {}, {}, {}
+        for _, ac in ipairs(allUnits) do
+            local m = ac.model
+            if m and m.Parent and ac.isCombat and (not ac.isPalletCarrier) and (not ac.isAwacs) then
+                if m:GetAttribute("AutoFire") == false then table.insert(afU, m) end
+                if m:GetAttribute("Intercept") == false then table.insert(intU, m) end
+                if m:GetAttribute("Sead") == false then table.insert(seadU, m) end
+            end
+        end
+        if #afU > 0 then F.sendPlaneOrder({action = "AutoFire", units = afU, enabled = true}) end
+        if #intU > 0 then F.sendPlaneOrder({action = "Intercept", units = intU, enabled = true}) end
+        if #seadU > 0 then F.sendPlaneOrder({action = "Sead", units = seadU, enabled = true}) end
+    end
+
+    local function dispatchAwacsStation750(allUnits, stationPos, now)
+        if not S.airAwacsAutoStation or typeof(stationPos) ~= "Vector3" then return 0 end
+        local sent = 0
+        for _, ac in ipairs(allUnits) do
+            if ac.isAwacs and ac.model and ac.model.Parent then
+                local m = ac.model
+                local mode = ac.mode
+                local taskStr = string.upper(tostring(m:GetAttribute("HeliTask") or ""))
+                local needsStation = ac.isParked or mode == "Idle" or taskStr == "" or taskStr == "IDLE"
+                if needsStation and mode ~= "TakingOff" and mode ~= "TakeOff" and mode ~= "Taxiing"
+                    and mode ~= "Returning" and mode ~= "Landing" and now >= (S.airAwacsStationCd[m] or 0) then
+                    S.airAwacsStationCd[m] = now + 25.0
+                    F.sendPlaneOrder({
+                        action = "Station",
+                        units  = {m},
+                        target = Vector3.new(stationPos.X, 95, stationPos.Z),
+                    })
+                    sent = sent + 1
+                end
+            end
+        end
+        return sent
+    end
+
+    local function isRadarOrAdTarget750(t)
+        if not t then return false end
+        local inst = t.instance
+        if inst and inst.Parent then
+            local tpl = tostring(inst:GetAttribute("RoadTemplateName") or "")
+            if tpl ~= "" and D.AD_BATTERY_TEMPLATES and D.AD_BATTERY_TEMPLATES[tpl] then return true end
+            local vk = tostring(inst:GetAttribute("VehicleKind") or "")
+            if vk ~= "" and D.MOB_AD_KINDS and D.MOB_AD_KINDS[vk] then return true end
+        end
+        local low = string.lower(tostring(t.label or "") .. " " .. (inst and inst.Name or ""))
+        return string.find(low, "patriot", 1, true) ~= nil
+            or string.find(low, "s-300", 1, true) ~= nil or string.find(low, "s-400", 1, true) ~= nil
+            or string.find(low, "s-500", 1, true) ~= nil or string.find(low, "s300", 1, true) ~= nil
+            or string.find(low, "s400", 1, true) ~= nil or string.find(low, "s500", 1, true) ~= nil
+            or string.find(low, "s350", 1, true) ~= nil or string.find(low, "arrow", 1, true) ~= nil
+            or string.find(low, "iron dome", 1, true) ~= nil or string.find(low, "irondome", 1, true) ~= nil
+            or string.find(low, "radar", 1, true) ~= nil or string.find(low, "pantsir", 1, true) ~= nil
+            or string.find(low, "thaad", 1, true) ~= nil or string.find(low, "samp", 1, true) ~= nil
+            or string.find(low, "shorad", 1, true) ~= nil or string.find(low, "gepard", 1, true) ~= nil
+            or string.find(low, "shilka", 1, true) ~= nil or string.find(low, "avenger", 1, true) ~= nil
+            or string.find(low, "jammer", 1, true) ~= nil
+    end
+
+    -- ========================================================================
+    -- 3. MESIN SERANGAN UDARA TERPADU (TAB PESAWAT + ALL-OUT WAR, BATCH MAX 6)
+    -- ========================================================================
+    local function runUnifiedAirWarWave750(warEnemies, targetEnemies, isAllOut, onlyKind, isManual)
+        if S.airBusy then return end
+        local isAuto = (not isManual)
+        local groups, allUnits = F.scanOwnAircraft(isManual and 0 or 0.9)
+        local now0 = os.clock()
+        ensureCombatTogglesOn750(allUnits, now0)
+
+        local effTargetMode = isAllOut and "all" or S.airTargetMode
+        local effZoneMode   = isAllOut and "both" or S.airZoneMode
+        local effWeaponMode = isAllOut and "auto" or S.airWeaponMode
+
+        local readyAc = {}
+        local function addIfReady(ac)
+            if ac.isAwacs then return end
+            if ac.isPalletCarrier then
+                if ac.ammo.pallet > 0 then table.insert(readyAc, ac) end
+            else
+                local hasStrike = (ac.ammo.totalStrike > 0) or (ac.ammo.gun > 0 and effWeaponMode == "gun")
+                local hasAir = (ac.ammo.totalAir > 0)
+                if (effTargetMode == "air" and hasAir) or (effTargetMode ~= "air" and (hasStrike or hasAir)) then
+                    table.insert(readyAc, ac)
+                end
+            end
+        end
+
+        if onlyKind then
+            if groups[onlyKind] then for _, ac in ipairs(groups[onlyKind].readyUnits) do addIfReady(ac) end end
+        else
+            for _, g in pairs(groups) do
+                if g.isCombat then for _, ac in ipairs(g.readyUnits) do addIfReady(ac) end end
+            end
+        end
+
+        if #readyAc == 0 then
+            if S.airAutoRtb or isAllOut then F.rtbAircraft(onlyKind, true) end
+            if isManual then F.setAirStatus("Tidak ada unit udara siap (coba RTB isi ulang atau Deploy).", C.warn) end
+            return
+        end
+
+        S.airBusy, S.airCancelReq = true, false
+        if isAllOut then S.allOutWarBusyAir = true end
+        if isManual and UI.airCancelBtn then pcall(function() UI.airCancelBtn.Visible = true end) end
+
+        task.spawn(function()
+            local ok, err = pcall(function()
+                if #targetEnemies > 0 and effZoneMode ~= "mainland" then
+                    F.streamEnemyPlotsForVolley(targetEnemies, isManual)
+                    if not F.isStillActive() or S.airCancelReq then return end
+                end
+
+                local targets = F.scanAirTargets(targetEnemies, effZoneMode, effTargetMode)
+                if #targets == 0 then
+                    if isManual then F.setAirStatus("Tidak ada target musuh di zona " .. tostring(effZoneMode) .. ".", C.warn) end
+                    if not isAllOut then S.airAutoCooldownUntil = os.clock() + 4.5 end
+                    return
+                end
+
+                -- 5 Kategori Target: Air, Radar/AD (HARM), Sub (Torpedo), Surface, UnitSurface
+                local airTargets, radarAdTargets, subTargets, surfaceTargets, unitSurfaceTargets = {}, {}, {}, {}, {}
+                for _, t in ipairs(targets) do
+                    if t.category == "air" then
+                        table.insert(airTargets, t)
+                    else
+                        table.insert(surfaceTargets, t)
+                        if isRadarOrAdTarget750(t) then table.insert(radarAdTargets, t) end
+                        if t.category ~= "building" and t.instance then table.insert(unitSurfaceTargets, t) end
+                        if t.isSub and t.instance then table.insert(subTargets, t) end
+                    end
+                end
+
+                -- AWACS E-7 Orbit di titik tengah antara Plot sendiri & area musuh
+                local now = os.clock()
+                local ownPos = getOwnPlotCenter750()
+                local refPos = (surfaceTargets[1] and surfaceTargets[1].pos) or (airTargets[1] and airTargets[1].pos) or getMainlandCenter750()
+                local midPt = Vector3.new((ownPos.X + refPos.X) * 0.5, 95, (ownPos.Z + refPos.Z) * 0.5)
+                dispatchAwacsStation750(allUnits, midPt, now)
+
+                local function tgtVal(t) return (t.instance and t.instance.Parent) and t.instance or t.pos end
+                local function pickNext(list, idx)
+                    if #list == 0 then return nil, idx end
+                    return list[idx], (idx % #list) + 1
+                end
+
+                -- Siapkan bucket batch grouped (maks 6 unit per FireServer, targets maks 48)
+                local buckets = {
+                    Harm = {}, Amraam = {}, Sidewinder = {}, Torpedo = {},
+                    Ballistic = {}, Cruise = {}, Glide = {}, Bomb = {},
+                    Attack = {}, Gun = {}, AirGun = {},
+                }
+                local palIdx, sentPallets, sentJets, sentHarm, targetAssigned = 1, 0, 0, 0, 0
+                if type(S.allOutWarAirLock) ~= "table" then
+                    S.allOutWarAirLock = setmetatable({}, {__mode = "k"})
+                end
+
+                for _, ac in ipairs(readyAc) do
+                    if not F.isStillActive() or S.airCancelReq then break end
+                    local m = ac.model
+                    if m and m.Parent then
+                        if ac.isPalletCarrier then
+                            local allowPal = (onlyKind ~= nil) or isAllOut or (S.airPalletMode ~= "off" and effWeaponMode ~= "gun")
+                            if allowPal and #surfaceTargets > 0 then
+                                local okD, nextI, cnt = F.dispatchPalletStrikeForPlane(ac, surfaceTargets, palIdx, isAuto)
+                                palIdx = nextI
+                                if okD then sentPallets = sentPallets + 1; targetAssigned = targetAssigned + cnt end
+                            end
+                        else
+                            local taskStr = string.upper(tostring(m:GetAttribute("HeliTask") or ""))
+                            local combLock = math.max(S.airPatrolAttackLock[m] or 0, S.allOutWarAirLock[m] or 0)
+                            local inAttackLock = isAuto and (now < combLock)
+                            local busyMode = isAuto and (ac.mode == "TakingOff" or ac.mode == "TakeOff" or ac.mode == "Taxiing" or ac.mode == "Returning" or ac.mode == "Landing")
+                            local busyTask = isAuto and (taskStr ~= "" and taskStr ~= "IDLE" and taskStr ~= "PATROL" and taskStr ~= "LOITER")
+
+                            if (not inAttackLock) and (not busyMode) and (not busyTask) then
+                                local am, chosenAct = ac.ammo, nil
+
+                                -- 1. SEAD exact HARM ke Radar / AD Musuh
+                                if am.harm > 0 and #radarAdTargets > 0 and effWeaponMode ~= "gun" and effTargetMode ~= "air" then
+                                    chosenAct = "Harm"
+                                end
+
+                                -- 2. Air-to-Air
+                                if (not chosenAct) and #airTargets > 0 and am.totalAir > 0 then
+                                    local pPos = F.getPlanePos(m)
+                                    local nearAirThreat = false
+                                    if pPos then
+                                        for _, at in ipairs(airTargets) do
+                                            if at.pos and distXZ750(pPos, at.pos) <= 2400 then nearAirThreat = true; break end
+                                        end
+                                    end
+                                    local preferAir = (effTargetMode == "air") or (am.totalStrike == 0) or (#surfaceTargets == 0) or nearAirThreat
+                                    if preferAir then
+                                        chosenAct = (am.amraam > 0) and "Amraam" or ((am.sidewinder > 0) and "Sidewinder" or (am.gun > 0 and "AirGun" or nil))
+                                    end
+                                end
+
+                                -- 3. ASW Torpedo ke Kapal Selam Musuh
+                                if (not chosenAct) and am.torpedo > 0 and #subTargets > 0 and effWeaponMode ~= "standoff" then
+                                    chosenAct = "Torpedo"
+                                end
+
+                                -- 4. Heavy Bomber (B-52H) & Standoff Strike / Bomb / Hellfire / Gun
+                                if (not chosenAct) and #surfaceTargets > 0 then
+                                    if effWeaponMode == "standoff" then
+                                        if am.albm > 0 then chosenAct = "Ballistic"
+                                        elseif am.cruise > 0 then chosenAct = "Cruise"
+                                        elseif am.glide > 0 then chosenAct = "Glide" end
+                                    elseif effWeaponMode == "bomb" then
+                                        if am.glide > 0 then chosenAct = "Glide"
+                                        elseif am.bomb > 0 then chosenAct = "Bomb" end
+                                    elseif effWeaponMode == "gun" then
+                                        if am.hellfire > 0 then chosenAct = "Attack"
+                                        elseif am.gun > 0 and #unitSurfaceTargets > 0 then chosenAct = "Gun" end
+                                    else
+                                        if am.albm > 0 then chosenAct = "Ballistic"
+                                        elseif am.cruise > 0 then chosenAct = "Cruise"
+                                        elseif am.glide > 0 then chosenAct = "Glide"
+                                        elseif am.bomb > 0 then chosenAct = "Bomb"
+                                        elseif am.hellfire > 0 then chosenAct = "Attack"
+                                        elseif am.gun > 0 and #unitSurfaceTargets > 0 then chosenAct = "Gun"
+                                        elseif am.harm > 0 then chosenAct = "Harm" end
+                                    end
+                                end
+
+                                if chosenAct and buckets[chosenAct] then
+                                    table.insert(buckets[chosenAct], ac)
+                                end
+                            end
+                        end
+                    end
+                end
+
+                local function lockUnits(uList)
+                    local tNow = os.clock()
+                    for _, m in ipairs(uList) do
+                        S.airPatrolAttackLock[m] = tNow + 22.0
+                        S.allOutWarAirLock[m]    = tNow + 22.0
+                    end
+                end
+
+                local airIdx, radIdx, subIdx, gndIdx, ugIdx = 1, 1, 1, 1, 1
+                local function flushChunked(actKey, list, targetPool, modeTag)
+                    if #list == 0 or #targetPool == 0 then return end
+                    local apiAct = (actKey == "AirGun") and "Gun" or actKey
+                    for i = 1, #list, 6 do
+                        if not F.isStillActive() or S.airCancelReq then break end
+                        local chunk = {}
+                        for j = i, math.min(i + 5, #list) do
+                            local m = list[j].model
+                            if m and m.Parent then table.insert(chunk, m) end
+                        end
+                        if #chunk > 0 then
+                            if modeTag == "multi" then
+                                local qList = {}
+                                local maxQ = math.min(48, #targetPool)
+                                for _ = 1, maxQ do
+                                    local t; t, gndIdx = pickNext(targetPool, gndIdx)
+                                    if t then table.insert(qList, tgtVal(t)) end
+                                end
+                                if #qList > 0 then
+                                    F.sendPlaneOrder({action = apiAct, units = chunk, target = qList[1], targets = qList})
+                                    lockUnits(chunk)
+                                    sentJets = sentJets + #chunk
+                                    targetAssigned = targetAssigned + #qList
+                                end
+                            else
+                                local t = nil
+                                if actKey == "Harm" then
+                                    t, radIdx = pickNext(targetPool, radIdx)
+                                elseif actKey == "Amraam" or actKey == "Sidewinder" or actKey == "AirGun" then
+                                    t, airIdx = pickNext(targetPool, airIdx)
+                                elseif actKey == "Torpedo" then
+                                    t, subIdx = pickNext(targetPool, subIdx)
+                                elseif actKey == "Gun" then
+                                    t, ugIdx = pickNext(targetPool, ugIdx)
+                                else
+                                    t, gndIdx = pickNext(targetPool, gndIdx)
+                                end
+                                if t then
+                                    local payload = {action = apiAct, units = chunk, target = (modeTag == "inst") and t.instance or tgtVal(t)}
+                                    if actKey == "Ballistic" or actKey == "Cruise" then
+                                        payload.rounds = 1; payload.area = true
+                                    elseif actKey == "Attack" then
+                                        payload.rounds = 2
+                                    end
+                                    if payload.target ~= nil then
+                                        F.sendPlaneOrder(payload)
+                                        lockUnits(chunk)
+                                        sentJets = sentJets + #chunk
+                                        if actKey == "Harm" then sentHarm = sentHarm + #chunk end
+                                        targetAssigned = targetAssigned + 1
+                                    end
+                                end
+                            end
+                            task.wait(0.10)
+                        end
+                    end
+                end
+
+                flushChunked("Harm",       buckets.Harm,       (#radarAdTargets > 0) and radarAdTargets or surfaceTargets, "val")
+                flushChunked("Amraam",     buckets.Amraam,     airTargets,         "inst")
+                flushChunked("Sidewinder", buckets.Sidewinder, airTargets,         "inst")
+                flushChunked("AirGun",     buckets.AirGun,     airTargets,         "inst")
+                flushChunked("Torpedo",    buckets.Torpedo,    subTargets,         "inst")
+                flushChunked("Ballistic",  buckets.Ballistic,  surfaceTargets,     "val")
+                flushChunked("Cruise",     buckets.Cruise,     surfaceTargets,     "val")
+                flushChunked("Glide",      buckets.Glide,      surfaceTargets,     "multi")
+                flushChunked("Bomb",       buckets.Bomb,       surfaceTargets,     "multi")
+                flushChunked("Attack",     buckets.Attack,     surfaceTargets,     "val")
+                flushChunked("Gun",        buckets.Gun,        unitSurfaceTargets, "inst")
+
+                if S.airAutoRtb or isAllOut then F.rtbAircraft(onlyKind, true) end
+
+                local totalSent = sentJets + sentPallets
+                if isAllOut then
+                    S.allOutWarStats = S.allOutWarStats or {msl = 0, air = 0, nvl = 0, cyb = 0}
+                    S.allOutWarStats.air = (S.allOutWarStats.air or 0) + totalSent
+                    if totalSent > 0 then
+                        F.setAirStatus(string.format("[ALL-OUT AIR] Udara:%d (HARM:%d) + Pallet:%d -> %d target!", sentJets, sentHarm, sentPallets, targetAssigned), C.bad)
+                    end
+                else
+                    S.airAutoCooldownUntil = os.clock() + 8.0
+                    if totalSent > 0 then
+                        F.setAirStatus(string.format("STRIKE OK! Udara:%d (HARM:%d) + Pallet:%d -> %d target!", sentJets, sentHarm, sentPallets, targetAssigned), C.good)
+                    elseif isManual then
+                        F.setAirStatus("Semua unit sedang menuju target (anti-cancel 22s) atau perlu RTB.", C.warn)
+                    end
+                end
+            end)
+            S.airBusy = false
+            if isAllOut then S.allOutWarBusyAir = false end
+            if UI.airCancelBtn then pcall(function() UI.airCancelBtn.Visible = false end) end
+            if not ok then F.setAirStatus("AirStrikeErr: " .. tostring(err), C.bad) end
+            if F.isStillActive() and F.safeRender then pcall(F.safeRender, false) end
+        end)
+    end
+
+    function F.fireAirStrike(onlyKind, isAuto)
+        if isAuto and S.airGatherHold then return end
+        if S.airBusy then
+            if not isAuto then F.setAirStatus("Masih mengirim perintah udara lain, tunggu / klik Batal.", C.warn) end
+            return
+        end
+        if onlyKind and (not F.isFixedWingKindId(onlyKind)) and (not (S.airIncludeAttackHeli and ATTACK_HELI_KINDS_750[onlyKind])) then
+            return
+        end
+        local warEnemies, targetEnemies = F.resolveValidWarTargets()
+        if isAuto and #warEnemies == 0 then
+            S.airAutoCooldownUntil = os.clock() + 3.0
+            return
+        end
+        runUnifiedAirWarWave750(warEnemies, targetEnemies, false, onlyKind, not isAuto)
+    end
+
+    -- ========================================================================
+    -- 4. PATROLI UDARA TERPADU (F.tickAirMainlandPatrol) - 3 SCOPE
+    -- ========================================================================
+    local function scanUnifiedPatrolTargets750(scope)
+        local minX, maxX, minZ, maxZ = F.getMainlandPatrolBounds()
+        local coastMargin = 680
+        local cMinX, cMaxX, cMinZ, cMaxZ = minX - coastMargin, maxX + coastMargin, minZ - coastMargin, maxZ + coastMargin
+        local ownPos = getOwnPlotCenter750()
+        local plotRad = (scope == "plot_def") and 1600 or 1400
+        local uidSelf = LP750 and LP750.UserId or 0
+        local effUid = getEffUid750()
+        local allied = F.getAlliedUserMap()
+
+        local function isHostile(inst)
+            if not inst or not inst.Parent or inst:GetAttribute("Destroyed") == true then return false end
+            if inst:GetAttribute("Faction") == "Hostile" then return true end
+            local own = inst:GetAttribute("OwnerUserId")
+            return typeof(own) == "number" and own > 0 and own ~= uidSelf and own ~= effUid and (not allied[own])
+        end
+
+        local targets, seenInst = {}, {}
+        local function consider(inst, category, label, prio, isSub)
+            if seenInst[inst] then return end
+            local okP, cf = pcall(function() return inst:GetPivot() end)
+            if not okP or not cf then return end
+            local pos = cf.Position
+            local inMainland = (not F.isPointInsideAnyPlotSafe(pos))
+                and pos.X >= cMinX and pos.X <= cMaxX and pos.Z >= cMinZ and pos.Z <= cMaxZ
+            local nearOwnPlot = (distXZ750(pos, ownPos) <= plotRad)
+            local okScope = false
+            if scope == "mainland" then okScope = inMainland
+            elseif scope == "plot_def" then okScope = nearOwnPlot
+            else okScope = inMainland or nearOwnPlot end
+            if not okScope then return end
+            seenInst[inst] = true
+            table.insert(targets, {
+                instance = inst, pos = pos, category = category,
+                label = label, prio = prio, isSub = (isSub == true),
+            })
+        end
+
+        local hf = Workspace:FindFirstChild("Helicopters")
+        if hf then
+            for _, m in ipairs(hf:GetChildren()) do
+                if m:IsA("Model") and m:GetAttribute("HeliMode") ~= "Dead" and isHostile(m) then
+                    consider(m, "air", tostring(m:GetAttribute("HeliKind") or m.Name), 1, false)
+                end
+            end
+        end
+        local mt = Workspace:FindFirstChild("MilitaryTrucks")
+        if mt then
+            for _, m in ipairs(mt:GetChildren()) do
+                if m:IsA("Model") and isHostile(m) then
+                    consider(m, "vehicle", tostring(m:GetAttribute("VehicleKind") or m.Name), 2, false)
+                end
+            end
+        end
+        local sf = Workspace:FindFirstChild("Ships")
+        if sf then
+            for _, m in ipairs(sf:GetChildren()) do
+                if m:IsA("Model") and m:GetAttribute("InWellDeck") ~= true and isHostile(m) and (tonumber(m:GetAttribute("ShipHealth")) or 1) > 0 then
+                    local isSub = (m:GetAttribute("Submarine") == true) or ((tonumber(m:GetAttribute("Depth")) or 0) > 2)
+                    consider(m, "ship", tostring(m:GetAttribute("ShipKind") or m.Name), 3, isSub)
+                end
+            end
+        end
+        local sqf = Workspace:FindFirstChild("Squads")
+        if sqf then
+            for _, m in ipairs(sqf:GetChildren()) do
+                if m:IsA("Model") and isHostile(m) then
+                    consider(m, "squad", tostring(m:GetAttribute("SquadKind") or m.Name), 4, false)
+                end
+            end
+        end
+        table.sort(targets, function(a, b) if a.prio ~= b.prio then return a.prio < b.prio end; return a.label < b.label end)
+        return targets
+    end
+
+    local function getPatrolWaypoints750(scope)
+        local ownPos = getOwnPlotCenter750()
+        if scope == "plot_def" then
+            local wps = {}
+            for i = 0, 7 do
+                local ang = (i / 8) * math.pi * 2
+                table.insert(wps, Vector3.new(ownPos.X + math.cos(ang) * 480, 65, ownPos.Z + math.sin(ang) * 480))
+            end
+            return wps
+        end
+        local wps = F.getMainlandPatrolWaypoints()
+        if scope == "both" then
+            local combined = {}
+            for _, w in ipairs(wps) do table.insert(combined, w) end
+            for i = 0, 3 do
+                local ang = (i / 4) * math.pi * 2 + 0.4
+                table.insert(combined, Vector3.new(ownPos.X + math.cos(ang) * 480, 65, ownPos.Z + math.sin(ang) * 480))
+            end
+            return combined
+        end
+        return wps
+    end
+
+    function F.tickAirMainlandPatrol()
+        if S.airGatherHold or (not S.airMainlandPatrol) or S.airBusy then return end
+        local warNow = F.getWarEnemies()
+        if S.allOutWarEnabled and #warNow > 0 then return end
+        if S.airAutoStrike and #warNow > 0 then return end
+
+        local _, allUnits = F.scanOwnAircraft(0.8)
+        local now = os.clock()
+        local scope = S.airPatrolScope or "both"
+        local readyJets, readyPallets, emptyFlying, allCombat, allInt, allSead = {}, {}, {}, {}, {}, {}
+
+        -- E-7 AWACS orbit di pusat zona patroli
+        local stationCenter = (scope == "plot_def") and getOwnPlotCenter750() or getMainlandCenter750()
+        dispatchAwacsStation750(allUnits, stationCenter, now)
+
+        for _, ac in ipairs(allUnits) do
+            local m = ac.model
+            if m and m.Parent and ac.isCombat and (not ac.isAwacs) then
+                if ac.isPalletCarrier then
+                    if S.airPalletMode == "both" then
+                        if not ac.isReleasingPallet then
+                            if ac.ammo.pallet <= 0 then
+                                if (not ac.isParked) and ac.mode ~= "Returning" and ac.mode ~= "Landing" and now >= (S.airPatrolReturnCd[m] or 0) then
+                                    S.airPatrolReturnCd[m] = now + 8; table.insert(emptyFlying, m)
+                                end
+                            elseif not ac.isLoadingPallet then
+                                table.insert(readyPallets, ac)
+                            end
+                        end
+                    end
+                else
+                    table.insert(allCombat, m)
+                    if m:GetAttribute("Intercept") ~= nil then table.insert(allInt, m) end
+                    if m:GetAttribute("Sead") ~= nil then table.insert(allSead, m) end
+                    if (not ac.needsRearm) and ac.ammo.totalCombat > 0 then
+                        table.insert(readyJets, ac)
+                    elseif (not ac.isParked) and ac.mode ~= "Returning" and ac.mode ~= "Landing" and now >= (S.airPatrolReturnCd[m] or 0) then
+                        S.airPatrolReturnCd[m] = now + 8; table.insert(emptyFlying, m)
+                    end
+                end
+            end
+        end
+
+        if #emptyFlying > 0 then F.sendPlaneOrder({action = "Return", units = emptyFlying}) end
+        if (now - (S.airPatrolLastToggleAt or 0)) >= 14 then
+            S.airPatrolLastToggleAt = now
+            if #allCombat > 0 then F.sendPlaneOrder({action = "AutoFire", units = allCombat, enabled = true}) end
+            if #allInt > 0 then F.sendPlaneOrder({action = "Intercept", units = allInt, enabled = true}) end
+            if #allSead > 0 then F.sendPlaneOrder({action = "Sead", units = allSead, enabled = true}) end
+        end
+        if #readyJets == 0 and #readyPallets == 0 then return end
+
+        local targets = scanUnifiedPatrolTargets750(scope)
+        local airT, radarT, subT, surfT, hvT, sqT = {}, {}, {}, {}, {}, {}
+        for _, t in ipairs(targets) do
+            if t.instance and t.instance.Parent then
+                if t.category == "air" then
+                    table.insert(airT, t)
+                elseif t.isSub then
+                    table.insert(subT, t)
+                else
+                    table.insert(surfT, t)
+                    if isRadarOrAdTarget750(t) then table.insert(radarT, t) end
+                    if t.category == "ship" or t.category == "vehicle" then table.insert(hvT, t)
+                    elseif t.category == "squad" then table.insert(sqT, t) end
+                end
+            end
+        end
+        local function pickNext(list, idx) if #list == 0 then return nil, idx end; local i = (idx % #list) + 1; return list[i], i end
+
+        local wps = getPatrolWaypoints750(scope)
+        local moveOrders, queueOrders = {}, {}
+        local airIdx, radIdx, subIdx, surfIdx, attackedNow, patrolledNow = 0, 0, 0, 0, 0, 0
+        local COMBAT_TASKS = {ATTACK=true,BOMB=true,GLIDE=true,INTERCEPT=true,CRUISE=true,BALLISTIC=true,TORPEDO=true,GUN=true,SEAD=true,HARM=true,PALLETSTRIKE=true}
+
+        for idx, ac in ipairs(readyJets) do
+            local m, am = ac.model, ac.ammo
+            local prevT = S.airPatrolAttackTarget[m]
+            if prevT and (not prevT.Parent) then
+                S.airPatrolAttackTarget[m] = nil; S.airPatrolAttackLock[m] = 0; S.airPatrolAttackCd[m] = 0
+            end
+            local tStr = string.upper(tostring(m:GetAttribute("HeliTask") or ""))
+            local combLock = math.max(S.airPatrolAttackLock[m] or 0, (S.allOutWarAirLock and S.allOutWarAirLock[m]) or 0)
+            local busyAtk = (COMBAT_TASKS[tStr] == true) or (now < combLock)
+            local engaged, lockDur = false, 18.0
+
+            if (not busyAtk) and #targets > 0 and now >= (S.airPatrolAttackCd[m] or 0) then
+                local chosenT = nil
+                -- 1. Air Superiority dulu (lock 12s responsif)
+                if #airT > 0 and am.totalAir > 0 then
+                    local t; t, airIdx = pickNext(airT, airIdx)
+                    if t then
+                        F.sendPlaneOrder({action = (am.amraam > 0) and "Amraam" or "Sidewinder", units = {m}, target = t.instance})
+                        engaged, chosenT, lockDur = true, t.instance, 12.0
+                    end
+                end
+                -- 2. Anti-Radar / SEAD exact HARM
+                if (not engaged) and #radarT > 0 and am.harm > 0 then
+                    local t; t, radIdx = pickNext(radarT, radIdx)
+                    if t then
+                        F.sendPlaneOrder({action = "Harm", units = {m}, target = t.instance})
+                        engaged, chosenT, lockDur = true, t.instance, 18.0
+                    end
+                end
+                -- 3. Kapal Selam (Torpedo)
+                if (not engaged) and #subT > 0 and am.torpedo > 0 then
+                    local t; t, subIdx = pickNext(subT, subIdx)
+                    if t then
+                        F.sendPlaneOrder({action = "Torpedo", units = {m}, target = t.instance})
+                        engaged, chosenT, lockDur = true, t.instance, 18.0
+                    end
+                end
+                -- 4. Permukaan (Glide / Bomb / Cruise / Ballistic / Attack / Gun)
+                if (not engaged) and #surfT > 0 then
+                    if am.glide > 0 or am.bomb > 0 then
+                        local act = (am.glide > 0) and "Glide" or "Bomb"
+                        local maxQ = (act == "Glide") and math.min(am.glide, 12) or math.min(am.bomb, ac.isBomber and 16 or 12)
+                        local qList = {}
+                        for _ = 1, math.min(math.max(maxQ, 1), #surfT) do
+                            local t; t, surfIdx = pickNext(surfT, surfIdx)
+                            if t then table.insert(qList, t.instance); chosenT = chosenT or t.instance end
+                        end
+                        if #qList > 0 then F.sendPlaneOrder({action = act, units = {m}, target = qList[1], targets = qList}); engaged = true end
+                    elseif am.albm > 0 or am.cruise > 0 then
+                        local t; t, surfIdx = pickNext(surfT, surfIdx)
+                        if t then F.sendPlaneOrder({action = (am.albm > 0) and "Ballistic" or "Cruise", units = {m}, target = t.instance, rounds = 1, area = true}); engaged, chosenT = true, t.instance end
+                    elseif am.hellfire > 0 then
+                        local t; t, surfIdx = pickNext(surfT, surfIdx)
+                        if t then F.sendPlaneOrder({action = "Attack", units = {m}, target = t.instance, rounds = 2}); engaged, chosenT = true, t.instance end
+                    elseif am.gun > 0 then
+                        local t; t, surfIdx = pickNext(surfT, surfIdx)
+                        if t then F.sendPlaneOrder({action = "Gun", units = {m}, target = t.instance}); engaged, chosenT = true, t.instance end
+                    end
+                end
+                if engaged then
+                    S.airPatrolAttackTarget[m] = chosenT
+                    S.airPatrolAttackCd[m]     = now + lockDur
+                    S.airPatrolAttackLock[m]   = now + lockDur
+                    S.airPatrolTakeoffCd[m]    = now + 14.0
+                    attackedNow = attackedNow + 1
+                end
+            end
+
+            if (not engaged) and (not busyAtk) and #wps > 0 then
+                local needMove = false
+                if ac.isParked then
+                    if now >= (S.airPatrolTakeoffCd[m] or 0) then needMove = true; S.airPatrolTakeoffCd[m] = now + 14.0 end
+                elseif ac.mode ~= "TakingOff" and ac.mode ~= "TakeOff" and ac.mode ~= "Taxiing" then
+                    local curWp = S.airPatrolCurWp[m]
+                    local nearWp = false
+                    if curWp then
+                        local pPos = F.getPlanePos(m)
+                        if pPos then nearWp = distXZ750(pPos, curWp) <= 360 end
+                    end
+                    if nearWp or now >= (S.airPatrolMoveCd[m] or 0) then needMove = true end
+                end
+                if needMove then
+                    S.airPatrolWpIdx = (S.airPatrolWpIdx % #wps) + 1
+                    local bi = ((S.airPatrolWpIdx + idx - 2) % #wps) + 1
+                    table.insert(moveOrders, {unit = m, position = wps[bi]})
+                    table.insert(queueOrders, {unit = m, position = wps[(bi % #wps) + 1]})
+                    S.airPatrolCurWp[m] = wps[bi]; S.airPatrolMoveCd[m] = now + 26.0; patrolledNow = patrolledNow + 1
+                end
+            end
+        end
+
+        if #readyPallets > 0 then
+            local usePalT = (#hvT > 0) and hvT or ((#sqT >= 2) and sqT or {})
+            local sWps, pTIdx = F.getPalletStandoffWaypoints(), 1
+            for idx, ac in ipairs(readyPallets) do
+                local m = ac.model
+                local fired = false
+                if #usePalT > 0 then
+                    local okD, nextI = F.dispatchPalletStrikeForPlane(ac, usePalT, pTIdx, true)
+                    pTIdx = nextI
+                    if okD then fired = true; S.airPatrolTakeoffCd[m] = now + 16.0; attackedNow = attackedNow + 1 end
+                end
+                if (not fired) and now >= (S.airPalletLockUntil[m] or 0) and m:GetAttribute("PalletRelease") == nil and #sWps > 0 then
+                    local needMove = false
+                    if ac.isParked then
+                        if now >= (S.airPatrolTakeoffCd[m] or 0) then needMove = true; S.airPatrolTakeoffCd[m] = now + 16.0 end
+                    elseif ac.mode ~= "TakingOff" and ac.mode ~= "TakeOff" and ac.mode ~= "Taxiing" and now >= (S.airPatrolMoveCd[m] or 0) then
+                        needMove = true
+                    end
+                    if needMove then
+                        local wi = ((S.airPatrolWpIdx + idx - 1) % #sWps) + 1
+                        table.insert(moveOrders, {unit = m, position = sWps[wi]})
+                        table.insert(queueOrders, {unit = m, position = sWps[(wi % #sWps) + 1]})
+                        S.airPatrolCurWp[m] = sWps[wi]; S.airPatrolMoveCd[m] = now + 30.0; patrolledNow = patrolledNow + 1
+                    end
+                end
+            end
+        end
+
+        if #moveOrders > 0 and now >= (S.air750PatrolBatchAt or 0) then
+            S.air750PatrolBatchAt = now + 7.0
+            F.sendBatchedAirPatrol(moveOrders, queueOrders)
+        end
+
+        if attackedNow > 0 then
+            S.airPatrolLastLogAt = now
+            F.setAirStatus(string.format("Patroli [%s]: %d unit serang %d musuh!", scope, attackedNow, #targets), C.bad)
+        elseif patrolledNow > 0 then
+            S.airPatrolLastLogAt = now
+            F.setAirStatus(string.format("Patroli [%s]: %d terbang (Combat:%d Pallet:%d)", scope, patrolledNow, #readyJets, #readyPallets), C.good)
+        end
+    end
+
+    -- ========================================================================
+    -- 5. SINKRONISASI 2-ARAH PENUH DENGAN MASTER ALL-OUT WAR (v7.2.6 / v7.2.7 / v7.3.0)
+    -- ========================================================================
+    if type(F.tickAllOutWar) == "function" then
+        local prevTickAllOut750 = F.tickAllOutWar
+        function F.tickAllOutWar()
+            if S.allOutWarEnabled then
+                -- Suppress runAllOutAirWave lama v7.2.6 agar tidak pernah jalan ganda!
+                S.allOutWarLastAirAt = os.clock() + 999
+            end
+            prevTickAllOut750()
+            if (not S.allOutWarEnabled) or (not F.isStillActive()) then return end
+            local warEnemies, targetEnemies = F.resolveValidWarTargets()
+            if #warEnemies > 0 then
+                local now = os.clock()
+                if now >= (S.airLastAllOutWaveAt or 0) and (not S.airBusy) then
+                    S.airLastAllOutWaveAt = now + 3.2
+                    runUnifiedAirWarWave750(warEnemies, targetEnemies, true, nil, false)
+                end
+            end
+        end
+    end
+
+    if type(F.setAllOutWar) == "function" then
+        local prevSetAllOut750 = F.setAllOutWar
+        function F.setAllOutWar(enable)
+            prevSetAllOut750(enable)
+            local on = (enable == true)
+            if on then
+                S.airGatherHold = false
+                S.airCancelReq  = false
+                S.airAutoStrike = false
+                S.airLastAllOutWaveAt = 0
+                S.allOutWarLastAirAt  = os.clock() + 999
+                if S.airSyncAllOut and (not S.airMainlandPatrol) then
+                    S.airMainlandPatrol = true
+                    S.airPatrolStartedByAllOut = true
+                end
+                if #F.getWarEnemies() > 0 then
+                    task.defer(function()
+                        if F.isStillActive() and S.allOutWarEnabled then pcall(F.tickAllOutWar) end
+                    end)
+                end
+            else
+                S.allOutWarBusyAir = false
+                S.airCancelReq = true
+                if S.airPatrolStartedByAllOut then
+                    S.airPatrolStartedByAllOut = false
+                    S.airMainlandPatrol = false
+                    pcall(F.rtbAircraft, nil, false)
+                end
+            end
+            F.markDirty("air")
+            if F.renderAir then pcall(F.renderAir, true) end
+        end
+    end
+
+    if type(F.onWarSignalChanged) == "function" then
+        local prevOnWar750 = F.onWarSignalChanged
+        function F.onWarSignalChanged(fromStateEvent)
+            prevOnWar750(fromStateEvent)
+            if S.allOutWarEnabled and #F.getWarEnemies() > 0 then
+                S.allOutWarLastAirAt  = os.clock() + 999
+                S.airLastAllOutWaveAt = 0
+                if type(S.airPatrolMoveCd) == "table" then
+                    for k in pairs(S.airPatrolMoveCd) do S.airPatrolMoveCd[k] = nil end
+                end
+            end
+        end
+    end
+
+    -- ========================================================================
+    -- 6. UPGRADE UI RINGKAS DI TAB PESAWAT (UI.airStrikeWrap) + LIFECYCLE
+    -- ========================================================================
+    local function getPatrolScopeLabels750()
+        if S.airPatrolScope == "mainland" then
+            return "Scope: Mainland", "Mainland"
+        elseif S.airPatrolScope == "plot_def" then
+            return "Scope: Jaga Plot", "Jaga Plot"
+        end
+        return "Scope: Mainland+Plot", "Mainland+Plot"
+    end
+
+    local prevBuildUI750 = F.buildUI
+    function F.buildUI()
+        local res = prevBuildUI750()
+        pcall(function()
+            local sCard = UI.airSummaryLbl and UI.airSummaryLbl.Parent or nil
+            local stBar = UI.airStatusLbl and UI.airStatusLbl.Parent or nil
+            if sCard and sCard:IsA("GuiObject") then
+                sCard.Size = UDim2.new(1, -20, 0, 248)
+                if not UI.airPatrolScopeBtn then
+                    UI.airPatrolScopeBtn = F.makeBtn(sCard, "Scope: Mainland+Plot", UDim2.new(0, 8, 0, 219), UDim2.new(0.38, -8, 0, 23), C.cyan, 10)
+                    UI.airPatrolScopeBtn.TextTruncate = Enum.TextTruncate.AtEnd
+                end
+                if not UI.airIncHeliBtn then
+                    UI.airIncHeliBtn = F.makeBtn(sCard, "HeliTmp: OFF", UDim2.new(0.38, 2, 0, 219), UDim2.new(0.26, -4, 0, 23), C.cardAlt, 10)
+                    UI.airIncHeliBtn.TextTruncate = Enum.TextTruncate.AtEnd
+                end
+                if not UI.airAwacsBtn then
+                    UI.airAwacsBtn = F.makeBtn(sCard, "E-7: ON", UDim2.new(0.64, 2, 0, 219), UDim2.new(0.16, -4, 0, 23), C.good, 10)
+                    UI.airAwacsBtn.TextTruncate = Enum.TextTruncate.AtEnd
+                end
+                if not UI.airSyncAowBtn then
+                    UI.airSyncAowBtn = F.makeBtn(sCard, "AOW: ON", UDim2.new(0.80, 2, 0, 219), UDim2.new(0.20, -10, 0, 23), C.good, 10)
+                    UI.airSyncAowBtn.TextTruncate = Enum.TextTruncate.AtEnd
+                end
+            end
+            if stBar and stBar:IsA("GuiObject") then
+                stBar.Position = UDim2.fromOffset(10, 254)
+            end
+            if UI.airListFrame and UI.airListFrame:IsA("GuiObject") then
+                UI.airListFrame.Position = UDim2.fromOffset(10, 284)
+                UI.airListFrame.Size = UDim2.new(1, -20, 1, -292)
+            end
+        end)
+        return res
+    end
+
+    local prevBindTabs750 = F.bindAllTabControls
+    function F.bindAllTabControls()
+        local res = prevBindTabs750()
+        if S.air750BoundSeq == S.runSeq then return res end
+        if not UI.airPatrolScopeBtn then return res end
+        S.air750BoundSeq = S.runSeq
+
+        F.trackConn(UI.airPatrolScopeBtn.MouseButton1Click:Connect(function()
+            if S.airPatrolScope == "both" then S.airPatrolScope = "mainland"
+            elseif S.airPatrolScope == "mainland" then S.airPatrolScope = "plot_def"
+            else S.airPatrolScope = "both" end
+            S.air750PatrolBatchAt = 0
+            saveAir750Cfg()
+            local fullLbl = getPatrolScopeLabels750()
+            F.setAirStatus("Scope Patroli Udara -> " .. fullLbl, C.cyan)
+            F.markDirty("air"); pcall(F.renderAir, true)
+        end))
+
+        if UI.airIncHeliBtn then
+            F.trackConn(UI.airIncHeliBtn.MouseButton1Click:Connect(function()
+                S.airIncludeAttackHeli = not S.airIncludeAttackHeli
+                saveAir750Cfg()
+                if type(F.invalidateCache) == "function" then pcall(F.invalidateCache, "air") end
+                F.setAirStatus(S.airIncludeAttackHeli
+                    and "Heli Tempur Helipad (Viper/SeahawkAttack/ASW): ON! (Heli Transport & Ship AirWing tetap 100% diblokir)"
+                    or  "Heli Tempur Helipad: OFF (hanya Fixed-Wing & Bomber).",
+                    S.airIncludeAttackHeli and C.good or C.muted)
+                F.markDirty("air"); pcall(F.renderAir, true)
+            end))
+        end
+
+        if UI.airAwacsBtn then
+            F.trackConn(UI.airAwacsBtn.MouseButton1Click:Connect(function()
+                S.airAwacsAutoStation = not S.airAwacsAutoStation
+                saveAir750Cfg()
+                F.setAirStatus(S.airAwacsAutoStation
+                    and "E-7 Wedgetail Auto-Station: ON (radar 3000 stud + buff fighter)."
+                    or  "E-7 Wedgetail Auto-Station: OFF.",
+                    S.airAwacsAutoStation and C.good or C.muted)
+                F.markDirty("air"); pcall(F.renderAir, true)
+            end))
+        end
+
+        if UI.airSyncAowBtn then
+            F.trackConn(UI.airSyncAowBtn.MouseButton1Click:Connect(function()
+                S.airSyncAllOut = not S.airSyncAllOut
+                saveAir750Cfg()
+                F.setAirStatus(S.airSyncAllOut
+                    and "Sync ALL-OUT WAR: ON (Patroli otomatis saat SIAGA & RTB bersih saat All-Out OFF)."
+                    or  "Sync ALL-OUT WAR: OFF (Patroli tidak otomatis dinyalakan/dimatikan All-Out War).",
+                    S.airSyncAllOut and C.good or C.muted)
+                F.markDirty("air"); pcall(F.renderAir, true)
+            end))
+        end
+
+        if UI.airMainlandPatrolBtn then
+            F.trackConn(UI.airMainlandPatrolBtn.MouseButton1Click:Connect(function()
+                S.airPatrolStartedByAllOut = false
+            end))
+        end
+        return res
+    end
+
+    local prevConnectRem750 = F.connectGameRemotes
+    function F.connectGameRemotes()
+        local res = prevConnectRem750()
+        if S.air750ResSeq == S.runSeq then return res end
+        ensureAirRemotes750()
+        if R.HeliResult then
+            S.air750ResSeq = S.runSeq
+            F.trackConn(R.HeliResult.OnClientEvent:Connect(function(a1, a2)
+                if not F.isStillActive() then return end
+                local okSrv = (a1 == true)
+                local msg = (type(a2) == "string" and a2) or (type(a1) == "string" and a1) or ""
+                if (not okSrv) and msg ~= "" then
+                    local low = string.lower(msg)
+                    if string.find(low, "limit", 1, true) or string.find(low, "cap", 1, true)
+                        or string.find(low, "maximum", 1, true) or string.find(low, "too many", 1, true)
+                        or string.find(low, "upkeep", 1, true) then
+                        S.airDeployCapPauseUntil = os.clock() + 45.0
+                        S.airDeployCapReason = msg
+                        if type(F.setAirDeployStatus) == "function" then
+                            F.setAirDeployStatus("LIMIT UDARA (Jeda 45s): " .. msg, C.warn)
+                        end
+                        F.markDirty("air")
+                    end
+                end
+            end))
+        end
+        return res
+    end
+
+    local prevRenderAir750 = F.renderAir
+    function F.renderAir(force)
+        local res = prevRenderAir750(force)
+        pcall(function()
+            local fullLbl, shortLbl = getPatrolScopeLabels750()
+            local atWar = (#F.getWarEnemies() > 0)
+            if UI.airPatrolScopeBtn then
+                UI.airPatrolScopeBtn.Text = fullLbl
+                UI.airPatrolScopeBtn.BackgroundColor3 = (S.airPatrolScope == "plot_def") and C.purple
+                    or ((S.airPatrolScope == "mainland") and C.accent or C.cyan)
+            end
+            if UI.airIncHeliBtn then
+                UI.airIncHeliBtn.Text = S.airIncludeAttackHeli and "HeliTmp: ON" or "HeliTmp: OFF"
+                UI.airIncHeliBtn.BackgroundColor3 = S.airIncludeAttackHeli and C.good or C.cardAlt
+            end
+            if UI.airAwacsBtn then
+                UI.airAwacsBtn.Text = S.airAwacsAutoStation and "E-7: ON" or "E-7: OFF"
+                UI.airAwacsBtn.BackgroundColor3 = S.airAwacsAutoStation and C.good or C.cardAlt
+            end
+            if UI.airSyncAowBtn then
+                UI.airSyncAowBtn.Text = S.airSyncAllOut and "AOW: ON" or "AOW: OFF"
+                UI.airSyncAowBtn.BackgroundColor3 = S.airSyncAllOut and C.good or C.cardAlt
+            end
+            if UI.airMainlandPatrolBtn then
+                if S.allOutWarEnabled and atWar then
+                    UI.airMainlandPatrolBtn.Text = "PATROLI (DIAMBIL ALIH ALL-OUT WAR)"
+                    UI.airMainlandPatrolBtn.BackgroundColor3 = C.bad
+                elseif S.airMainlandPatrol then
+                    UI.airMainlandPatrolBtn.Text = "PATROLI UDARA (" .. shortLbl .. "): ON"
+                    UI.airMainlandPatrolBtn.BackgroundColor3 = C.good
+                else
+                    UI.airMainlandPatrolBtn.Text = "Patroli Udara (" .. shortLbl .. "): OFF"
+                    UI.airMainlandPatrolBtn.BackgroundColor3 = C.cardAlt
+                end
+            end
+            if S.airSubTab == "strike" and UI.airSummaryLbl then
+                local _, _, totalOwned, totalReady, _, totalFlying, totalEmpty = F.scanOwnAircraft(1.0)
+                local capTag = (os.clock() < (S.airDeployCapPauseUntil or 0)) and "CAP!" or "OK"
+                local aowTag = (S.allOutWarEnabled and S.airSyncAllOut) and " [ALL-OUT SYNC]" or ""
+                UI.airSummaryLbl.Text = string.format(
+                    "Udara: %d (%s) | Siap:%d | Terbang:%d | Kosong:%d | E-7:%d | HeliTmp:%d%s",
+                    totalOwned or 0, capTag, totalReady or 0, totalFlying or 0, totalEmpty or 0,
+                    S.air750AwacsCnt or 0, S.air750AttHeliCnt or 0, aowTag
+                )
+            elseif S.airSubTab == "deploy" and UI.airDepStatusLbl and os.clock() < (S.airDeployCapPauseUntil or 0) then
+                local rem = math.max(math.ceil(S.airDeployCapPauseUntil - os.clock()), 1)
+                UI.airDepStatusLbl.Text = string.format("Jeda Limit Udara (%ds): %s", rem, tostring(S.airDeployCapReason or "Limit penuh"))
+                UI.airDepStatusLbl.TextColor3 = C.warn
+            end
+        end)
+        return res
+    end
+
+    local prevStopAll750 = F.stopAllAutos
+    function F.stopAllAutos()
+        S.airPatrolStartedByAllOut = false
+        S.airLastAllOutWaveAt = 0
+        S.air750PatrolBatchAt = 0
+        for k in pairs(S.airAwacsStationCd) do S.airAwacsStationCd[k] = nil end
+        return prevStopAll750()
+    end
+
+    local prevCleanup750 = F.cleanupAll
+    function F.cleanupAll()
+        S.air750ResSeq = 0
+        S.air750BoundSeq = 0
+        S.airPatrolStartedByAllOut = false
+        S.airLastAllOutWaveAt = 0
+        S.airDeployCapPauseUntil = 0
+        S.airDeployCapReason = ""
+        S.air750PatrolBatchAt = 0
+        for k in pairs(S.airAwacsStationCd) do S.airAwacsStationCd[k] = nil end
+        return prevCleanup750()
+    end
+    local env750 = F.getGlobalEnv()
+    if type(env750) == "table" then env750._BNC_ALLINONE_CLEANUP = F.cleanupAll end
+end
+-- ==================== AKHIR PATCH v7.5.0 (AIR COMMAND OVERHAUL + ALL-OUT SYNC) ====================
+-- ============================================================================
+-- PATCH v7.5.1: AUTO-REFILL AIR/HELI V1.2 + MIL HQ FULL V1.2 SYNC
+--   * Bagian A: Auto-Refill Air & Heli Tempur Exact V1.2 (HeliKinds rules:
+--     wideSpots {[1]=2,[7]=6}, hugeSpots {[15]=true,[16]=true}, shortSpots,
+--     Helipad firewall anti-HeliTransport, E-7 AWACS priority, Cap/Limit Guard
+--     45s + ChildRemoved instant refill, strict 6-jet LOADOUT_OK_751 + Pallets)
+--   * Bagian B: Mil HQ Full V1.2 Sync (WeaponOrders.GetOrderedItems/Items +
+--     MilitaryPacks Skin/IsLockedFor + MoneyCostFor + B52 & V1.2 Pure-Lua
+--     fallback + QueueMany protocol + storage full skip + SupplyChain pool
+--     check + 4-Sector Military HQ Limit Upgrade strip)
+--   * 0 top-level local baru | 0 module load blocking | Pure ASCII | Zero FPS Drop
+-- ============================================================================
+do
+    local Players751     = Players or game:GetService("Players")
+    local LP751          = LocalPlayer or Players751.LocalPlayer
+    local HttpService751 = HttpService or game:GetService("HttpService")
+
+    local LOADOUT_OK_751 = {
+        F35B = true, F15E = true, F16V = true, A10 = true, AV8B = true, B52 = true,
+    }
+    local PALLET_MASKS_751 = {
+        A400M = "111",
+        C130J = "11",
+    }
+    local M751 = {
+        heliTransportDeny = {
+            MV22B = true, SuperStallion = true, SeahawkUtility = true,
+        },
+        attackHelis = {
+            Viper = true, SeahawkAttack = true, SeahawkASW = true,
+        },
+        helipadAllowed = {
+            F35B = true, AV8B = true,
+            Viper = true, SeahawkAttack = true, SeahawkASW = true,
+        },
+        attackHeliOrder = {"Viper", "SeahawkAttack", "SeahawkASW", "F35B", "AV8B"},
+        kindMeta = {
+            F35B           = {std = true, vtol = true, upkeep = 4500},
+            F15E           = {std = true, long = true, upkeep = 3500},
+            F16V           = {std = true, upkeep = 2500},
+            A10            = {std = true, upkeep = 2200},
+            AV8B           = {std = true, vtol = true, upkeep = 2400},
+            MQ9            = {std = true, noStores = true, upkeep = 1200},
+            A400M          = {wide = true, pallet = true, noStores = true, upkeep = 3200},
+            C130J          = {wide = true, pallet = true, noStores = true, upkeep = 2600},
+            E7             = {wide = true, awacs = true, noStores = true, upkeep = 4000},
+            B52            = {huge = true, bomber = true, upkeep = 6500},
+            Viper          = {heliAttack = true, noStores = true, upkeep = 1800},
+            SeahawkAttack  = {heliAttack = true, noStores = true, upkeep = 1500},
+            SeahawkASW     = {heliAttack = true, noStores = true, upkeep = 1500},
+            MV22B          = {heliTransport = true, noStores = true, upkeep = 1800},
+            SuperStallion  = {heliTransport = true, noStores = true, upkeep = 1500},
+            SeahawkUtility = {heliTransport = true, noStores = true, upkeep = 1200},
+        },
+        airWingCodeMap = {
+            F35 = "F35B", F35B = "F35B",
+            F15 = "F15E", F15E = "F15E",
+            F16 = "F16V", F16V = "F16V",
+            AV8 = "AV8B", AV8B = "AV8B",
+            A10 = "A10",
+            B52 = "B52",
+            MQ9 = "MQ9",
+            A400M = "A400M", A400 = "A400M",
+            C130J = "C130J", C130 = "C130J",
+            E7 = "E7",
+            Viper = "Viper", AH1Z = "Viper",
+            SeahawkAttack = "SeahawkAttack",
+            SeahawkASW = "SeahawkASW",
+            SeahawkUtility = "SeahawkUtility",
+            MV22B = "MV22B", MV22 = "MV22B",
+            SuperStallion = "SuperStallion", CH53E = "SuperStallion",
+        },
+        baseRules = {
+            MilitaryApron = {
+                baseKind = "MilitaryApron", name = "Military Apron",
+                spots = 16, parks = 14, military = true,
+                wideSpots = {[1] = 2, [7] = 6},
+                hugeSpots = {[15] = true, [16] = true},
+            },
+            MilitaryHangarLarge = {
+                baseKind = "MilitaryLargeHangar", name = "Large Military Hangar",
+                spots = 2, military = true,
+            },
+            SmallHangarMilitary = {
+                baseKind = "MilitarySmallHangar", name = "Small Military Hangar",
+                spots = 1, military = true,
+            },
+            LargeHangarCivilian = {
+                baseKind = "LargeHangar", name = "Large Civilian Hangar",
+                spots = 4, military = false,
+                shortSpots = {[3] = true, [4] = true},
+            },
+            SmallHangarCivilian = {
+                baseKind = "SmallHangar", name = "Small Civilian Hangar",
+                spots = 1, military = false,
+            },
+            TerminalSmall = {
+                baseKind = "Apron", name = "Small Terminal Apron",
+                spots = 4, military = false,
+            },
+            Helipad = {
+                baseKind = "Helipad", name = "Helipad",
+                spots = 1, military = true, isHelipad = true,
+            },
+        },
+        capCycle = {0, 16, 24, 32, 48},
+        pooledResMap = {
+            chemicals      = {attr = "FactoryPool_Chemicals",      label = "Chemicals"},
+            semiconductors = {attr = "FactoryPool_Semiconductors", label = "Semiconductors"},
+            electronics    = {attr = "FactoryPool_Electronics",    label = "Electronics"},
+            bauxite        = {attr = "FactoryPool_Bauxite",        label = "Bauxite"},
+            raremetals     = {attr = "FactoryPool_RareMetals",     label = "RareMetals"},
+            ["rare metals"] = {attr = "FactoryPool_RareMetals",    label = "RareMetals"},
+        },
+        supplyFallback = {
+            MRBM             = {"Chemicals", "RareMetals"},
+            HeavyMRBM        = {"Chemicals", "RareMetals"},
+            HypersonicBM     = {"Chemicals", "Semiconductors", "RareMetals"},
+            SLBM             = {"Chemicals", "Semiconductors", "RareMetals"},
+            ArrowInterceptor = {"Semiconductors", "RareMetals"},
+        },
+        validHqCats = {
+            Firearms = true, Vehicles = true, Artillery = true, Drones = true,
+            Missiles = true, Interceptors = true, Helicopters = true, Naval = true,
+        },
+        sectors = {
+            {id = "Ground",     short = "Gnd", attr = "MilitaryHq_Ground"},
+            {id = "Navy",       short = "Nvy", attr = "MilitaryHq_Navy"},
+            {id = "Missiles",   short = "Msl", attr = "MilitaryHq_Missiles"},
+            {id = "AirDefense", short = "AD",  attr = "MilitaryHq_AirDefense"},
+        },
+    }
+
+    local H751 = {}
+
+    -- State & Auto-Save Config v7.5.1
+    D.AIR_751_CFG_FILE       = "BNC_Air751_Cfg.json"
+    S.airDeployCapPauseUntil = tonumber(S.airDeployCapPauseUntil) or 0
+    S.airDeployCapReason     = tostring(S.airDeployCapReason or "")
+    S.airDeployMaxCap        = tonumber(S.airDeployMaxCap) or 0
+    S.airRefillOnlyMilBases  = (S.airRefillOnlyMilBases ~= false)
+    S.airDeployStopNow       = false
+    S.air751ResSeq           = 0
+    S.air751BoundSeq         = 0
+    S.air751RemConnSeq       = 0
+    S.air751AttrSeq          = 0
+    S.air751TransportPads    = setmetatable({}, {__mode = "k"})
+    S.hq751PackSig           = ""
+    S.hq751SecBusy           = false
+    S.hq751LastSecInfo       = nil
+    S.hq751SupplyWarnAt      = 0
+    D.hqCatalogMap751        = {}
+
+    function H751.loadCfg()
+        pcall(function()
+            if S.caps and S.caps.isfile and S.caps.readfile and isfile(D.AIR_751_CFG_FILE) then
+                local okD, dec = pcall(HttpService751.JSONDecode, HttpService751, readfile(D.AIR_751_CFG_FILE))
+                if okD and type(dec) == "table" then
+                    if tonumber(dec.airDeployMaxCap) then
+                        S.airDeployMaxCap = math.max(math.floor(tonumber(dec.airDeployMaxCap)), 0)
+                    end
+                    if type(dec.airRefillOnlyMilBases) == "boolean" then
+                        S.airRefillOnlyMilBases = dec.airRefillOnlyMilBases
+                    end
+                end
+            end
+        end)
+    end
+
+    function H751.saveCfg()
+        pcall(function()
+            if S.caps and S.caps.writefile then
+                writefile(D.AIR_751_CFG_FILE, HttpService751:JSONEncode({
+                    airDeployMaxCap       = S.airDeployMaxCap,
+                    airRefillOnlyMilBases = S.airRefillOnlyMilBases,
+                }))
+            end
+        end)
+        if type(F.saveConfig) == "function" then pcall(F.saveConfig) end
+    end
+    H751.loadCfg()
+
+    function H751.getEffUid()
+        if type(F.getEffectiveOwnerUid) == "function" then
+            local okU, u = pcall(F.getEffectiveOwnerUid)
+            if okU and tonumber(u) then return tonumber(u) end
+        end
+        return (LP751 and (tonumber(LP751:GetAttribute("CoopAs")) or LP751.UserId)) or 0
+    end
+
+    function H751.ensureRemotes()
+        local hf = ReplicatedStorage:FindFirstChild("HeliRemotes")
+        if hf then
+            R.HeliBase   = hf:FindFirstChild("Base")   or R.HeliBase
+            R.HeliOrder  = hf:FindFirstChild("Order")  or R.HeliOrder
+            R.HeliResult = hf:FindFirstChild("Result") or R.HeliResult
+        end
+        local mf = ReplicatedStorage:FindFirstChild("MilitaryRemotes")
+        if mf then
+            R.MilitaryAction = mf:FindFirstChild("MilitaryAction") or R.MilitaryAction
+        end
+        local hqf = ReplicatedStorage:FindFirstChild("MilitaryHqRemotes")
+        if hqf then
+            R.MilHqStatus  = hqf:FindFirstChild("Status")  or R.MilHqStatus
+            R.MilHqUpgrade = hqf:FindFirstChild("Upgrade") or R.MilHqUpgrade
+        end
+    end
+
+    function H751.ensureMods()
+        if type(F.safeRequireModule) ~= "function" then return end
+        if S.caps and S.caps.requireWorks == false then return end
+        if not R.HeliKinds then
+            local m = F.safeRequireModule("HeliKinds", 0.15)
+            if type(m) == "table" then R.HeliKinds = m end
+        end
+        if not R.WeaponOrders then
+            local m = F.safeRequireModule("WeaponOrders", 0.15)
+            if type(m) == "table" then R.WeaponOrders = m end
+        end
+        if not R.MilitaryPacks then
+            local m = F.safeRequireModule("MilitaryPacks", 0.15)
+            if type(m) == "table" then R.MilitaryPacks = m end
+        end
+        if not R.MilitaryCommand then
+            local m = F.safeRequireModule("MilitaryCommand", 0.15)
+            if type(m) == "table" then R.MilitaryCommand = m end
+        end
+    end
+
+    function H751.isShipBase(model)
+        if typeof(model) ~= "Instance" or (not model.Parent) then return false end
+        if model:GetAttribute("ShipKind") ~= nil then return true end
+        local sf = Workspace:FindFirstChild("Ships")
+        if sf and model:IsDescendantOf(sf) then return true end
+        return false
+    end
+
+    function H751.isHeliTransportKind(kId)
+        local s = tostring(kId or "")
+        if M751.heliTransportDeny[s] then return true end
+        local low = string.lower(s)
+        return string.find(low, "mv22", 1, true) ~= nil
+            or string.find(low, "osprey", 1, true) ~= nil
+            or string.find(low, "stallion", 1, true) ~= nil
+            or string.find(low, "seahawkutility", 1, true) ~= nil
+    end
+
+    function H751.resolveKindIdFromToken(raw)
+        if type(raw) == "table" then
+            raw = raw.id or raw.kind or raw.code or ""
+        end
+        local s = tostring(raw or "")
+        if s == "" then return "" end
+        if M751.airWingCodeMap[s] then return M751.airWingCodeMap[s] end
+        if type(F.lookupHeliSpec) == "function" then
+            local sp = F.lookupHeliSpec(s)
+            if type(sp) == "table" and type(sp.id) == "string" and sp.id ~= "" then
+                return sp.id
+            end
+        end
+        return s
+    end
+
+    function H751.getUnitUpkeep(kindId)
+        if type(F.lookupHeliSpec) == "function" then
+            local sp = F.lookupHeliSpec(kindId)
+            if type(sp) == "table" then
+                local u = tonumber(sp.upkeep) or tonumber(sp.upkeepCost) or tonumber(sp.maintenance)
+                if u and u > 0 then return u end
+            end
+        end
+        local km = M751.kindMeta[kindId]
+        return (km and km.upkeep) or 0
+    end
+
+    function H751.countOwnLiveAir()
+        local liveCnt, totUpkeep, awacsCnt = 0, 0, 0
+        local hf = Workspace:FindFirstChild("Helicopters")
+        if not hf then return 0, 0, 0 end
+        local uid = H751.getEffUid()
+        local lpUid = LP751 and LP751.UserId or 0
+        for _, m in ipairs(hf:GetChildren()) do
+            if m:IsA("Model") and m:GetAttribute("Destroyed") ~= true and m:GetAttribute("HeliMode") ~= "Dead" then
+                local own = tonumber(m:GetAttribute("OwnerUserId")) or 0
+                if own == uid or own == lpUid then
+                    local kId = tostring(m:GetAttribute("HeliKind") or m.Name)
+                    liveCnt = liveCnt + 1
+                    totUpkeep = totUpkeep + H751.getUnitUpkeep(kId)
+                    if kId == "E7" then awacsCnt = awacsCnt + 1 end
+                end
+            end
+        end
+        return liveCnt, totUpkeep, awacsCnt
+    end
+
+    -- ========================================================================
+    -- BAGIAN A: AUTO-REFILL AIR & HELI TEMPUR EXACT V1.2
+    -- ========================================================================
+    D.AIR_AUTO_DEPLOY_ORDER = {
+        "F35B", "F15E", "F16V", "A10", "AV8B", "B52", "A400M", "C130J", "E7", "MQ9",
+    }
+    D.AIR_DEPLOY_CATALOG = {
+        {id = "AUTO",          name = "Auto Prioritas (V1.2 + E-7)",    wide = false},
+        {id = "F35B",          name = "F-35B Lightning II",             wide = false},
+        {id = "F15E",          name = "F-15E Strike Eagle",             wide = false},
+        {id = "F16V",          name = "F-16V Viper",                    wide = false},
+        {id = "A10",           name = "A-10 Thunderbolt II",            wide = false},
+        {id = "AV8B",          name = "AV-8B Harrier II",               wide = false},
+        {id = "B52",           name = "B-52H Stratofortress (Huge)",    wide = true, huge = true},
+        {id = "A400M",         name = "A400M Atlas (Wide/Pallet)",      wide = true},
+        {id = "C130J",         name = "C-130J Hercules (Wide/Pallet)",  wide = true},
+        {id = "E7",            name = "E-7 Wedgetail (Wide/AWACS)",     wide = true},
+        {id = "MQ9",           name = "MQ-9 Reaper",                    wide = false},
+        {id = "Viper",         name = "AH-1Z Viper (Helipad)",          wide = false, heliAttack = true},
+        {id = "SeahawkAttack", name = "Seahawk Attack (Helipad)",       wide = false, heliAttack = true},
+        {id = "SeahawkASW",    name = "Seahawk ASW (Helipad)",          wide = false, heliAttack = true},
+    }
+    if S.airDeployKind == "B1B" or S.airDeployKind == "B2" then
+        S.airDeployKind = "AUTO"
+    end
+    if type(D.AIR_BASE_TEMPLATES) == "table" then
+        for tpl, r in pairs(M751.baseRules) do
+            if tpl ~= "Helipad" then
+                D.AIR_BASE_TEMPLATES[tpl] = {
+                    name           = r.name,
+                    baseKind       = r.baseKind,
+                    defaultSpots   = r.spots,
+                    allowsWideEnds = (r.wideSpots ~= nil),
+                    wideSpots      = r.wideSpots,
+                    hugeSpots      = r.hugeSpots,
+                    shortSpots     = r.shortSpots,
+                    military       = r.military,
+                }
+            end
+        end
+    end
+
+    function F.getDynamicAirDeployCatalog()
+        local list, seen = {}, {}
+        for _, it in ipairs(D.AIR_DEPLOY_CATALOG) do
+            seen[it.id] = true
+            table.insert(list, it)
+        end
+        H751.ensureMods()
+        if R.HeliKinds and type(R.HeliKinds.List) == "table" then
+            for _, sp in ipairs(R.HeliKinds.List) do
+                if type(sp) == "table" and type(sp.id) == "string" and (not seen[sp.id])
+                    and sp.id ~= "B1B" and sp.id ~= "B2"
+                    and (not H751.isHeliTransportKind(sp.id))
+                    and F.isFixedWingKindId(sp.id, sp) then
+                    seen[sp.id] = true
+                    table.insert(list, {
+                        id = sp.id,
+                        name = sp.name or sp.id,
+                        wide = (sp.wide == true or sp.huge == true or sp.bomber == true),
+                    })
+                end
+            end
+        end
+        return list
+    end
+
+    function H751.isWideOcc(occ)
+        if type(occ) ~= "table" then return false end
+        local km = M751.kindMeta[occ.kindId]
+        if km and km.wide then return true end
+        local sp = type(F.lookupHeliSpec) == "function" and F.lookupHeliSpec(occ.kindId) or nil
+        return type(sp) == "table" and sp.wide == true
+    end
+
+    function H751.isHugeOcc(occ)
+        if type(occ) ~= "table" then return false end
+        local km = M751.kindMeta[occ.kindId]
+        if km and km.huge then return true end
+        local sp = type(F.lookupHeliSpec) == "function" and F.lookupHeliSpec(occ.kindId) or nil
+        return type(sp) == "table" and (sp.huge == true or sp.bomber == true)
+    end
+
+    function F.doesJetFitBaseSpot(baseRec, spotIdx, kindId)
+        if type(baseRec) ~= "table" or typeof(baseRec.model) ~= "Instance" or (not baseRec.model.Parent) then
+            return false
+        end
+        if H751.isShipBase(baseRec.model) then return false end
+        local kId = tostring(kindId or "")
+        if kId == "" or kId == "B1B" or kId == "B2" or H751.isHeliTransportKind(kId) then
+            return false
+        end
+        local spIdx = tonumber(spotIdx)
+        if (not spIdx) or spIdx < 1 then return false end
+        if baseRec.occMap and baseRec.occMap[spIdx] ~= nil then return false end
+
+        local rule = M751.baseRules[baseRec.tpl]
+        local km = M751.kindMeta[kId] or {}
+        local isHelipad = (baseRec.isHelipad == true) or (baseRec.tpl == "Helipad") or (baseRec.baseKind == "Helipad")
+
+        -- Helipad rules & Heli Transport firewall
+        if isHelipad then
+            if baseRec.isTransportPad or S.htEnabled == true or S.air751TransportPads[baseRec.model] then
+                return false
+            end
+            if not M751.helipadAllowed[kId] then return false end
+            if (not S.airIncludeAttackHeli) and (not (S.airDeployKind == kId and M751.helipadAllowed[S.airDeployKind])) then
+                return false
+            end
+        else
+            if M751.attackHelis[kId] or km.heliAttack then return false end
+            if not F.isFixedWingKindId(kId) then return false end
+        end
+
+        -- 1. Cek R.HeliKinds.FitsSpot & SpotClear dulu via pcall jika tersedia
+        H751.ensureMods()
+        local kindSpec = (type(F.lookupHeliSpec) == "function") and F.lookupHeliSpec(kId) or nil
+        local baseSpec = baseRec.baseSpec
+        local baseKind = baseRec.baseKind or (rule and rule.baseKind) or baseRec.tpl
+        if R.HeliKinds and type(kindSpec) == "table" and type(baseKind) == "string" and baseKind ~= "" then
+            if type(R.HeliKinds.FitsSpot) == "function" then
+                local okF, fits = pcall(R.HeliKinds.FitsSpot, kindSpec, baseKind, spIdx)
+                if okF and fits == false then return false end
+            end
+            if type(R.HeliKinds.SpotClear) == "function" and type(baseSpec) == "table" and type(baseRec.occFn) == "function" then
+                local okC, clr = pcall(R.HeliKinds.SpotClear, baseSpec, spIdx, kindSpec, baseRec.occFn)
+                if okC and clr == false then return false end
+            end
+        end
+
+        -- 2. Exact Pure-Lua V1.2 Structural Rules (selalu aktif sebagai fallback & jaring pengaman)
+        local maxSpots = tonumber(baseRec.spotCount) or (rule and rule.spots) or 1
+        if spIdx > maxSpots then return false end
+        local occMap = baseRec.occMap or {}
+        local isHuge = (km.huge == true) or (type(kindSpec) == "table" and (kindSpec.huge == true or kindSpec.bomber == true))
+        local isWide = (km.wide == true) or (type(kindSpec) == "table" and kindSpec.wide == true)
+        local isLong = (km.long == true) or (type(kindSpec) == "table" and kindSpec.long == true)
+
+        if rule and type(rule.hugeSpots) == "table" then
+            if rule.hugeSpots[spIdx] then
+                if not isHuge then return false end
+                local parks = rule.parks or 14
+                for s = 1, parks do
+                    if occMap[s] ~= nil then return false end
+                end
+            else
+                if isHuge then return false end
+                for hSp in pairs(rule.hugeSpots) do
+                    if occMap[hSp] ~= nil then return false end
+                end
+            end
+        elseif isHuge then
+            return false
+        end
+
+        if rule and type(rule.wideSpots) == "table" then
+            if isWide then
+                local pairSp = rule.wideSpots[spIdx]
+                if not pairSp then return false end
+                if occMap[pairSp] ~= nil then return false end
+            else
+                for wSp, pairSp in pairs(rule.wideSpots) do
+                    if spIdx == pairSp and occMap[wSp] ~= nil and H751.isWideOcc(occMap[wSp]) then
+                        return false
+                    end
+                end
+            end
+        elseif isWide then
+            return false
+        end
+
+        if rule and type(rule.shortSpots) == "table" and rule.shortSpots[spIdx] then
+            if isLong then return false end
+        end
+
+        return true
+    end
+
+    function F.scanAirBases(maxAge)
+        if type(maxAge) == "boolean" then maxAge = maxAge and 0 or 1.2 end
+        local ttl = (maxAge ~= nil) and maxAge or 1.2
+        local nowClk = os.clock()
+        local cached = D.scanCache.airBases
+        if ttl > 0 and cached and (nowClk - cached.at) <= ttl then
+            return cached.bases, cached.totalSpots, cached.emptySpots
+        end
+
+        H751.ensureMods()
+        local uid = H751.getEffUid()
+        local lpUid = LP751 and LP751.UserId or 0
+
+        local liveOccupied = {}
+        local hf = Workspace:FindFirstChild("Helicopters")
+        if hf then
+            for _, m in ipairs(hf:GetChildren()) do
+                if m:IsA("Model") and m:GetAttribute("Destroyed") ~= true and m:GetAttribute("HeliMode") ~= "Dead" then
+                    local own = tonumber(m:GetAttribute("OwnerUserId")) or 0
+                    if own == uid or own == lpUid then
+                        local hbVal = m:FindFirstChild("HomeBase")
+                        local hb = (hbVal and hbVal:IsA("ObjectValue")) and hbVal.Value or nil
+                        local sp = tonumber(m:GetAttribute("HomeSpot"))
+                        local kId = tostring(m:GetAttribute("HeliKind") or m.Name)
+                        if hb and sp then
+                            if not liveOccupied[hb] then liveOccupied[hb] = {} end
+                            liveOccupied[hb][sp] = {
+                                model  = m,
+                                kindId = kId,
+                                mode   = tostring(m:GetAttribute("HeliMode") or "Parked"),
+                            }
+                            if H751.isHeliTransportKind(kId) then
+                                S.air751TransportPads[hb] = true
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
+        local bases, totalSpots, emptySpots = {}, 0, 0
+        local seenBase = {}
+        local ix = F.ensurePlacedIndex()
+        local allowHelipadScan = (S.htEnabled ~= true) and (
+            (S.airIncludeAttackHeli == true)
+            or (S.airDeployKind ~= "AUTO" and M751.helipadAllowed[S.airDeployKind] == true)
+        )
+
+        local function inspectBase(m, tpl)
+            if (not m) or (not m.Parent) or seenBase[m] then return end
+            if H751.isShipBase(m) then return end
+            local rule = M751.baseRules[tpl]
+            if not rule then return end
+            if m:GetAttribute("Destroyed") == true or m:GetAttribute("UnderConstruction") == true then return end
+
+            -- Cek AirWing terlebih dulu agar Helipad Heli Transport selalu terdeteksi & di-skip
+            local awRaw = m:GetAttribute("AirWing")
+            local isTransportPad = (S.air751TransportPads[m] == true)
+            if rule.isHelipad then
+                local lm = liveOccupied[m]
+                if lm then
+                    for _, info in pairs(lm) do
+                        if H751.isHeliTransportKind(info.kindId) then
+                            isTransportPad = true
+                            S.air751TransportPads[m] = true
+                        end
+                    end
+                end
+                if (not isTransportPad) and type(awRaw) == "string" and awRaw ~= "" then
+                    local lowAw = string.lower(awRaw)
+                    if string.find(lowAw, "mv22", 1, true) or string.find(lowAw, "stallion", 1, true)
+                        or string.find(lowAw, "seahawkutility", 1, true) or string.find(lowAw, "osprey", 1, true) then
+                        isTransportPad = true
+                        S.air751TransportPads[m] = true
+                    end
+                end
+                if isTransportPad or (not allowHelipadScan) then
+                    return
+                end
+            end
+
+            local baseSpec, baseKind = nil, rule.baseKind
+            if R.HeliKinds and type(R.HeliKinds.BaseSpec) == "function" then
+                local okB, sp, bk = pcall(R.HeliKinds.BaseSpec, m)
+                if okB and type(sp) == "table" then
+                    baseSpec = sp
+                    if type(bk) == "string" and bk ~= "" then baseKind = bk end
+                end
+            end
+
+            seenBase[m] = true
+            local spotCount = (type(baseSpec) == "table" and tonumber(baseSpec.spots)) or rule.spots or 1
+            if tpl == "MilitaryApron" and spotCount < 16 then spotCount = 16 end
+            if spotCount <= 0 then return end
+
+            local decodedSpots = {}
+            if type(awRaw) == "string" and awRaw ~= "" then
+                local decodedOk = false
+                if R.HeliKinds and type(R.HeliKinds.Decode) == "function" and type(baseSpec) == "table" then
+                    local okD, dec = pcall(R.HeliKinds.Decode, awRaw, baseSpec)
+                    if okD and type(dec) == "table" and type(dec.spots) == "table" then
+                        decodedSpots = dec.spots
+                        decodedOk = true
+                    end
+                end
+                if not decodedOk then
+                    local head = string.match(awRaw, "^([^|]*)") or awRaw
+                    for tok in string.gmatch(head, "[^,]+") do
+                        local spStr, code = string.match(tok, "^(%d+):([%w_]+)")
+                        local sNum = tonumber(spStr)
+                        if sNum and code then
+                            decodedSpots[sNum] = H751.resolveKindIdFromToken(code)
+                        end
+                    end
+                end
+            end
+
+            local occMap, occSpecMap = {}, {}
+            local liveMap = liveOccupied[m] or {}
+            for sIdx = 1, spotCount do
+                local lv = liveMap[sIdx]
+                local dw = decodedSpots[sIdx]
+                if lv then
+                    occMap[sIdx] = lv
+                    occSpecMap[sIdx] = (type(F.lookupHeliSpec) == "function") and F.lookupHeliSpec(lv.kindId) or nil
+                elseif dw ~= nil then
+                    local kId = H751.resolveKindIdFromToken(dw)
+                    if kId ~= "" then
+                        occMap[sIdx] = {model = nil, kindId = kId, mode = "Away/AirWing"}
+                        occSpecMap[sIdx] = (type(F.lookupHeliSpec) == "function") and F.lookupHeliSpec(kId) or nil
+                        if rule.isHelipad and H751.isHeliTransportKind(kId) then
+                            S.air751TransportPads[m] = true
+                            return
+                        end
+                    end
+                end
+            end
+
+            local function occFn(s) return occSpecMap[s] end
+            local baseRec = {
+                model          = m,
+                tpl            = tpl,
+                name           = (type(baseSpec) == "table" and type(baseSpec.title) == "string" and baseSpec.title) or rule.name or F.getDisplayName(tpl),
+                isMilitary     = (rule.military == true),
+                isHelipad      = (rule.isHelipad == true),
+                isTransportPad = isTransportPad,
+                baseSpec       = baseSpec,
+                baseKind       = baseKind,
+                spotCount      = spotCount,
+                emptyCount     = 0,
+                spots          = {},
+                occMap         = occMap,
+                occSpecMap     = occSpecMap,
+                occFn          = occFn,
+            }
+
+            local wideMap  = rule.wideSpots
+            local hugeMap  = rule.hugeSpots
+            local shortMap = rule.shortSpots
+            local checkList = (S.airDeployKind ~= "AUTO") and {S.airDeployKind}
+                or (baseRec.isHelipad and M751.attackHeliOrder or D.AIR_AUTO_DEPLOY_ORDER)
+
+            for sIdx = 1, spotCount do
+                local occ = occMap[sIdx]
+                local spotTag = (baseRec.isHelipad and "HELIPAD")
+                    or ((hugeMap and hugeMap[sIdx]) and "HUGE/B52")
+                    or ((wideMap and wideMap[sIdx]) and "WIDE/E7/A400M")
+                    or ((shortMap and shortMap[sIdx]) and "SHORT(NoF15E)")
+                    or "JET"
+                local isClear = (occ == nil)
+                local blockedOverlap = false
+
+                if isClear then
+                    local anyFits = false
+                    for _, kId in ipairs(checkList) do
+                        if F.doesJetFitBaseSpot(baseRec, sIdx, kId) then
+                            anyFits = true
+                            break
+                        end
+                    end
+                    if not anyFits then
+                        blockedOverlap = true
+                        isClear = false
+                    end
+                end
+
+                totalSpots = totalSpots + 1
+                if isClear then
+                    baseRec.emptyCount = baseRec.emptyCount + 1
+                    emptySpots = emptySpots + 1
+                end
+                table.insert(baseRec.spots, {
+                    index          = sIdx,
+                    isEmpty        = isClear,
+                    blockedOverlap = blockedOverlap,
+                    spotTag        = spotTag,
+                    occupant       = occ,
+                })
+            end
+
+            table.insert(bases, baseRec)
+        end
+
+        if ix and ix.built then
+            if ix.airBases then
+                for m, tpl in pairs(ix.airBases) do inspectBase(m, tpl) end
+            end
+            if ix.allOwn then
+                for m, tpl in pairs(ix.allOwn) do
+                    if (not seenBase[m]) and M751.baseRules[tpl] then inspectBase(m, tpl) end
+                end
+            elseif ix.allOwnScan then
+                for m, tpl in pairs(ix.allOwnScan) do
+                    if (not seenBase[m]) and M751.baseRules[tpl] then inspectBase(m, tpl) end
+                end
+            end
+        else
+            local pr = Workspace:FindFirstChild("PlacedRoads")
+            if pr then
+                for _, m in ipairs(pr:GetChildren()) do
+                    if m:IsA("Model") then
+                        local o = tonumber(m:GetAttribute("PlacementOwnerUserId")) or 0
+                        if o == uid or o == lpUid then
+                            local tpl = tostring(m:GetAttribute("RoadTemplateName") or m.Name)
+                            if M751.baseRules[tpl] then inspectBase(m, tpl) end
+                        end
+                    end
+                end
+            end
+        end
+
+        table.sort(bases, function(a, b)
+            if a.isMilitary ~= b.isMilitary then return a.isMilitary end
+            if a.isHelipad ~= b.isHelipad then return not a.isHelipad end
+            if (a.emptyCount > 0) ~= (b.emptyCount > 0) then return a.emptyCount > 0 end
+            if a.spotCount ~= b.spotCount then return a.spotCount > b.spotCount end
+            return a.name < b.name
+        end)
+
+        D.scanCache.airBases = {at = nowClk, bases = bases, totalSpots = totalSpots, emptySpots = emptySpots}
+        return bases, totalSpots, emptySpots
+    end
+
+    function F.pickDeployKindForSpot(baseRec, spotIdx, stockOverride, liveAwacsOverride)
+        if type(baseRec) ~= "table" then return nil end
+        local function getStk(k)
+            if type(stockOverride) == "table" and stockOverride[k] ~= nil then
+                return tonumber(stockOverride[k]) or 0
+            end
+            return F.getAircraftWarehouseStock(k)
+        end
+
+        if S.airDeployKind ~= "AUTO" then
+            local k = S.airDeployKind
+            if getStk(k) > 0 and F.doesJetFitBaseSpot(baseRec, spotIdx, k) then
+                return k
+            end
+            return nil
+        end
+
+        local spInfo = baseRec.spots and baseRec.spots[spotIdx]
+        local tag = spInfo and spInfo.spotTag or "JET"
+
+        if baseRec.isHelipad then
+            for _, k in ipairs(M751.attackHeliOrder) do
+                if getStk(k) > 0 and F.doesJetFitBaseSpot(baseRec, spotIdx, k) then
+                    return k
+                end
+            end
+            return nil
+        end
+
+        if tag == "HUGE/B52" then
+            if getStk("B52") > 0 and F.doesJetFitBaseSpot(baseRec, spotIdx, "B52") then
+                return "B52"
+            end
+            return nil
+        end
+
+        if tag == "WIDE/E7/A400M" then
+            local liveAwacs = liveAwacsOverride
+            if liveAwacs == nil then
+                local _, _, aCnt = H751.countOwnLiveAir()
+                liveAwacs = aCnt
+            end
+            if S.airAwacsAutoStation == true and liveAwacs <= 0 and getStk("E7") > 0
+                and F.doesJetFitBaseSpot(baseRec, spotIdx, "E7") then
+                return "E7"
+            end
+            local wideOrder = {"A400M", "C130J", "E7", "F35B", "F15E", "F16V", "A10", "AV8B", "MQ9"}
+            for _, k in ipairs(wideOrder) do
+                if getStk(k) > 0 and F.doesJetFitBaseSpot(baseRec, spotIdx, k) then
+                    return k
+                end
+            end
+            return nil
+        end
+
+        for _, k in ipairs(D.AIR_AUTO_DEPLOY_ORDER) do
+            if getStk(k) > 0 and F.doesJetFitBaseSpot(baseRec, spotIdx, k) then
+                return k
+            end
+        end
+        return nil
+    end
+
+    function H751.applyPostDeploy(base, spot, kindId)
+        if not F.isStillActive() then return end
+        if typeof(base) ~= "Instance" or (not base.Parent) then return end
+        local sp = tonumber(spot)
+        if (not sp) or sp < 1 then return end
+        local kId = tostring(kindId or "")
+        H751.ensureRemotes()
+        if not (R.HeliBase and R.HeliBase:IsA("RemoteEvent")) then return end
+
+        local mySeq = S.runSeq
+        if LOADOUT_OK_751[kId] then
+            if not S.airLdAutoBestOnExec then return end
+            local sk = tostring(base:GetAttribute("PlacementId") or base:GetAttribute("ShipId") or base) .. ":" .. tostring(sp)
+            if type(S.v737LoadoutHoldSlot) == "table" then
+                S.v737LoadoutHoldSlot[sk] = os.clock() + 4.5
+            end
+            task.delay(0.35, function()
+                if (not F.isStillActive()) or S.runSeq ~= mySeq or (not S.airLdAutoBestOnExec) then return end
+                if base and base.Parent and type(F.sendOptimalLoadoutFast737) == "function" then
+                    pcall(F.sendOptimalLoadoutFast737, base, sp, kId, false)
+                end
+            end)
+            task.delay(1.65, function()
+                if (not F.isStillActive()) or S.runSeq ~= mySeq then return end
+                if S.airLdAutoBestOnExec and base and base.Parent and type(F.sendOptimalLoadoutFast737) == "function" then
+                    pcall(F.sendOptimalLoadoutFast737, base, sp, kId, false)
+                end
+                if type(S.v737LoadoutHoldSlot) == "table" then
+                    S.v737LoadoutHoldSlot[sk] = nil
+                end
+            end)
+        elseif PALLET_MASKS_751[kId] then
+            local mask = PALLET_MASKS_751[kId]
+            task.delay(0.45, function()
+                if (not F.isStillActive()) or S.runSeq ~= mySeq then return end
+                if base and base.Parent and R.HeliBase and R.HeliBase.Parent then
+                    pcall(function() R.HeliBase:FireServer(base, "Pallets", sp, mask) end)
+                end
+            end)
+        end
+        -- Unit noStores (MQ9, E7, Viper, SeahawkAttack, SeahawkASW): 0% kirim Loadout / LoadoutAll!
+    end
+
+    function F.scheduleOptimalAfterDeploy737(base, spot, kindId)
+        H751.applyPostDeploy(base, spot, kindId)
+    end
+
+    function F.deployAircraftToSpot(baseRec, spotIdx, kindId, isAuto)
+        H751.ensureRemotes()
+        if not (R.HeliBase and R.HeliBase:IsA("RemoteEvent")) then
+            if not isAuto then F.setAirDeployStatus("HeliRemotes.Base tidak ditemukan!", C.bad) end
+            return false
+        end
+        local now = os.clock()
+        if now < (S.airDeployCapPauseUntil or 0) then
+            local rem = math.max(math.ceil(S.airDeployCapPauseUntil - now), 1)
+            if not isAuto then
+                F.setAirDeployStatus(string.format("[LIMIT SERVER] %s (Jeda %ds)", tostring(S.airDeployCapReason or "Limit penuh"), rem), C.warn)
+            end
+            return false
+        end
+        if (S.airDeployMaxCap or 0) > 0 then
+            local liveCnt = H751.countOwnLiveAir()
+            if liveCnt >= S.airDeployMaxCap then
+                if not isAuto then
+                    F.setAirDeployStatus(string.format("Cap Udara Tercapai (%d/%d) - tidak kirim Buy.", liveCnt, S.airDeployMaxCap), C.warn)
+                end
+                return false
+            end
+        end
+        if type(baseRec) ~= "table" or typeof(baseRec.model) ~= "Instance" or (not baseRec.model.Parent) then
+            return false
+        end
+
+        local k = kindId or F.pickDeployKindForSpot(baseRec, spotIdx)
+        if not k then
+            if not isAuto then F.setAirDeployStatus("Stok gudang 0 atau unit tidak muat di Spot #" .. tostring(spotIdx) .. ".", C.warn) end
+            return false
+        end
+        if F.getAircraftWarehouseStock(k) <= 0 then
+            if not isAuto then F.setAirDeployStatus("Stok gudang " .. k .. " = 0.", C.warn) end
+            return false
+        end
+        if not F.doesJetFitBaseSpot(baseRec, spotIdx, k) then
+            if not isAuto then F.setAirDeployStatus(k .. " tidak muat / terhalang di " .. tostring(baseRec.name) .. " Spot #" .. tostring(spotIdx) .. ".", C.warn) end
+            return false
+        end
+
+        local hf = Workspace:FindFirstChild("Helicopters")
+        local beforeCnt = hf and #hf:GetChildren() or 0
+        local beforeStock = F.getAircraftWarehouseStock(k)
+        local beforeAw = tostring(baseRec.model:GetAttribute("AirWing") or "")
+        local sendAt = os.clock()
+        S.airLastServerOk = true
+        S.airLastServerMsg = ""
+
+        local okFire, fErr = pcall(function()
+            R.HeliBase:FireServer(baseRec.model, "Buy", spotIdx, k)
+        end)
+        if not okFire then
+            if not isAuto then F.setAirDeployStatus("Deploy error: " .. tostring(fErr), C.bad) end
+            return false
+        end
+
+        local worked = false
+        for _ = 1, 12 do
+            task.wait(0.05)
+            if (not F.isStillActive()) or S.airDeployStopNow then break end
+            local afterCnt = hf and #hf:GetChildren() or 0
+            local afterStock = F.getAircraftWarehouseStock(k)
+            local afterAw = tostring(baseRec.model:GetAttribute("AirWing") or "")
+            if (afterStock < beforeStock) or (afterCnt > beforeCnt) or (afterAw ~= beforeAw) then
+                worked = true
+                break
+            end
+            if (S.airLastServerReplyAt or 0) >= sendAt then
+                if S.airLastServerOk == true then worked = true end
+                break
+            end
+        end
+
+        F.invalidateCache("airBases")
+        F.invalidateCache("air")
+        F.markDirty("air")
+        if worked then
+            H751.applyPostDeploy(baseRec.model, spotIdx, k)
+            local extraTag = LOADOUT_OK_751[k] and " + Loadout" or (PALLET_MASKS_751[k] and " + Pallets" or "")
+            F.setAirDeployStatus(string.format("DEPLOY SUKSES! %s -> %s #%d%s", k, tostring(baseRec.name), spotIdx, extraTag), C.good)
+            return true
+        end
+        if (not isAuto) and os.clock() >= (S.airDeployCapPauseUntil or 0) then
+            local msg = (S.airLastServerMsg ~= "") and S.airLastServerMsg or "ditolak server (cek limit/stok/spot)"
+            F.setAirDeployStatus("Deploy gagal (" .. k .. " #" .. tostring(spotIdx) .. "): " .. tostring(msg), C.bad)
+        end
+        return false
+    end
+
+    function F.deployAllEmptyAirSpots(isAuto)
+        if not F.isStillActive() then return end
+        local now = os.clock()
+        if now < (S.airDeployCapPauseUntil or 0) then
+            local rem = math.max(math.ceil(S.airDeployCapPauseUntil - now), 1)
+            if (not isAuto) or S.airSubTab == "deploy" then
+                F.setAirDeployStatus(string.format("[LIMIT SERVER] %s (Jeda %ds)", tostring(S.airDeployCapReason or "Limit penuh"), rem), C.warn)
+            end
+            return
+        end
+        if S.airDeployBusy then
+            if not isAuto then F.setAirDeployStatus("Masih menjalankan proses deploy lain...", C.warn) end
+            return
+        end
+        if (S.airDeployMaxCap or 0) > 0 then
+            local liveCnt = H751.countOwnLiveAir()
+            if liveCnt >= S.airDeployMaxCap then
+                if not isAuto then
+                    F.setAirDeployStatus(string.format("Cap Udara Tercapai (%d/%d) - tidak kirim remote.", liveCnt, S.airDeployMaxCap), C.warn)
+                end
+                return
+            end
+        end
+
+        H751.ensureRemotes()
+        if not (R.HeliBase and R.HeliBase:IsA("RemoteEvent")) then
+            if not isAuto then F.setAirDeployStatus("HeliRemotes.Base tidak ditemukan!", C.bad) end
+            return
+        end
+
+        S.airDeployBusy = true
+        S.airDeployStopNow = false
+        local mySeq = S.runSeq
+
+        task.spawn(function()
+            local ok, err = pcall(function()
+                local deployed, failedInRow = 0, 0
+                local triedSpot = {}
+                local maxSteps = isAuto and 8 or 48
+
+                for _ = 1, maxSteps do
+                    if (not F.isStillActive()) or S.runSeq ~= mySeq or S.airDeployStopNow then break end
+                    if os.clock() < (S.airDeployCapPauseUntil or 0) then break end
+                    local liveCnt, _, liveAwacs = H751.countOwnLiveAir()
+                    if (S.airDeployMaxCap or 0) > 0 and liveCnt >= S.airDeployMaxCap then break end
+
+                    local bases = F.scanAirBases(0)
+                    local pickedBase, pickedSpot, pickedKind = nil, nil, nil
+
+                    -- Pass 1: Prioritaskan 1x E-7 AWACS di spot wide kosong (MilitaryApron spot 1/7)
+                    if S.airDeployKind == "AUTO" and S.airAwacsAutoStation == true
+                        and liveAwacs <= 0 and F.getAircraftWarehouseStock("E7") > 0 then
+                        for _, b in ipairs(bases) do
+                            if b.tpl == "MilitaryApron" and ((not S.airRefillOnlyMilBases) or b.isMilitary) then
+                                for _, sp in ipairs(b.spots) do
+                                    local key = tostring(b.model) .. ":" .. tostring(sp.index)
+                                    if sp.isEmpty and sp.spotTag == "WIDE/E7/A400M" and (not triedSpot[key])
+                                        and F.doesJetFitBaseSpot(b, sp.index, "E7") then
+                                        pickedBase, pickedSpot, pickedKind = b, sp.index, "E7"
+                                        triedSpot[key] = true
+                                        break
+                                    end
+                                end
+                                if pickedBase then break end
+                            end
+                        end
+                    end
+
+                    -- Pass 2: Spot kosong normal sesuai prioritas V1.2 & filter Base Militer
+                    if not pickedBase then
+                        for _, b in ipairs(bases) do
+                            if (not S.airRefillOnlyMilBases) or b.isMilitary then
+                                for _, sp in ipairs(b.spots) do
+                                    local key = tostring(b.model) .. ":" .. tostring(sp.index)
+                                    if sp.isEmpty and (not triedSpot[key]) then
+                                        local k = F.pickDeployKindForSpot(b, sp.index, nil, liveAwacs)
+                                        if k then
+                                            pickedBase, pickedSpot, pickedKind = b, sp.index, k
+                                            triedSpot[key] = true
+                                            break
+                                        end
+                                    end
+                                end
+                                if pickedBase then break end
+                            end
+                        end
+                    end
+
+                    if not pickedBase then break end
+                    if F.deployAircraftToSpot(pickedBase, pickedSpot, pickedKind, true) then
+                        deployed = deployed + 1
+                        failedInRow = 0
+                    else
+                        failedInRow = failedInRow + 1
+                        if S.airDeployStopNow or os.clock() < (S.airDeployCapPauseUntil or 0) or failedInRow >= 3 then
+                            break
+                        end
+                    end
+                    task.wait(0.28)
+                end
+
+                F.invalidateCache("airBases")
+                F.invalidateCache("air")
+                F.markDirty("air")
+                if os.clock() < (S.airDeployCapPauseUntil or 0) then
+                    local rem = math.max(math.ceil(S.airDeployCapPauseUntil - os.clock()), 1)
+                    F.setAirDeployStatus(string.format("[LIMIT SERVER] %s (Jeda %ds)", tostring(S.airDeployCapReason or "Limit penuh"), rem), C.warn)
+                elseif deployed > 0 then
+                    F.setAirDeployStatus(string.format("SELESAI! %d unit di-deploy (V1.2 exact, 0 spam loadout)!", deployed), C.good)
+                elseif not isAuto then
+                    local liveCnt = H751.countOwnLiveAir()
+                    if (S.airDeployMaxCap or 0) > 0 and liveCnt >= S.airDeployMaxCap then
+                        F.setAirDeployStatus(string.format("Cap Udara Tercapai (%d/%d).", liveCnt, S.airDeployMaxCap), C.warn)
+                    else
+                        F.setAirDeployStatus("0 unit di-deploy (semua spot cocok penuh atau stok gudang 0).", C.warn)
+                    end
+                end
+            end)
+            S.airDeployBusy = false
+            if not ok then F.setAirDeployStatus("DeployErr: " .. tostring(err), C.bad) end
+            if F.isStillActive() and F.safeRender then pcall(F.safeRender, true) end
+        end)
+    end
+
+    function F.tickAirAutoRefill()
+        if (not F.isStillActive()) or (not S.airAutoRefill) or S.airDeployBusy then return end
+        local now = os.clock()
+        if now < (S.airDeployCapPauseUntil or 0) then return end
+        if (now - (S.airDeployLastTickAt or 0)) < 4.5 then return end
+        S.airDeployLastTickAt = now
+
+        local liveCnt, _, liveAwacs = H751.countOwnLiveAir()
+        if (S.airDeployMaxCap or 0) > 0 and liveCnt >= S.airDeployMaxCap then return end
+
+        local bases = F.scanAirBases(1.2)
+        for _, b in ipairs(bases) do
+            if ((not S.airRefillOnlyMilBases) or b.isMilitary) and b.emptyCount > 0 then
+                for _, sp in ipairs(b.spots) do
+                    if sp.isEmpty and F.pickDeployKindForSpot(b, sp.index, nil, liveAwacs) ~= nil then
+                        F.deployAllEmptyAirSpots(true)
+                        return
+                    end
+                end
+            end
+        end
+    end
+
+    -- ========================================================================
+    -- BAGIAN B: MIL HQ FULL V1.2 SYNC (WeaponOrders + MilitaryPacks + QueueMany)
+    -- ========================================================================
+    do
+        local v12Prices = {
+            M16           = 100,
+            SRBM          = 8000,
+            MRBM          = 13000,
+            HypersonicBM  = 26000,
+            GLCM          = 10500,
+            HARM          = 3000,
+            PalletMissile = 6000,
+            GlideBomb     = 700,
+            SLBM          = 26000,
+            ASBM          = 42857,
+            Yakhont       = 21430,
+        }
+        if type(D.HQ_BUILTIN_CATALOG) == "table" then
+            for _, bOrd in ipairs(D.HQ_BUILTIN_CATALOG) do
+                if bOrd and v12Prices[bOrd.id] then
+                    bOrd.moneyCost = v12Prices[bOrd.id]
+                end
+            end
+            local v12Addons = {
+                {id = "B52",        displayName = "B-52H Stratofortress", category = "Helicopters", kindLabel = "Strategic Bomber",   moneyCost = 1400000, cycleTime = 540, researchId = "B52", factoryTemplates = {LargeMilitaryFactory = true}},
+                {id = "LeclercXLR", displayName = "Leclerc XLR",          category = "Vehicles",    kindLabel = "Tank",               moneyCost = 18200,   cycleTime = 105, militaryPack = "France",  factoryTemplates = {LargeMilitaryFactory = true}},
+                {id = "VBCI",       displayName = "VBCI",                 category = "Vehicles",    kindLabel = "APC",                moneyCost = 6300,    cycleTime = 55,  militaryPack = "France",  factoryTemplates = {LargeMilitaryFactory = true}},
+                {id = "Caesar",     displayName = "CAESAR SPG",           category = "Artillery",   kindLabel = "Self-Propelled Gun", moneyCost = 15400,   cycleTime = 95,  militaryPack = "France",  factoryTemplates = {LargeMilitaryFactory = true}},
+                {id = "SAMPT",      displayName = "SAMP/T",               category = "Vehicles",    kindLabel = "Air Defence",        moneyCost = 16800,   cycleTime = 100, militaryPack = "France",  factoryTemplates = {LargeMilitaryFactory = true}},
+                {id = "T90M",       displayName = "T-90M Proryv",         category = "Vehicles",    kindLabel = "Tank",               moneyCost = 18200,   cycleTime = 105, militaryPack = "Russia",  factoryTemplates = {LargeMilitaryFactory = true}},
+                {id = "T72B3",      displayName = "T-72B3",               category = "Vehicles",    kindLabel = "Tank",               moneyCost = 14000,   cycleTime = 90,  militaryPack = "Russia",  factoryTemplates = {LargeMilitaryFactory = true}},
+                {id = "BMP2",       displayName = "BMP-2",                category = "Vehicles",    kindLabel = "Fighting Vehicle",   moneyCost = 5250,    cycleTime = 45,  militaryPack = "Russia",  factoryTemplates = {LargeMilitaryFactory = true}},
+                {id = "S350",       displayName = "S-350 Vityaz",         category = "Vehicles",    kindLabel = "Air Defence",        moneyCost = 16800,   cycleTime = 100, militaryPack = "Russia",  factoryTemplates = {LargeMilitaryFactory = true}},
+                {id = "Smerch",     displayName = "BM-30 Smerch",         category = "Artillery",   kindLabel = "Rocket Artillery",   moneyCost = 12600,   cycleTime = 80,  militaryPack = "Russia",  factoryTemplates = {LargeMilitaryFactory = true}},
+                {id = "M1A2TUSK",   displayName = "M1A2 SEP TUSK",        category = "Vehicles",    kindLabel = "Tank",               moneyCost = 18200,   cycleTime = 105, militaryPack = "USA",     factoryTemplates = {LargeMilitaryFactory = true}},
+                {id = "Bradley",    displayName = "M2A3 Bradley",         category = "Vehicles",    kindLabel = "Fighting Vehicle",   moneyCost = 5250,    cycleTime = 45,  militaryPack = "USA",     factoryTemplates = {LargeMilitaryFactory = true}},
+                {id = "Stryker",    displayName = "Stryker ICV",          category = "Vehicles",    kindLabel = "APC",                moneyCost = 6300,    cycleTime = 55,  militaryPack = "USA",     factoryTemplates = {LargeMilitaryFactory = true}},
+                {id = "StrykerATGM",displayName = "Stryker ATGM",         category = "Vehicles",    kindLabel = "Anti-Tank Vehicle",  moneyCost = 7000,    cycleTime = 60,  militaryPack = "USA",     factoryTemplates = {LargeMilitaryFactory = true}},
+                {id = "HimarsFlex", displayName = "HIMARS Flex",          category = "Artillery",   kindLabel = "Rocket Artillery",   moneyCost = 13500,   cycleTime = 85,  militaryPack = "USA",     factoryTemplates = {LargeMilitaryFactory = true}},
+                {id = "JLTV",       displayName = "JLTV",                 category = "Vehicles",    kindLabel = "Infantry Truck",     moneyCost = 2400,    cycleTime = 35,  militaryPack = "USA",     factoryTemplates = {LargeMilitaryFactory = true}},
+                {id = "Puma",       displayName = "Puma IFV",             category = "Vehicles",    kindLabel = "Fighting Vehicle",   moneyCost = 6500,    cycleTime = 55,  militaryPack = "Germany", factoryTemplates = {LargeMilitaryFactory = true}},
+                {id = "KAT1",       displayName = "MAN KAT1 Logistics",   category = "Vehicles",    kindLabel = "Supply Truck",       moneyCost = 2100,    cycleTime = 30,  militaryPack = "Germany", factoryTemplates = {LargeMilitaryFactory = true}},
+            }
+            for _, item in ipairs(v12Addons) do
+                if not D.HQ_BUILTIN_BY_ID[item.id] then
+                    table.insert(D.HQ_BUILTIN_CATALOG, item)
+                    D.HQ_BUILTIN_BY_ID[item.id] = item
+                end
+            end
+        end
+        if type(D.hqCatalogById) == "table" then
+            table.clear(D.hqCatalogById)
+        else
+            D.hqCatalogById = {}
+        end
+    end
+
+    function H751.normHqCat(cat)
+        local c = tostring(cat or "")
+        if M751.validHqCats[c] then return c end
+        local low = string.lower(c)
+        if low == "aircraft" or low == "planes" or low == "bombers" or low == "air" or low == "helicopter" then
+            return "Helicopters"
+        elseif low == "ships" or low == "navy" or low == "vessels" then
+            return "Naval"
+        elseif low == "missile" then
+            return "Missiles"
+        elseif low == "interceptor" then
+            return "Interceptors"
+        elseif low == "drone" then
+            return "Drones"
+        elseif low == "vehicle" or low == "armor" or low == "tanks" then
+            return "Vehicles"
+        elseif low == "firearm" or low == "infantry" or low == "weapons" then
+            return "Firearms"
+        end
+        return "Firearms"
+    end
+
+    function H751.normFactoryTemplates(ft, fallback)
+        local out = {}
+        if type(ft) == "table" then
+            local hasAny = false
+            for k, v in pairs(ft) do
+                if type(k) == "number" and type(v) == "string" and v ~= "" then
+                    out[v] = true; hasAny = true
+                elseif type(k) == "string" and v == true then
+                    out[k] = true; hasAny = true
+                end
+            end
+            if hasAny then return out end
+        end
+        if type(fallback) == "table" and next(fallback) ~= nil then
+            return fallback
+        end
+        return {LargeMilitaryFactory = true}
+    end
+
+    function H751.getActivePackName()
+        local p = LP751 and LP751:GetAttribute("MilitaryPackActive")
+        if type(p) == "string" and p ~= "" then return p end
+        if R.MilitaryPacks and type(R.MilitaryPacks.GetView) == "function" then
+            local okV, vw = pcall(R.MilitaryPacks.GetView, LP751)
+            if okV and type(vw) == "table" then
+                local a = vw.active or vw.activePack or vw.pack or vw.id
+                if type(a) == "string" and a ~= "" then return a end
+            elseif okV and type(vw) == "string" and vw ~= "" then
+                return vw
+            end
+        end
+        return ""
+    end
+
+    function F.getHqCatalog()
+        H751.ensureMods()
+        local activePack = H751.getActivePackName()
+        local packSig = tostring(activePack) .. "|" .. (R.WeaponOrders and "1" or "0") .. "|" .. (R.MilitaryPacks and "1" or "0")
+        if #D.hqCatalogById > 0 and S.hq751PackSig == packSig then
+            return D.hqCatalogById
+        end
+        S.hq751PackSig = packSig
+
+        local list, seen = {}, {}
+        local map = {}
+        local function pushEntry(e)
+            if type(e) == "table" and type(e.id) == "string" and e.id ~= "" and (not seen[e.id]) then
+                seen[e.id] = true
+                table.insert(list, e)
+                map[e.id] = e
+            end
+        end
+
+        local liveItems = nil
+        if R.WeaponOrders then
+            if type(R.WeaponOrders.GetOrderedItems) == "function" then
+                local okG, resG = pcall(R.WeaponOrders.GetOrderedItems)
+                if okG and type(resG) == "table" and #resG > 0 then
+                    liveItems = resG
+                end
+            end
+            if (not liveItems) and type(R.WeaponOrders.Items) == "table" then
+                liveItems = {}
+                for _, ord in pairs(R.WeaponOrders.Items) do
+                    if type(ord) == "table" and ord.id then
+                        table.insert(liveItems, ord)
+                    end
+                end
+            end
+        end
+
+        if type(liveItems) == "table" then
+            for _, ord in ipairs(liveItems) do
+                if type(ord) == "table" and type(ord.id) == "string" and ord.id ~= "" then
+                    local isLocked = false
+                    if R.MilitaryPacks and type(R.MilitaryPacks.IsLockedFor) == "function" then
+                        local okL, lk = pcall(R.MilitaryPacks.IsLockedFor, LP751, ord)
+                        if okL and lk == true then isLocked = true end
+                    end
+                    local hasSavedTgt = (S.hqTargets and S.hqTargets[ord.id] and (tonumber(S.hqTargets[ord.id].qty) or 0) > 0)
+                    if (not isLocked) or hasSavedTgt then
+                        local b = D.HQ_BUILTIN_BY_ID[ord.id]
+                        local dispName = ord.displayName or ord.name or (b and b.displayName) or ord.id
+                        if R.MilitaryPacks and type(R.MilitaryPacks.Skin) == "function" then
+                            local okSk, sk = pcall(R.MilitaryPacks.Skin, activePack, ord.id)
+                            if okSk then
+                                if type(sk) == "string" and sk ~= "" then
+                                    dispName = sk
+                                elseif type(sk) == "table" and type(sk.displayName or sk.name) == "string" and (sk.displayName or sk.name) ~= "" then
+                                    dispName = sk.displayName or sk.name
+                                end
+                            end
+                        end
+                        local mCost = tonumber(ord.moneyCost) or (b and b.moneyCost) or 0
+                        if R.WeaponOrders and type(R.WeaponOrders.MoneyCostFor) == "function" then
+                            local okC, mc = pcall(R.WeaponOrders.MoneyCostFor, LP751, ord)
+                            if okC and tonumber(mc) then mCost = tonumber(mc) end
+                        end
+                        local sc = (type(R.WeaponOrders.SupplyChain) == "table" and R.WeaponOrders.SupplyChain[ord.id])
+                            or ord.supplyChain or nil
+                        pushEntry({
+                            id               = ord.id,
+                            displayName      = dispName,
+                            category         = H751.normHqCat(ord.category or (b and b.category) or "Firearms"),
+                            moneyCost        = mCost,
+                            cycleTime        = tonumber(ord.cycleTime) or (b and b.cycleTime) or 20,
+                            researchId       = ord.researchId or (b and b.researchId) or ord.id,
+                            outputAttribute  = ord.outputAttribute or (b and b.outputAttribute) or (ord.id .. "Total"),
+                            militaryPack     = ord.militaryPack or (b and b.militaryPack) or nil,
+                            packCounterpart  = ord.packCounterpart or nil,
+                            isPackLocked     = isLocked,
+                            supplyChain      = sc,
+                            factoryTemplates = H751.normFactoryTemplates(ord.factoryTemplates, b and b.factoryTemplates),
+                            rawOrder         = ord,
+                        })
+                    end
+                end
+            end
+        end
+
+        -- Pure-Lua Fallback V1.2 (jika WeaponOrders tidak tersedia atau ada item builtin belum masuk)
+        for _, b in ipairs(D.HQ_BUILTIN_CATALOG) do
+            if not seen[b.id] then
+                local isLocked = false
+                if type(b.militaryPack) == "string" and b.militaryPack ~= "" then
+                    local ownsAttr = LP751 and LP751:GetAttribute("MilitaryPack_" .. b.militaryPack)
+                    if ownsAttr == true then
+                        isLocked = false
+                    elseif activePack ~= "" and string.lower(activePack) == string.lower(b.militaryPack) then
+                        isLocked = false
+                    elseif ownsAttr == false or activePack ~= "" then
+                        isLocked = true
+                    end
+                end
+                local hasSavedTgt = (S.hqTargets and S.hqTargets[b.id] and (tonumber(S.hqTargets[b.id].qty) or 0) > 0)
+                if (not isLocked) or hasSavedTgt then
+                    pushEntry({
+                        id               = b.id,
+                        displayName      = b.displayName or b.id,
+                        category         = H751.normHqCat(b.category),
+                        moneyCost        = tonumber(b.moneyCost) or 0,
+                        cycleTime        = tonumber(b.cycleTime) or 20,
+                        researchId       = b.researchId or b.id,
+                        outputAttribute  = b.outputAttribute or (b.id .. "Total"),
+                        militaryPack     = b.militaryPack,
+                        packCounterpart  = b.packCounterpart,
+                        isPackLocked     = isLocked,
+                        supplyChain      = b.supplyChain or M751.supplyFallback[b.id],
+                        factoryTemplates = H751.normFactoryTemplates(b.factoryTemplates, nil),
+                    })
+                end
+            end
+        end
+
+        if not liveItems then
+            table.sort(list, function(a, b)
+                if a.category ~= b.category then return tostring(a.category) < tostring(b.category) end
+                return (a.moneyCost or 0) < (b.moneyCost or 0)
+            end)
+        end
+
+        D.hqCatalogById = list
+        D.hqCatalogMap751 = map
+        return list
+    end
+
+    function F.getHqItemStock(itemId)
+        local key = tostring(itemId or "")
+        local v = LP751 and tonumber(LP751:GetAttribute(key .. "Total")) or nil
+        if v == nil then
+            local e = D.hqCatalogMap751 and D.hqCatalogMap751[key]
+            if e and type(e.outputAttribute) == "string" and e.outputAttribute ~= "" and LP751 then
+                v = tonumber(LP751:GetAttribute(e.outputAttribute))
+            end
+        end
+        if v == nil and LP751 then
+            v = tonumber(LP751:GetAttribute(key .. "Stored"))
+        end
+        return math.max(math.floor(v or 0), 0)
+    end
+
+    function F.isHqItemUnlocked(entry)
+        if type(entry) ~= "table" then return false end
+        if entry.isPackLocked == true then return false end
+        local val = LP751 and LP751:GetAttribute("Research_" .. tostring(entry.researchId or entry.id))
+        if val == false then return false end
+        if R.WeaponOrders and type(R.WeaponOrders.IsDevelopmentLocked) == "function" then
+            local okD, devLocked = pcall(R.WeaponOrders.IsDevelopmentLocked, LP751, entry.rawOrder or entry)
+            if okD and devLocked == true then return false end
+        end
+        return true
+    end
+
+    function H751.rebuildHqRows()
+        pcall(function()
+            if type(UI.hqRows) == "table" then
+                for id, r in pairs(UI.hqRows) do
+                    if r and r.frame then pcall(function() r.frame:Destroy() end) end
+                    UI.hqRows[id] = nil
+                end
+            end
+            UI.hqRows = {}
+            UI.hqRowsBuilt = false
+            if type(D.hqCatalogById) == "table" then table.clear(D.hqCatalogById) end
+            S.hq751PackSig = ""
+            if UI.hqListFrame and type(F.buildHqRowsOnce) == "function" then
+                F.buildHqRowsOnce()
+            end
+            F.markDirty("hq")
+        end)
+    end
+
+    -- 2. Override F.scanHqFactories(maxAge): TTL 3.5s + live invalidation + Operational + storage full
+    function F.scanHqFactories(maxAge)
+        local ttl = (maxAge ~= nil) and maxAge or 1.0
+        local now = os.clock()
+        local cached = D.scanCache.hqFac
+        if ttl > 0 and cached and (now - cached.at) <= ttl then
+            return cached.list, cached.totalQ, cached.totalAuto, cached.inPipeById
+        end
+
+        local list, totalQ, totalAuto, inPipeById = {}, 0, 0, {}
+        local ix = F.ensurePlacedIndex()
+        if ix and ix.hqFactories then
+            for m, tpl in pairs(ix.hqFactories) do
+                if m and m.Parent and tpl ~= "EvilMilitaryFactory"
+                    and m:GetAttribute("Destroyed") ~= true
+                    and m:GetAttribute("UnderConstruction") ~= true
+                    and m:GetAttribute("Operational") ~= false then
+                    local ov = S.hqExactCache[m]
+                    if ov and ((not ov.at) or (now - ov.at) > 3.5) then
+                        S.hqExactCache[m] = nil
+                        ov = nil
+                    end
+                    local liveQEnc  = tostring(m:GetAttribute("WeaponOrderQueue") or "")
+                    local liveAEnc  = tostring(m:GetAttribute("WeaponAutoOrders") or "")
+                    local liveQAttr = tonumber(m:GetAttribute("WeaponOrderQueueLength"))
+                    local useOvEnc  = false
+                    if ov and ov.encoded ~= nil then
+                        local ovPipe = F.countPipeItems(ov.encoded)
+                        if liveQAttr ~= nil then
+                            local liveQInt = math.floor(liveQAttr)
+                            local synced = (liveQInt >= ovPipe and (ovPipe == 0 or liveQEnc ~= ""))
+                            local dropped = (ov.initQAttr ~= nil and liveQInt ~= math.floor(ov.initQAttr) and liveQInt < ovPipe)
+                                or (ov.initQAttr == nil and liveQInt < ovPipe)
+                            if synced or dropped then
+                                S.hqExactCache[m] = nil
+                                ov = nil
+                            else
+                                useOvEnc = true
+                            end
+                        else
+                            useOvEnc = true
+                        end
+                    end
+                    local qEnc = useOvEnc and ov.encoded or liveQEnc
+                    local aEnc = (ov and ov.auto ~= nil) and ov.auto or liveAEnc
+
+                    local qPipe, qTokens = F.countPipeItems(qEnc)
+                    for _, tok in ipairs(qTokens) do inPipeById[tok] = (inPipeById[tok] or 0) + 1 end
+
+                    local actRaw = m:GetAttribute("ActiveWeaponOrder")
+                    local hasActive = (type(actRaw) == "string" and actRaw ~= "" and actRaw ~= "None")
+                    if hasActive then inPipeById[actRaw] = (inPipeById[actRaw] or 0) + 1 end
+
+                    local prodSt = tostring(m:GetAttribute("WeaponProductionStatus") or "")
+                    local isStorageFull = (string.find(string.lower(prodSt), "storage full", 1, true) ~= nil)
+
+                    local qAttr = liveQAttr or 0
+                    local queued = useOvEnc and qPipe or math.max(math.floor(qAttr), qPipe, 0)
+                    local autoCnt, autoList = F.countPipeItems(aEnc)
+                    local totalOrders = queued + (hasActive and 1 or 0)
+
+                    totalQ = totalQ + totalOrders
+                    totalAuto = totalAuto + autoCnt
+                    table.insert(list, {
+                        model         = m,
+                        tpl           = tpl,
+                        qLen          = queued,
+                        totalOrders   = totalOrders,
+                        hasActive     = hasActive,
+                        autoCount     = autoCnt,
+                        autoList      = autoList,
+                        freeSlots     = math.max(D.HQ_MAX_QUEUE - queued, 0),
+                        isStorageFull = isStorageFull,
+                        prodStatus    = prodSt,
+                    })
+                end
+            end
+        end
+
+        for reqId, info in pairs(S.hqExactReqs) do
+            if type(info) == "table" and (info.action == "QueueOrder" or info.action == "QueueMany")
+                and type(info.orderId) == "string" and info.orderId ~= "" then
+                if (now - (info.at or 0)) <= 25.0 then
+                    inPipeById[info.orderId] = (inPipeById[info.orderId] or 0) + math.max(tonumber(info.count) or 1, 1)
+                else
+                    S.hqExactReqs[reqId] = nil
+                end
+            end
+        end
+
+        D.scanCache.hqFac = {at = now, list = list, totalQ = totalQ, totalAuto = totalAuto, inPipeById = inPipeById}
+        return list, totalQ, totalAuto, inPipeById
+    end
+
+    function H751.checkPooledSupply(entry)
+        if type(entry) ~= "table" or (not LP751) then return true, nil end
+        local sc = entry.supplyChain
+        if type(sc) ~= "table" then return true, nil end
+        local function inspectTab(t)
+            for k, v in pairs(t) do
+                if type(k) == "number" and type(v) == "string" then
+                    local pm = M751.pooledResMap[string.lower(v)]
+                    if pm then
+                        local av = LP751:GetAttribute(pm.attr)
+                        if av ~= nil and (tonumber(av) or 0) <= 0 then
+                            return false, pm.label
+                        end
+                    end
+                elseif type(k) == "string" then
+                    local lowK = string.lower(k)
+                    local pm = M751.pooledResMap[lowK]
+                    if pm and ((type(v) == "number" and v > 0) or v == true) then
+                        local av = LP751:GetAttribute(pm.attr)
+                        if av ~= nil and (tonumber(av) or 0) <= 0 then
+                            return false, pm.label
+                        end
+                    elseif type(v) == "table" and (lowK == "inputs" or lowK == "needs" or lowK == "resources" or lowK == "pooled") then
+                        local okSub, missSub = inspectTab(v)
+                        if not okSub then return false, missSub end
+                    end
+                elseif type(v) == "table" then
+                    local nm = v.resource or v.name or v.id
+                    if type(nm) == "string" then
+                        local pm = M751.pooledResMap[string.lower(nm)]
+                        if pm then
+                            local av = LP751:GetAttribute(pm.attr)
+                            if av ~= nil and (tonumber(av) or 0) <= 0 then
+                                return false, pm.label
+                            end
+                        end
+                    end
+                end
+            end
+            return true, nil
+        end
+        return inspectTab(sc)
+    end
+
+    function H751.yieldIfWarHigh(mySeq, myDispSeq)
+        local dl = os.clock() + 4.5
+        while D.netQueueHigh and #D.netQueueHigh > 0 and os.clock() < dl do
+            if (not F.isStillActive()) or S.runSeq ~= mySeq then return false end
+            if myDispSeq and (S.hqDispatchCancel or S.hqDispatchSeq ~= myDispSeq) then return false end
+            task.wait(0.15)
+        end
+        if (not F.isStillActive()) or S.runSeq ~= mySeq then return false end
+        if myDispSeq and (S.hqDispatchCancel or S.hqDispatchSeq ~= myDispSeq) then return false end
+        return true
+    end
+
+    -- 3. Override F.tickHqAuto(): V1.2 QueueMany + storage full skip + SupplyChain pool check
+    function F.tickHqAuto()
+        local now = os.clock()
+        local pendByFac = {}
+        for id, info in pairs(S.hqExactReqs) do
+            if type(info) ~= "table" or (now - (info.at or 0)) > 25.0 then
+                S.hqExactReqs[id] = nil
+            elseif (info.action == "QueueOrder" or info.action == "QueueMany") and typeof(info.factory) == "Instance" then
+                pendByFac[info.factory] = (pendByFac[info.factory] or 0) + math.max(tonumber(info.count) or 1, 1)
+            end
+        end
+
+        if S.hqClearBusy and (now - (S.hqClearAt or 0)) > 25.0 then
+            S.hqClearBusy = false
+            pcall(function() if UI.hqClearAllBtn then UI.hqClearAllBtn.Text = "Clear Antrian" end end)
+        end
+        if S.hqDispatchBusy and (now - (S.hqDispatchAt or 0)) > 25.0 then
+            S.hqDispatchBusy   = false
+            S.hqDispatchCancel = true
+            S.hqDispatchDone   = 0
+            S.hqDispatchTotal  = 0
+        end
+        if S.hqDispatchBusy or S.hqClearBusy or (not S.hqRestockMaster) then return end
+        H751.ensureRemotes()
+        local rem = R.MilitaryAction
+        if not (rem and rem.Parent) then return end
+
+        local facs, _, _, inPipeById = F.scanHqFactories(0.8)
+        if not facs or #facs == 0 then
+            if Workspace:FindFirstChild("PlacedRoads") and D.ownIndex and D.ownIndex.built == true then
+                F.ensurePlacedIndex()
+                if type(F.processPendingIndexQueue) == "function" then
+                    pcall(F.processPendingIndexQueue, 400)
+                end
+                if (now - (S.hqRecoverAt or 0)) >= 12.0 then
+                    S.hqRecoverAt = now
+                    F.invalidateCache("hqFac")
+                    facs, _, _, inPipeById = F.scanHqFactories(0)
+                    if (not facs or #facs == 0) and (not D.ownIndex.rebuilding) and type(F.rebuildPlacedIndexAsync) == "function" then
+                        task.spawn(function() pcall(F.rebuildPlacedIndexAsync, true) end)
+                    end
+                end
+            end
+            if not facs or #facs == 0 then
+                if (now - (S.hqIdleMsgAt or 0)) >= 6.0 then
+                    S.hqIdleMsgAt = now
+                    F.setHqStatus("Standby AFK: 0 pabrik militer operasional terdeteksi...", C.warn)
+                end
+                return
+            end
+        end
+        inPipeById = inPipeById or {}
+
+        local workFacs, storageFullCnt = {}, 0
+        for _, f in ipairs(facs) do
+            if f and f.model and f.model.Parent and f.tpl ~= "EvilMilitaryFactory"
+                and now >= ((S.hqFacFailAt[f.model] or 0) + 6.0) then
+                if f.isStorageFull then
+                    storageFullCnt = storageFullCnt + 1
+                else
+                    local pend   = pendByFac[f.model] or 0
+                    local qLen   = (tonumber(f.qLen) or 0) + pend
+                    local totOrd = (tonumber(f.totalOrders) or 0) + pend
+                    local freeS  = math.max((tonumber(f.freeSlots) or 0) - pend, 0)
+                    local act    = (f.hasActive == true) or (pend > 0)
+                    if freeS > 0 then
+                        table.insert(workFacs, {
+                            model       = f.model,
+                            tpl         = f.tpl,
+                            qLen        = qLen,
+                            totalOrders = totOrd,
+                            hasActive   = act,
+                            freeSlots   = freeS,
+                        })
+                    end
+                end
+            end
+        end
+
+        if #workFacs == 0 then
+            local _, _, totDef = F.countActiveHqTargets()
+            if (totDef or 0) > 0 and (now - (S.hqIdleMsgAt or 0)) >= 6.0 then
+                S.hqIdleMsgAt = now
+                if storageFullCnt > 0 then
+                    F.setHqStatus(string.format("Standby: %d pabrik 'storage full' (gudang penuh) - skip spam!", storageFullCnt), C.warn)
+                else
+                    F.setHqStatus("Standby AFK: Semua pabrik penuh antrean (menunggu selesai)...", C.muted)
+                end
+            end
+            return
+        end
+
+        local catMap = {}
+        for _, e in ipairs(F.getHqCatalog()) do catMap[e.id] = e end
+
+        local needList, rawDeficitCnt, minUnitCost = {}, 0, 0
+        local supplyBlocked = {}
+        for id, rec in pairs(S.hqTargets) do
+            if type(rec) == "table" and rec.enabled and (rec.qty or 0) > 0 then
+                local entry = catMap[id]
+                if entry and F.isHqItemUnlocked(entry) then
+                    local deficit = rec.qty - (F.getHqItemStock(id) + (inPipeById[id] or 0))
+                    if deficit > 0 then
+                        local okSup, missRes = H751.checkPooledSupply(entry)
+                        if not okSup then
+                            table.insert(supplyBlocked, string.format("%s(%s=0)", tostring(entry.displayName or id), tostring(missRes)))
+                        else
+                            rawDeficitCnt = rawDeficitCnt + 1
+                            local uCost = tonumber(entry.moneyCost) or 0
+                            if uCost > 0 and (minUnitCost == 0 or uCost < minUnitCost) then minUnitCost = uCost end
+                            local compatAll, compatIdle = {}, {}
+                            local facTpls = entry.factoryTemplates
+                            if type(facTpls) == "table" then
+                                for _, wf in ipairs(workFacs) do
+                                    if facTpls[wf.tpl] == true then
+                                        table.insert(compatAll, wf)
+                                        if (not wf.hasActive) and wf.qLen == 0 then
+                                            table.insert(compatIdle, wf)
+                                        end
+                                    end
+                                end
+                            end
+                            if #compatAll > 0 then
+                                table.insert(needList, {
+                                    entry       = entry,
+                                    deficit     = deficit,
+                                    id          = id,
+                                    compatAll   = compatAll,
+                                    compatIdle  = compatIdle,
+                                    idlePtr     = 1,
+                                    compatCount = #compatAll,
+                                    doneA       = (#compatIdle == 0),
+                                    doneB       = false,
+                                })
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
+        if #needList == 0 then
+            if #supplyBlocked > 0 and (now - (S.hq751SupplyWarnAt or 0)) >= 6.0 then
+                S.hq751SupplyWarnAt = now
+                F.setHqStatus("Skip Bahan Kosong: " .. table.concat(supplyBlocked, ", "), C.warn)
+            elseif rawDeficitCnt > 0 and (now - (S.hqIdleMsgAt or 0)) >= 6.0 then
+                S.hqIdleMsgAt = now
+                F.setHqStatus("Standby AFK: Pabrik kompatibel penuh / cooldown...", C.muted)
+            end
+            return
+        end
+        table.sort(needList, function(a, b) return a.id < b.id end)
+
+        local ls = LP751 and LP751:FindFirstChild("leaderstats")
+        local money = ls and ls:FindFirstChild("Money") and tonumber(ls.Money.Value) or 0
+        local MAX_WAVE_JOBS = 180
+        local maxQ = tonumber(D.HQ_MAX_QUEUE) or 50
+        local nItems = #needList
+        local cursor = ((tonumber(S.hqRrCursor) or 1) - 1) % nItems + 1
+        local planJobs = {}
+
+        -- FASE A: Nyalakan SEMUA pabrik Idle dulu
+        local activeA = 0
+        for _, it in ipairs(needList) do
+            if not it.doneA then activeA = activeA + 1 end
+        end
+        local guardA, guardAMax = 0, MAX_WAVE_JOBS * nItems + nItems + 8
+        while #planJobs < MAX_WAVE_JOBS and activeA > 0 and guardA < guardAMax do
+            guardA = guardA + 1
+            local chosenIdx = nil
+            for off = 0, nItems - 1 do
+                local tryIdx = ((cursor - 1 + off) % nItems) + 1
+                if not needList[tryIdx].doneA then chosenIdx = tryIdx; break end
+            end
+            if not chosenIdx then break end
+            local item = needList[chosenIdx]
+            local entry = item.entry
+            local unitCost = tonumber(entry.moneyCost) or 0
+            local afford = (unitCost > 0) and math.floor(money / unitCost) or item.deficit
+            local remNeed = math.min(item.deficit, afford)
+            if remNeed <= 0 then
+                item.doneA = true; item.doneB = true; activeA = activeA - 1
+                cursor = (chosenIdx % nItems) + 1
+            else
+                local best = nil
+                local idleList = item.compatIdle
+                while item.idlePtr <= #idleList do
+                    local cand = idleList[item.idlePtr]
+                    item.idlePtr = item.idlePtr + 1
+                    if cand and (not cand.hasActive) and cand.qLen == 0 and cand.freeSlots > 0 then
+                        best = cand; break
+                    end
+                end
+                if not best then
+                    item.doneA = true; activeA = activeA - 1
+                    cursor = (chosenIdx % nItems) + 1
+                else
+                    local fairShare = math.max(1, math.ceil(remNeed / math.max(item.compatCount, 1)))
+                    local batchCnt = math.min(remNeed, best.freeSlots, fairShare, maxQ)
+                    if batchCnt > 0 then
+                        table.insert(planJobs, {fac = best.model, itemId = entry.id, disp = entry.displayName, cnt = batchCnt})
+                        best.qLen = best.qLen + batchCnt
+                        best.totalOrders = best.totalOrders + batchCnt
+                        best.freeSlots = math.max(best.freeSlots - batchCnt, 0)
+                        best.hasActive = true
+                        if best.freeSlots <= 0 then item.compatCount = math.max(item.compatCount - 1, 1) end
+                        item.deficit = item.deficit - batchCnt
+                        money = math.max(money - unitCost * batchCnt, 0)
+                        if item.deficit <= 0 then item.doneA = true; item.doneB = true; activeA = activeA - 1 end
+                        cursor = (chosenIdx % nItems) + 1
+                        S.hqRrCursor = cursor
+                    else
+                        item.doneA = true; item.doneB = true; activeA = activeA - 1
+                        cursor = (chosenIdx % nItems) + 1
+                    end
+                end
+            end
+        end
+
+        -- FASE B: Isi pabrik antrean terpendek
+        local activeB = 0
+        for _, it in ipairs(needList) do
+            if (not it.doneB) and it.deficit > 0 then activeB = activeB + 1 else it.doneB = true end
+        end
+        local guardB, guardBMax = 0, MAX_WAVE_JOBS * nItems + nItems + 8
+        while #planJobs < MAX_WAVE_JOBS and activeB > 0 and guardB < guardBMax do
+            guardB = guardB + 1
+            local chosenIdx = nil
+            for off = 0, nItems - 1 do
+                local tryIdx = ((cursor - 1 + off) % nItems) + 1
+                if not needList[tryIdx].doneB then chosenIdx = tryIdx; break end
+            end
+            if not chosenIdx then break end
+            local item = needList[chosenIdx]
+            local entry = item.entry
+            local unitCost = tonumber(entry.moneyCost) or 0
+            local afford = (unitCost > 0) and math.floor(money / unitCost) or item.deficit
+            local remNeed = math.min(item.deficit, afford)
+            if remNeed <= 0 then
+                item.doneB = true; activeB = activeB - 1
+                cursor = (chosenIdx % nItems) + 1
+            else
+                local best, nCompat = nil, 0
+                for _, cand in ipairs(item.compatAll) do
+                    if cand.freeSlots > 0 then
+                        nCompat = nCompat + 1
+                        if (not best) or cand.totalOrders < best.totalOrders
+                            or (cand.totalOrders == best.totalOrders and cand.qLen < best.qLen) then
+                            best = cand
+                        end
+                    end
+                end
+                if (not best) or nCompat == 0 then
+                    item.doneB = true; activeB = activeB - 1
+                    cursor = (chosenIdx % nItems) + 1
+                else
+                    local fairShare = math.max(1, math.ceil(remNeed / math.max(nCompat, 1)))
+                    local batchCnt = math.min(remNeed, best.freeSlots, fairShare, maxQ)
+                    if batchCnt > 0 then
+                        table.insert(planJobs, {fac = best.model, itemId = entry.id, disp = entry.displayName, cnt = batchCnt})
+                        best.qLen = best.qLen + batchCnt
+                        best.totalOrders = best.totalOrders + batchCnt
+                        best.freeSlots = math.max(best.freeSlots - batchCnt, 0)
+                        best.hasActive = true
+                        item.deficit = item.deficit - batchCnt
+                        money = math.max(money - unitCost * batchCnt, 0)
+                        if item.deficit <= 0 then item.doneB = true; activeB = activeB - 1 end
+                        cursor = (chosenIdx % nItems) + 1
+                        S.hqRrCursor = cursor
+                    else
+                        item.doneB = true; activeB = activeB - 1
+                        cursor = (chosenIdx % nItems) + 1
+                    end
+                end
+            end
+        end
+
+        local totalJobs = #planJobs
+        if totalJobs == 0 then
+            if (now - (S.hqIdleMsgAt or 0)) >= 6.0 then
+                S.hqIdleMsgAt = now
+                if minUnitCost > 0 and money < minUnitCost then
+                    F.setHqStatus(string.format("Standby AFK: Uang kurang (%s < %s).", F.shortMoney(money), F.shortMoney(minUnitCost)), C.warn)
+                else
+                    F.setHqStatus("Standby AFK: Menunggu slot pabrik / kapasitas gudang...", C.muted)
+                end
+            end
+            return
+        end
+
+        -- Eksekusi Chunked 6 pabrik / 0.16s pakai protokol resmi V1.2: QueueMany (>1) / QueueOrder (1)
+        S.hqDispatchSeq    = (tonumber(S.hqDispatchSeq) or 0) + 1
+        local myDispSeq    = S.hqDispatchSeq
+        local mySeq        = S.runSeq
+        S.hqDispatchBusy   = true
+        S.hqDispatchCancel = false
+        S.hqDispatchAt     = now
+        S.hqDispatchDone   = 0
+        S.hqDispatchTotal  = totalJobs
+
+        task.spawn(function()
+            local sentUnits, sentByName, facTouched, usedMany = 0, {}, {}, 0
+            local okW, errW = pcall(function()
+                for i = 1, totalJobs, 6 do
+                    if (not F.isStillActive()) or S.runSeq ~= mySeq or S.hqDispatchCancel
+                        or S.hqDispatchSeq ~= myDispSeq or (not S.hqRestockMaster) or S.hqClearBusy then
+                        break
+                    end
+                    if not H751.yieldIfWarHigh(mySeq, myDispSeq) then break end
+                    if (not rem) or (not rem.Parent) then break end
+
+                    local lastIdx = math.min(i + 5, totalJobs)
+                    for j = i, lastIdx do
+                        local job = planJobs[j]
+                        if job and job.fac and job.fac.Parent and (job.cnt or 0) > 0 then
+                            local sendCnt = math.clamp(math.floor(tonumber(job.cnt) or 1), 1, maxQ)
+                            local actName = (sendCnt > 1) and "QueueMany" or "QueueOrder"
+                            S.hqExactReqId = (tonumber(S.hqExactReqId) or 500000) + 1
+                            local reqId = S.hqExactReqId
+                            S.hqExactReqs[reqId] = {
+                                action  = "QueueOrder",
+                                factory = job.fac,
+                                orderId = job.itemId,
+                                count   = sendCnt,
+                                at      = os.clock(),
+                            }
+                            local okF = pcall(function()
+                                rem:FireServer(actName, job.fac, job.itemId, reqId, sendCnt)
+                            end)
+                            if okF then
+                                sentUnits = sentUnits + sendCnt
+                                sentByName[job.disp] = (sentByName[job.disp] or 0) + sendCnt
+                                facTouched[job.fac] = true
+                                if actName == "QueueMany" then usedMany = usedMany + 1 end
+                                D.cacheStats.netSentTotal = (D.cacheStats.netSentTotal or 0) + 1
+                            else
+                                S.hqExactReqs[reqId] = nil
+                            end
+                        end
+                        S.hqDispatchDone = j
+                    end
+                    S.hqDispatchAt = os.clock()
+                    F.setHqStatus(string.format("QueueMany V1.2: %d/%d pabrik...", S.hqDispatchDone, totalJobs), C.accent)
+                    if lastIdx < totalJobs then task.wait(0.16) end
+                end
+            end)
+
+            if S.hqDispatchSeq == myDispSeq then
+                S.hqDispatchBusy  = false
+                S.hqDispatchDone  = 0
+                S.hqDispatchTotal = 0
+            end
+            if not okW then
+                F.setHqStatus("DispatchErr: " .. tostring(errW), C.bad)
+            elseif sentUnits > 0 then
+                F.invalidateCache("hqFac")
+                local nFac, parts = 0, {}
+                for _ in pairs(facTouched) do nFac = nFac + 1 end
+                for nm, c in pairs(sentByName) do table.insert(parts, string.format("%s +%d", nm, c)) end
+                table.sort(parts)
+                local warnTail = (#supplyBlocked > 0) and (" | SkipBahan:" .. #supplyBlocked) or ""
+                F.setHqStatus(string.format("Restock V1.2 (%d pab, %d Many): %s%s", nFac, usedMany, table.concat(parts, ", "), warnTail), C.accent)
+                F.markDirty("hq")
+            end
+        end)
+    end
+
+    -- ========================================================================
+    -- BAGIAN C: UPGRADE LIMIT 4 SEKTOR HQ + UI (0 OVERLAP PC/HP) + LIFECYCLE
+    -- ========================================================================
+    function H751.getSectorInfo(secId)
+        local attrName = "MilitaryHq_" .. tostring(secId)
+        local lv = LP751 and math.clamp(math.floor(tonumber(LP751:GetAttribute(attrName)) or 0), 0, 3) or 0
+        local ready = LP751 and (LP751:GetAttribute("MilitaryHqReady") == true) or false
+        local detail = ""
+        if secId == "Ground" then
+            detail = string.format("(%d)", 30 + 10 * lv)
+        elseif secId == "Navy" then
+            detail = (lv > 0) and ("(+" .. lv .. ")") or ""
+        elseif secId == "Missiles" then
+            detail = string.format("(+%d%%)", 15 * lv)
+        elseif secId == "AirDefense" then
+            detail = string.format("(+%d%%)", 10 * lv)
+        end
+        return lv, ready, detail
+    end
+
+    function H751.refreshSectorButtons()
+        if type(UI.hqSecBtns) ~= "table" then return end
+        pcall(function()
+            for _, sDef in ipairs(M751.sectors) do
+                local btn = UI.hqSecBtns[sDef.id]
+                if btn and btn.Parent then
+                    local lv, ready, detail = H751.getSectorInfo(sDef.id)
+                    if lv >= 3 then
+                        btn.Text = string.format("%s MAX%s", sDef.short, detail)
+                        btn.BackgroundColor3 = C.good
+                    elseif ready then
+                        btn.Text = string.format("%s Lv%d%s+", sDef.short, lv, detail)
+                        btn.BackgroundColor3 = C.accent
+                    else
+                        btn.Text = string.format("%s Lv%d%s", sDef.short, lv, detail)
+                        btn.BackgroundColor3 = C.cardAlt
+                    end
+                end
+            end
+        end)
+    end
+
+    function H751.upgradeSector(sectorId)
+        if S.hq751SecBusy then
+            F.setHqStatus("Sedang memproses upgrade sektor HQ...", C.warn)
+            return
+        end
+        local lv, ready = H751.getSectorInfo(sectorId)
+        if lv >= 3 then
+            F.showToast("Sektor " .. sectorId .. " sudah MAX (Lv3)!", C.good)
+            return
+        end
+        H751.ensureRemotes()
+        if not (R.MilHqUpgrade and R.MilHqUpgrade:IsA("RemoteFunction")) then
+            F.showToast("MilitaryHqRemotes.Upgrade tidak ditemukan!", C.bad)
+            return
+        end
+
+        S.hq751SecBusy = true
+        task.spawn(function()
+            local okRun, errRun = pcall(function()
+                if not ready then
+                    if R.MilHqStatus and R.MilHqStatus:IsA("RemoteFunction") then
+                        local okS, stRes = pcall(R.MilHqStatus.InvokeServer, R.MilHqStatus)
+                        if okS and type(stRes) == "table" then
+                            S.hq751LastSecInfo = stRes
+                            if stRes.ready == true or stRes.hqReady == true then ready = true end
+                        end
+                    end
+                    if not ready and LP751 and LP751:GetAttribute("MilitaryHqReady") == true then
+                        ready = true
+                    end
+                end
+                if not ready then
+                    F.showToast("Military HQ belum siap (MilitaryHqReady = false)!", C.warn)
+                    F.setHqStatus("Bangun/aktifkan Military HQ dulu untuk upgrade sektor " .. sectorId .. ".", C.warn)
+                    return
+                end
+
+                local okU, r1, r2 = pcall(R.MilHqUpgrade.InvokeServer, R.MilHqUpgrade, sectorId)
+                if not okU then
+                    F.showToast("Upgrade " .. sectorId .. " error: " .. tostring(r1), C.bad)
+                    return
+                end
+                local msg = ""
+                local succ = false
+                if type(r1) == "table" then
+                    succ = (r1.ok == true or r1.success == true)
+                    msg = tostring(r1.message or r1.msg or r1.error or "")
+                elseif type(r1) == "boolean" then
+                    succ = r1
+                    msg = tostring(r2 or "")
+                else
+                    succ = (r1 ~= nil)
+                    msg = tostring(r1 or r2 or "")
+                end
+
+                if R.MilHqStatus and R.MilHqStatus:IsA("RemoteFunction") then
+                    local okS2, st2 = pcall(R.MilHqStatus.InvokeServer, R.MilHqStatus)
+                    if okS2 and type(st2) == "table" then S.hq751LastSecInfo = st2 end
+                end
+
+                local newLv = H751.getSectorInfo(sectorId)
+                if succ or newLv > lv then
+                    local okTxt = string.format("HQ %s -> Lv%d! %s", sectorId, newLv, msg)
+                    F.showToast(okTxt, C.good)
+                    F.setHqStatus(okTxt, C.good)
+                else
+                    local failTxt = string.format("Upgrade HQ %s gagal: %s", sectorId, msg ~= "" and msg or "cek uang/syarat")
+                    F.showToast(failTxt, C.warn)
+                    F.setHqStatus(failTxt, C.warn)
+                end
+            end)
+            S.hq751SecBusy = false
+            if not okRun then F.showToast("HQSecErr: " .. tostring(errRun), C.bad) end
+            H751.refreshSectorButtons()
+            F.markDirty("hq")
+            if F.isStillActive() and S.mainTab == "hq" and type(F.renderHq) == "function" then
+                pcall(F.renderHq, true)
+            end
+        end)
+    end
+
+    local prevBuildUI751 = F.buildUI
+    function F.buildUI()
+        local res = prevBuildUI751()
+        pcall(function()
+            -- 1. Upgrade UI.airDeployWrap: tambah Row 3 (Cap + Base Militer) tanpa overlap
+            local dCard = UI.airDepSummaryLbl and UI.airDepSummaryLbl.Parent or nil
+            local dsBar = UI.airDepStatusLbl and UI.airDepStatusLbl.Parent or nil
+            if dCard and dCard:IsA("GuiObject") then
+                dCard.Size = UDim2.new(1, -20, 0, 134)
+                if not UI.airDepCapBtn then
+                    UI.airDepCapBtn = F.makeBtn(dCard, "Cap: Auto", UDim2.new(0, 8, 0, 103), UDim2.new(0.50, -10, 0, 24), C.cardAlt, 10)
+                    UI.airDepCapBtn.TextTruncate = Enum.TextTruncate.AtEnd
+                end
+                if not UI.airDepMilOnlyBtn then
+                    UI.airDepMilOnlyBtn = F.makeBtn(dCard, "Base: Militer", UDim2.new(0.50, 2, 0, 103), UDim2.new(0.50, -10, 0, 24), C.accent, 10)
+                    UI.airDepMilOnlyBtn.TextTruncate = Enum.TextTruncate.AtEnd
+                end
+            end
+            if dsBar and dsBar:IsA("GuiObject") then
+                dsBar.Position = UDim2.fromOffset(10, 140)
+            end
+            if UI.airDepListFrame and UI.airDepListFrame:IsA("GuiObject") then
+                UI.airDepListFrame.Position = UDim2.fromOffset(10, 170)
+                UI.airDepListFrame.Size = UDim2.new(1, -20, 1, -178)
+            end
+
+            -- 2. Upgrade UI.pageHq: tambah 26px strip 4-Sektor Upgrade Limit HQ (y=158..184), geser list ke y=190
+            if UI.pageHq and UI.pageHq:IsA("GuiObject") then
+                if not UI.hqSectorStrip then
+                    UI.hqSectorStrip = F.make("Frame", {
+                        Name = "HqSectorStrip751",
+                        Position = UDim2.fromOffset(10, 158),
+                        Size = UDim2.new(1, -20, 0, 26),
+                        BackgroundColor3 = C.card,
+                        BorderSizePixel = 0,
+                    }, UI.pageHq)
+                    F.addCorner(UI.hqSectorStrip, 7)
+                    F.addStroke(UI.hqSectorStrip, C.border, 1, 0.45)
+
+                    UI.hqSecBtns = {}
+                    local layouts = {
+                        Ground     = {pos = UDim2.new(0,    4, 0, 2), size = UDim2.new(0.25, -5, 0, 22), txt = "Gnd Lv0 (30)"},
+                        Navy       = {pos = UDim2.new(0.25, 1, 0, 2), size = UDim2.new(0.25, -4, 0, 22), txt = "Nvy Lv0"},
+                        Missiles   = {pos = UDim2.new(0.50, 1, 0, 2), size = UDim2.new(0.25, -4, 0, 22), txt = "Msl Lv0 (+0%)"},
+                        AirDefense = {pos = UDim2.new(0.75, 1, 0, 2), size = UDim2.new(0.25, -5, 0, 22), txt = "AD Lv0 (+0%)"},
+                    }
+                    for _, sDef in ipairs(M751.sectors) do
+                        local ly = layouts[sDef.id]
+                        local b = F.makeBtn(UI.hqSectorStrip, ly.txt, ly.pos, ly.size, C.cardAlt, 9)
+                        b.TextTruncate = Enum.TextTruncate.AtEnd
+                        UI.hqSecBtns[sDef.id] = b
+                    end
+                end
+                if UI.hqListFrame and UI.hqListFrame:IsA("GuiObject") then
+                    UI.hqListFrame.Position = UDim2.fromOffset(10, 190)
+                    UI.hqListFrame.Size = UDim2.new(1, -20, 1, -198)
+                end
+                -- Pastikan baris HQ dibangun ulang bersih dengan katalog V1.2 (B52 + Pack)
+                H751.rebuildHqRows()
+            end
+        end)
+        return res
+    end
+
+    local prevBindTabs751 = F.bindAllTabControls
+    function F.bindAllTabControls()
+        local res = prevBindTabs751()
+        if S.air751BoundSeq == S.runSeq then return res end
+        S.air751BoundSeq = S.runSeq
+
+        if UI.airDepCapBtn then
+            F.trackConn(UI.airDepCapBtn.MouseButton1Click:Connect(function()
+                local nextIdx = 1
+                for i, v in ipairs(M751.capCycle) do
+                    if v == (S.airDeployMaxCap or 0) then nextIdx = (i % #M751.capCycle) + 1; break end
+                end
+                S.airDeployMaxCap = M751.capCycle[nextIdx] or 0
+                H751.saveCfg()
+                local capLbl = (S.airDeployMaxCap > 0) and tostring(S.airDeployMaxCap) or "Auto (Limit Server)"
+                F.setAirDeployStatus("Cap Auto-Refill Udara -> " .. capLbl, C.cyan)
+                F.markDirty("air")
+                pcall(F.renderAir, true)
+            end))
+        end
+
+        if UI.airDepMilOnlyBtn then
+            F.trackConn(UI.airDepMilOnlyBtn.MouseButton1Click:Connect(function()
+                S.airRefillOnlyMilBases = not S.airRefillOnlyMilBases
+                H751.saveCfg()
+                F.invalidateCache("airBases")
+                F.setAirDeployStatus(S.airRefillOnlyMilBases
+                    and "Auto-Refill: HANYA Apron/Hangar Militer (Bandara Sipil dilewati)."
+                    or  "Auto-Refill: SEMUA Base (Militer + Hangar/Terminal Sipil).",
+                    S.airRefillOnlyMilBases and C.accent or C.purple)
+                F.markDirty("air")
+                pcall(F.renderAir, true)
+            end))
+        end
+
+        if type(UI.hqSecBtns) == "table" then
+            for _, sDef in ipairs(M751.sectors) do
+                local secId = sDef.id
+                local btn = UI.hqSecBtns[secId]
+                if btn then
+                    F.trackConn(btn.MouseButton1Click:Connect(function()
+                        H751.upgradeSector(secId)
+                    end))
+                end
+            end
+        end
+
+        return res
+    end
+
+    local prevConnectRem751 = F.connectGameRemotes
+    function F.connectGameRemotes()
+        local res = prevConnectRem751()
+        H751.ensureRemotes()
+
+        -- 1. Limit/Cap Guard V1.2 via HeliRemotes.Result
+        if S.air751ResSeq ~= S.runSeq and R.HeliResult then
+            S.air751ResSeq = S.runSeq
+            F.trackConn(R.HeliResult.OnClientEvent:Connect(function(a1, a2)
+                if not F.isStillActive() then return end
+                local okSrv = (a1 == true)
+                local msg = (type(a2) == "string" and a2) or (type(a1) == "string" and a1) or ""
+                if (not okSrv) and msg ~= "" then
+                    local low = string.lower(msg)
+                    if string.find(low, "limit", 1, true) or string.find(low, "cap", 1, true)
+                        or string.find(low, "maximum", 1, true) or string.find(low, "too many", 1, true)
+                        or string.find(low, "upkeep", 1, true) or string.find(low, "not enough", 1, true)
+                        or string.find(low, "full", 1, true) then
+                        S.airDeployCapPauseUntil = os.clock() + 45.0
+                        S.airDeployCapReason = msg
+                        S.airDeployStopNow = true
+                        if type(F.setAirDeployStatus) == "function" then
+                            F.setAirDeployStatus("[LIMIT SERVER] " .. msg .. " (Jeda 45s)", C.warn)
+                        end
+                        F.markDirty("air")
+                    end
+                end
+            end))
+        end
+
+        -- 2. Instant Refill Trigger saat pesawat/heli milik sendiri hancur/hilang
+        if S.air751RemConnSeq ~= S.runSeq then
+            local hf = Workspace:FindFirstChild("Helicopters")
+            if hf then
+                S.air751RemConnSeq = S.runSeq
+                F.trackConn(hf.ChildRemoved:Connect(function(child)
+                    if (not F.isStillActive()) or (not child) then return end
+                    local own = tonumber(child:GetAttribute("OwnerUserId")) or 0
+                    local uid = H751.getEffUid()
+                    local lpUid = LP751 and LP751.UserId or 0
+                    if own == uid or own == lpUid then
+                        S.airDeployCapPauseUntil = 0
+                        S.airDeployCapReason = ""
+                        S.airDeployLastTickAt = 0
+                        F.invalidateCache("airBases")
+                        F.invalidateCache("air")
+                        F.markDirty("air")
+                    end
+                end))
+            end
+        end
+
+        -- 3. Live Attribute Watchers untuk MilitaryPackActive & 4-Sektor Military HQ
+        if S.air751AttrSeq ~= S.runSeq and LP751 then
+            S.air751AttrSeq = S.runSeq
+            F.trackConn(LP751:GetAttributeChangedSignal("MilitaryPackActive"):Connect(function()
+                if not F.isStillActive() then return end
+                H751.rebuildHqRows()
+                if S.mainTab == "hq" and type(F.renderHq) == "function" then
+                    pcall(F.renderHq, true)
+                end
+            end))
+            local hqAttrs = {"MilitaryHqReady", "MilitaryHq_Ground", "MilitaryHq_Navy", "MilitaryHq_Missiles", "MilitaryHq_AirDefense"}
+            for _, aName in ipairs(hqAttrs) do
+                F.trackConn(LP751:GetAttributeChangedSignal(aName):Connect(function()
+                    if not F.isStillActive() then return end
+                    H751.refreshSectorButtons()
+                    F.markDirty("hq")
+                end))
+            end
+        end
+
+        return res
+    end
+
+    local prevRenderAir751 = F.renderAir
+    function F.renderAir(force)
+        local res = prevRenderAir751(force)
+        pcall(function()
+            if S.airSubTab == "deploy" then
+                local liveCnt, totUpkeep = H751.countOwnLiveAir()
+                local bases, _, emptySpots = F.scanAirBases()
+                if UI.airDepSummaryLbl then
+                    local capTxt = (S.airDeployMaxCap and S.airDeployMaxCap > 0)
+                        and string.format("%d/%d", liveCnt, S.airDeployMaxCap)
+                        or tostring(liveCnt)
+                    UI.airDepSummaryLbl.Text = string.format(
+                        "Deployed: %s | Upkeep: %s/cycle | Base: %d | Kosong: %d",
+                        capTxt, F.shortMoney(totUpkeep), #bases, emptySpots
+                    )
+                end
+                if UI.airDepStockLbl then
+                    local f15 = F.getAircraftWarehouseStock("F15E")
+                    local f35 = F.getAircraftWarehouseStock("F35B")
+                    local f16 = F.getAircraftWarehouseStock("F16V")
+                    local b52 = F.getAircraftWarehouseStock("B52")
+                    local a40 = F.getAircraftWarehouseStock("A400M")
+                    local e7  = F.getAircraftWarehouseStock("E7")
+                    local vpr = F.getAircraftWarehouseStock("Viper")
+                    UI.airDepStockLbl.Text = string.format(
+                        "Gudang: F35B:%d | F15E:%d | F16V:%d | B52:%d | A400M:%d | E7:%d%s",
+                        f35, f15, f16, b52, a40, e7,
+                        S.airIncludeAttackHeli and (" | Vpr:" .. vpr) or ""
+                    )
+                end
+                if UI.airDepCapBtn then
+                    local capN = S.airDeployMaxCap or 0
+                    UI.airDepCapBtn.Text = (capN > 0) and ("Cap: " .. tostring(capN)) or "Cap: Auto"
+                    UI.airDepCapBtn.BackgroundColor3 = (capN > 0) and C.cyan or C.cardAlt
+                end
+                if UI.airDepMilOnlyBtn then
+                    UI.airDepMilOnlyBtn.Text = S.airRefillOnlyMilBases and "Base: Militer" or "Base: Semua"
+                    UI.airDepMilOnlyBtn.BackgroundColor3 = S.airRefillOnlyMilBases and C.accent or C.purple
+                end
+                if UI.airDepStatusLbl and os.clock() < (S.airDeployCapPauseUntil or 0) then
+                    local rem = math.max(math.ceil(S.airDeployCapPauseUntil - os.clock()), 1)
+                    UI.airDepStatusLbl.Text = string.format("[LIMIT SERVER] %s (Jeda %ds)", tostring(S.airDeployCapReason or "Limit penuh"), rem)
+                    UI.airDepStatusLbl.TextColor3 = C.warn
+                end
+            end
+        end)
+        return res
+    end
+
+    local prevRenderHq751 = F.renderHq
+    function F.renderHq(force)
+        if type(prevRenderHq751) == "function" then
+            pcall(prevRenderHq751, force)
+        end
+        H751.refreshSectorButtons()
+    end
+
+    local prevStopAll751 = F.stopAllAutos
+    function F.stopAllAutos()
+        S.airDeployStopNow = true
+        return prevStopAll751()
+    end
+
+    local prevCleanup751 = F.cleanupAll
+    function F.cleanupAll()
+        S.airDeployStopNow       = true
+        S.airDeployCapPauseUntil = 0
+        S.airDeployCapReason     = ""
+        S.air751ResSeq           = 0
+        S.air751BoundSeq         = 0
+        S.air751RemConnSeq       = 0
+        S.air751AttrSeq          = 0
+        S.hq751SecBusy           = false
+        return prevCleanup751()
+    end
+    local env751 = F.getGlobalEnv()
+    if type(env751) == "table" then env751._BNC_ALLINONE_CLEANUP = F.cleanupAll end
+end
+-- ==================== AKHIR PATCH v7.5.1 (AUTO-REFILL AIR V1.2 + MIL HQ V1.2 SYNC) ====================
+-- ============================================================================
+-- PATCH v7.5.2: WASP CARRIER V1.2 OVERHAUL (DECK MODE + F-35B/AV-8B/VIPER/ASW
+--               + FULL SYNC ALL-OUT WAR & MAINLAND)
+--   * 4 Mode Dek Wasp (F35B / HYBRID / AV8B / VIPER) + Auto-Swap OFF default
+--   * Anti-Deadlock F-35B/AV-8B Wasp: ikut gelombang ALL-OUT WAR saat perang,
+--     tetap eksklusif Wasp AirWing saat damai / Mainland
+--   * Wasp Carrier Assist: F35B + AV8B + SeahawkASW + SEAD Harm + Torpedo ASW
+--   * Wasp Mainland V1.2: Readiness LAID UP, ammoDry akurat, Auto-Sync swEnabled,
+--     Yield ke Naval War Raid saat All-Out War, info Well Deck LCAC/3
+--   * UI kompak +28px di Sub-Tab AirWing (0 overlap PC & HP) + label peran dinamis
+--   * 0 top-level local baru | Pure-Lua safe | Pure ASCII | Zero FPS Drop
+-- ============================================================================
+do
+    local Players752     = Players or game:GetService("Players")
+    local LP752          = LocalPlayer or Players752.LocalPlayer
+    local HttpService752 = HttpService or game:GetService("HttpService")
+
+    local M752 = {
+        waspLoadoutJets = {F35B = true, AV8B = true},
+        waspValidUnits  = {F35B = true, AV8B = true, Viper = true, SeahawkAttack = true, SeahawkASW = true},
+        waspAssistKinds = {F35B = true, AV8B = true, SeahawkASW = true},
+        heliTransportDeny = {MV22B = true, SuperStallion = true, SeahawkUtility = true},
+        modeOrder = {"F35B", "HYBRID", "AV8B", "VIPER"},
+        modeLabels = {
+            F35B   = "Dek Wasp: F-35B",
+            HYBRID = "Dek Wasp: HYBRID (6F35+2V+1ASW)",
+            AV8B   = "Dek Wasp: AV-8B",
+            VIPER  = "Dek Wasp: VIPER",
+        },
+        shipDeckSpots = {
+            Wasp            = 9,
+            Ticonderoga     = 1,
+            FreedomClass    = 1,
+            ArleighBurke    = 1,
+            ArleighBurkeASW = 2,
+            Zumwalt         = 1,
+            Moskva          = 1,
+        },
+        awCodeToKind = {
+            F35 = "F35B", F35B = "F35B",
+            AV8 = "AV8B", AV8B = "AV8B",
+            V = "Viper", Viper = "Viper", AH1Z = "Viper",
+            SA = "SeahawkAttack", SeahawkAttack = "SeahawkAttack",
+            ASW = "SeahawkASW", SeahawkASW = "SeahawkASW",
+            SU = "SeahawkUtility", SeahawkUtility = "SeahawkUtility",
+            MV22 = "MV22B", MV22B = "MV22B",
+            SS = "SuperStallion", SuperStallion = "SuperStallion",
+        },
+    }
+
+    local H752 = {}
+
+    -- State & Auto-Save Config v7.5.2
+    D.WASP_752_CFG_FILE       = "BNC_Wasp752_Cfg.json"
+    S.waspDeckMode            = S.waspDeckMode or "F35B"
+    if not M752.modeLabels[S.waspDeckMode] then S.waspDeckMode = "F35B" end
+    S.waspAutoSwap            = (S.waspAutoSwap == true) -- Default OFF (anti-rugi scrap)
+    S.swStartedByWaspMainland = false
+    S.wasp752Toggled          = setmetatable({}, {__mode = "k"})
+    S.wasp752UnitCd           = setmetatable({}, {__mode = "k"})
+    S.wasp752LastEnemyAt      = 0
+    S.wasp752BoundSeq         = 0
+    S.wasp752LastAirCacheWar  = nil
+
+    function H752.loadCfg()
+        pcall(function()
+            if S.caps and S.caps.isfile and S.caps.readfile and isfile(D.WASP_752_CFG_FILE) then
+                local okD, dec = pcall(HttpService752.JSONDecode, HttpService752, readfile(D.WASP_752_CFG_FILE))
+                if okD and type(dec) == "table" then
+                    if type(dec.waspDeckMode) == "string" and M752.modeLabels[dec.waspDeckMode] then
+                        S.waspDeckMode = dec.waspDeckMode
+                    end
+                    if type(dec.waspAutoSwap) == "boolean" then
+                        S.waspAutoSwap = dec.waspAutoSwap
+                    end
+                end
+            end
+        end)
+    end
+
+    function H752.saveCfg()
+        pcall(function()
+            if S.caps and S.caps.writefile then
+                writefile(D.WASP_752_CFG_FILE, HttpService752:JSONEncode({
+                    waspDeckMode = S.waspDeckMode,
+                    waspAutoSwap = S.waspAutoSwap,
+                }))
+            end
+        end)
+        if type(F.saveConfig) == "function" then pcall(F.saveConfig) end
+    end
+    H752.loadCfg()
+
+    function H752.getEffUid()
+        if type(F.getEffectiveOwnerUid) == "function" then
+            local okU, u = pcall(F.getEffectiveOwnerUid)
+            if okU and tonumber(u) then return tonumber(u) end
+        end
+        return (LP752 and (tonumber(LP752:GetAttribute("CoopAs")) or LP752.UserId)) or 0
+    end
+
+    function H752.ensureRemotes()
+        local hf = ReplicatedStorage:FindFirstChild("HeliRemotes")
+        if hf then
+            R.HeliBase  = hf:FindFirstChild("Base")  or R.HeliBase
+            R.HeliOrder = hf:FindFirstChild("Order") or R.HeliOrder
+        end
+        local nf = ReplicatedStorage:FindFirstChild("NavalRemotes")
+        if nf then
+            R.NavalReturn = nf:FindFirstChild("ReturnToPort") or R.NavalReturn
+        end
+    end
+
+    function H752.isAllOutWarActive()
+        if S.allOutWarEnabled ~= true then return false end
+        local we = (type(F.getWarEnemies) == "function") and F.getWarEnemies() or {}
+        return (#we > 0)
+    end
+
+    function H752.isHeliTransportKind(kId)
+        local s = tostring(kId or "")
+        if M752.heliTransportDeny[s] then return true end
+        local low = string.lower(s)
+        return string.find(low, "mv22", 1, true) ~= nil
+            or string.find(low, "osprey", 1, true) ~= nil
+            or string.find(low, "stallion", 1, true) ~= nil
+            or string.find(low, "seahawkutility", 1, true) ~= nil
+    end
+
+    function H752.isWaspModel(inst)
+        if typeof(inst) ~= "Instance" or (not inst.Parent) or (not inst:IsA("Model")) then return false end
+        if tostring(inst:GetAttribute("ShipKind") or "") == "Wasp" then return true end
+        return string.find(string.lower(inst.Name), "wasp", 1, true) ~= nil
+    end
+
+    function H752.isShipActiveReadiness(ship)
+        if typeof(ship) ~= "Instance" or (not ship.Parent) then return false end
+        if ship:GetAttribute("Destroyed") == true then return false end
+        local r1 = ship:GetAttribute("ShipReadiness")
+        local r2 = ship:GetAttribute("Readiness")
+        local rd = (type(r1) == "string" and r1 ~= "") and r1 or ((type(r2) == "string" and r2 ~= "") and r2 or "Active")
+        return rd == "Active"
+    end
+
+    function H752.getHomeBase(m)
+        if typeof(m) ~= "Instance" or (not m.Parent) then return nil end
+        local hb = m:FindFirstChild("HomeBase")
+        return (hb and hb:IsA("ObjectValue")) and hb.Value or nil
+    end
+
+    function H752.isWaspWarJet(model, kindId)
+        if typeof(model) ~= "Instance" or (not model.Parent) or (not model:IsA("Model")) then return false end
+        if model:GetAttribute("Destroyed") == true or model:GetAttribute("HeliMode") == "Dead" then return false end
+        local kId = tostring(kindId or model:GetAttribute("HeliKind") or "")
+        if not M752.waspLoadoutJets[kId] then return false end
+        local uid = H752.getEffUid()
+        local lpUid = LP752 and LP752.UserId or 0
+        local own = tonumber(model:GetAttribute("OwnerUserId")) or 0
+        if own ~= uid and own ~= lpUid then return false end
+        local bm = H752.getHomeBase(model)
+        return H752.isWaspModel(bm) and H752.isShipActiveReadiness(bm)
+    end
+
+    function H752.getWhStock(kindId)
+        if (not LP752) or type(kindId) ~= "string" or kindId == "" then return 0 end
+        local v = tonumber(LP752:GetAttribute(kindId .. "Total"))
+        if v == nil then v = tonumber(LP752:GetAttribute(kindId .. "Stored")) end
+        return math.max(math.floor(v or 0), 0)
+    end
+
+    function H752.countOwnLiveAir()
+        local cnt = 0
+        local hf = Workspace:FindFirstChild("Helicopters")
+        if not hf then return 0 end
+        local uid = H752.getEffUid()
+        local lpUid = LP752 and LP752.UserId or 0
+        for _, m in ipairs(hf:GetChildren()) do
+            if m:IsA("Model") and m:GetAttribute("Destroyed") ~= true and m:GetAttribute("HeliMode") ~= "Dead" then
+                local own = tonumber(m:GetAttribute("OwnerUserId")) or 0
+                if own == uid or own == lpUid then cnt = cnt + 1 end
+            end
+        end
+        return cnt
+    end
+
+    function H752.slotKeyOf(ship, sp)
+        if typeof(ship) ~= "Instance" or not sp then return nil end
+        return tostring(ship:GetAttribute("ShipId") or ship:GetAttribute("PlacementId") or ship) .. ":" .. tostring(sp)
+    end
+
+    function H752.getLivePos(em, isShip)
+        if typeof(em) ~= "Instance" or (not em.Parent) then return nil end
+        if isShip then
+            local ss = em:GetAttribute("ShipState")
+            if typeof(ss) == "Vector3" then return Vector3.new(ss.X, -5.5, ss.Y) end
+        else
+            local hs = em:GetAttribute("HeliState")
+            if typeof(hs) == "Vector3" then return hs end
+        end
+        local okP, cf = pcall(function() return em:GetPivot() end)
+        return (okP and cf) and cf.Position or nil
+    end
+
+    function H752.parseHeliStore(waspModel)
+        if typeof(waspModel) ~= "Instance" then return 0, 0, 0 end
+        local raw = tostring(waspModel:GetAttribute("HeliStore") or "")
+        local a, b, c = string.match(raw, "^(%-?%d+):(%-?%d+):(%-?%d+)")
+        if a then
+            return math.max(tonumber(a) or 0, 0), math.max(tonumber(b) or 0, 0), math.max(tonumber(c) or 0, 0)
+        end
+        local h = tonumber(string.match(raw, "^(%d+)")) or 0
+        return math.max(h, 0), 0, 0
+    end
+
+    function H752.getWaspDeckSummary(waspModel)
+        local sum = {
+            total = 0, flying = 0,
+            f35Cnt = 0, av8Cnt = 0, jetCnt = 0,
+            viperCnt = 0, aswCnt = 0, atkHeliCnt = 0,
+            vHf = 0, aswTp = 0,
+            storeHf = 0, storeTp = 0, storeSup = 0,
+            lcacCnt = 0,
+            roleTag = "INDUK F-35B",
+            mixStr  = "Kosong",
+        }
+        if typeof(waspModel) ~= "Instance" or (not waspModel.Parent) then return sum end
+
+        sum.storeHf, sum.storeTp, sum.storeSup = H752.parseHeliStore(waspModel)
+
+        local hf = Workspace:FindFirstChild("Helicopters")
+        if hf then
+            for _, h in ipairs(hf:GetChildren()) do
+                if h:IsA("Model") and h:GetAttribute("Destroyed") ~= true and h:GetAttribute("HeliMode") ~= "Dead" then
+                    if H752.getHomeBase(h) == waspModel then
+                        local kId = tostring(h:GetAttribute("HeliKind") or h.Name)
+                        if not H752.isHeliTransportKind(kId) then
+                            sum.total = sum.total + 1
+                            local md = tostring(h:GetAttribute("HeliMode") or "Parked")
+                            if md ~= "Parked" and md ~= "Landed" then sum.flying = sum.flying + 1 end
+                            if kId == "F35B" then
+                                sum.f35Cnt = sum.f35Cnt + 1; sum.jetCnt = sum.jetCnt + 1
+                            elseif kId == "AV8B" then
+                                sum.av8Cnt = sum.av8Cnt + 1; sum.jetCnt = sum.jetCnt + 1
+                            elseif kId == "Viper" then
+                                sum.viperCnt = sum.viperCnt + 1
+                                sum.vHf = sum.vHf + math.max(math.floor(tonumber(h:GetAttribute("Ammo_Hellfire")) or 0), 0)
+                            elseif kId == "SeahawkASW" then
+                                sum.aswCnt = sum.aswCnt + 1
+                                sum.aswTp = sum.aswTp + math.max(math.floor(tonumber(h:GetAttribute("Ammo_Torpedo")) or 0), 0)
+                            elseif kId == "SeahawkAttack" then
+                                sum.atkHeliCnt = sum.atkHeliCnt + 1
+                                sum.vHf = sum.vHf + math.max(math.floor(tonumber(h:GetAttribute("Ammo_Hellfire")) or 0), 0)
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
+        -- Hitung LCAC milik sendiri di Well Deck (InWellDeck == true)
+        local sf = Workspace:FindFirstChild("Ships")
+        if sf then
+            local uid = H752.getEffUid()
+            local lpUid = LP752 and LP752.UserId or 0
+            local wPos = H752.getLivePos(waspModel, true)
+            local wId = waspModel:GetAttribute("ShipId")
+            for _, sh in ipairs(sf:GetChildren()) do
+                if sh:IsA("Model") and sh ~= waspModel and sh:GetAttribute("Destroyed") ~= true
+                    and sh:GetAttribute("InWellDeck") == true then
+                    local own = tonumber(sh:GetAttribute("OwnerUserId")) or 0
+                    if own == uid or own == lpUid then
+                        local sKind = tostring(sh:GetAttribute("ShipKind") or sh.Name)
+                        if sKind == "LCAC" or string.find(string.lower(sKind), "lcac", 1, true) then
+                            local carrierVal = sh:FindFirstChild("Carrier") or sh:FindFirstChild("HomeBase")
+                            local linked = (carrierVal and carrierVal:IsA("ObjectValue") and carrierVal.Value == waspModel)
+                                or (wId ~= nil and (sh:GetAttribute("WellDeckShipId") == wId or sh:GetAttribute("CarrierShipId") == wId))
+                            if not linked and wPos then
+                                local sp = H752.getLivePos(sh, true)
+                                if sp and Vector3.new(sp.X - wPos.X, 0, sp.Z - wPos.Z).Magnitude <= 140 then
+                                    linked = true
+                                end
+                            end
+                            if linked then
+                                sum.lcacCnt = math.min(sum.lcacCnt + 1, 3)
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
+        -- Susun label peran & ringkasan komposisi dek aktual
+        local parts = {}
+        if sum.f35Cnt > 0     then table.insert(parts, sum.f35Cnt .. "F35") end
+        if sum.av8Cnt > 0     then table.insert(parts, sum.av8Cnt .. "AV8") end
+        if sum.viperCnt > 0   then table.insert(parts, sum.viperCnt .. "Vpr") end
+        if sum.atkHeliCnt > 0 then table.insert(parts, sum.atkHeliCnt .. "SHK") end
+        if sum.aswCnt > 0     then table.insert(parts, sum.aswCnt .. "ASW") end
+        sum.mixStr = (#parts > 0) and table.concat(parts, "+") or "Kosong"
+
+        if sum.total == 0 then
+            if S.waspDeckMode == "HYBRID" then sum.roleTag = "INDUK HYBRID"
+            elseif S.waspDeckMode == "AV8B" then sum.roleTag = "INDUK AV-8B"
+            elseif S.waspDeckMode == "VIPER" then sum.roleTag = "INDUK VIPER"
+            else sum.roleTag = "INDUK F-35B" end
+        elseif sum.jetCnt > 0 and (sum.viperCnt > 0 or sum.aswCnt > 0 or sum.atkHeliCnt > 0) then
+            sum.roleTag = "INDUK HYBRID"
+        elseif sum.f35Cnt > 0 and sum.av8Cnt == 0 then
+            sum.roleTag = "INDUK F-35B"
+        elseif sum.av8Cnt > 0 and sum.f35Cnt == 0 then
+            sum.roleTag = "INDUK AV-8B"
+        elseif sum.f35Cnt > 0 and sum.av8Cnt > 0 then
+            sum.roleTag = "INDUK HYBRID"
+        elseif sum.viperCnt > 0 or sum.atkHeliCnt > 0 then
+            sum.roleTag = "INDUK VIPER"
+        elseif sum.aswCnt > 0 then
+            sum.roleTag = "INDUK ASW"
+        end
+        return sum
+    end
+
+    -- ========================================================================
+    -- 1. ANTI-DEADLOCK HOOKS: F.scanOwnAircraft & F.sendPlaneOrder
+    --    * ALL-OUT WAR + PERANG -> F35B & AV8B Wasp ikut gelombang udara All-Out!
+    --    * DAMAI / MAINLAND     -> Wasp AirWing 100% eksklusif mesin Wasp Carrier!
+    -- ========================================================================
+    local prevScanAir752 = F.scanOwnAircraft
+    function F.scanOwnAircraft(maxAge)
+        local allOutActive = H752.isAllOutWarActive()
+        if S.wasp752LastAirCacheWar ~= allOutActive then
+            maxAge = 0
+            S.wasp752LastAirCacheWar = allOutActive
+        end
+
+        local groups, allUnits, totalOwned, totalReady, totalParked, totalFlying, totalEmpty = prevScanAir752(maxAge)
+        groups   = groups or {}
+        allUnits = allUnits or {}
+
+        if allOutActive then
+            local seen = {}
+            for _, ac in ipairs(allUnits) do
+                if ac and ac.model then seen[ac.model] = true end
+            end
+
+            local hf = Workspace:FindFirstChild("Helicopters")
+            local addedAny = false
+            if hf then
+                for _, m in ipairs(hf:GetChildren()) do
+                    if (not seen[m]) and H752.isWaspWarJet(m) then
+                        local kindId = tostring(m:GetAttribute("HeliKind") or m.Name)
+                        local spec = (type(F.lookupHeliSpec) == "function") and F.lookupHeliSpec(kindId) or nil
+                        local dispName = (spec and spec.name) or kindId
+                        local mode = tostring(m:GetAttribute("HeliMode") or "Parked")
+                        local isParked = (mode == "Parked" or mode == "Landed")
+                        local ammo = F.getAircraftAmmo(m, spec)
+                        local needsRearm = (ammo.hasExpendableSystem and ammo.totalExpendable <= 0)
+                            or ((not ammo.hasExpendableSystem) and ammo.totalCombat <= 0)
+                        local homeBase = H752.getHomeBase(m)
+                        local homeSpot = tonumber(m:GetAttribute("HomeSpot"))
+
+                        local entry = {
+                            model = m, kindId = kindId, name = dispName, spec = spec, mode = mode,
+                            isParked = isParked, hasLoadout = true, isCombat = true,
+                            isBomber = false, isAwacs = false, isAttackHeli = false,
+                            hasSead = (m:GetAttribute("Sead") == true),
+                            isPalletCarrier = false, isReleasingPallet = false, isLoadingPallet = false,
+                            ammo = ammo, needsRearm = needsRearm,
+                            loadout = tostring(m:GetAttribute("JetLoadout") or ""),
+                            homeBase = homeBase, homeSpot = homeSpot,
+                            isWaspCarrierJet = true,
+                        }
+                        table.insert(allUnits, entry)
+                        seen[m] = true
+                        addedAny = true
+
+                        local g = groups[kindId]
+                        if not g then
+                            g = {
+                                kindId = kindId, name = dispName, hasLoadout = true,
+                                isCombat = true, isPalletCarrier = false, isBomber = false,
+                                isAwacs = false, isAttackHeli = false,
+                                total = 0, ready = 0, parked = 0, flying = 0, empty = 0,
+                                units = {}, readyUnits = {}, parkedUnits = {},
+                                albm = 0, cruise = 0, harm = 0, glide = 0, bomb = 0, aa = 0,
+                                hellfire = 0, torpedo = 0, gun = 0, pallet = 0, palletMax = 0,
+                            }
+                            groups[kindId] = g
+                        end
+                        g.total = g.total + 1
+                        table.insert(g.units, entry)
+                        g.albm = g.albm + ammo.albm; g.cruise = g.cruise + ammo.cruise; g.harm = g.harm + ammo.harm
+                        g.glide = g.glide + ammo.glide; g.bomb = g.bomb + ammo.bomb
+                        g.aa = g.aa + ammo.totalAir; g.hellfire = g.hellfire + ammo.hellfire
+                        g.torpedo = g.torpedo + ammo.torpedo; g.gun = g.gun + ammo.gun
+                        if isParked then g.parked = g.parked + 1; table.insert(g.parkedUnits, entry)
+                        else g.flying = g.flying + 1 end
+
+                        totalOwned = (totalOwned or 0) + 1
+                        if isParked then totalParked = (totalParked or 0) + 1 else totalFlying = (totalFlying or 0) + 1 end
+                        local isRdy = (not needsRearm) and ammo.totalCombat > 0
+                        if isRdy then
+                            g.ready = g.ready + 1; table.insert(g.readyUnits, entry); totalReady = (totalReady or 0) + 1
+                        else
+                            g.empty = g.empty + 1; totalEmpty = (totalEmpty or 0) + 1
+                        end
+                    end
+                end
+            end
+
+            if addedAny and type(D.scanCache) == "table" then
+                D.scanCache.air = {
+                    at = os.clock(),
+                    r1 = groups, r2 = allUnits, r3 = totalOwned, r4 = totalReady,
+                    r5 = totalParked, r6 = totalFlying, r7 = totalEmpty,
+                }
+            end
+        else
+            -- Saat DAMAI / MAINLAND: pastikan jet dek Wasp TIDAK dicuri oleh Tab Pesawat / Patroli Darat!
+            local hasWaspUnit = false
+            for _, ac in ipairs(allUnits) do
+                if ac and H752.isWaspModel(ac.homeBase) then hasWaspUnit = true; break end
+            end
+            if hasWaspUnit then
+                local newAll, newGroups = {}, {}
+                local nOwn, nRdy, nPrk, nFly, nEmp = 0, 0, 0, 0, 0
+                for _, ac in ipairs(allUnits) do
+                    if ac and (not H752.isWaspModel(ac.homeBase)) then
+                        table.insert(newAll, ac)
+                        local g = newGroups[ac.kindId]
+                        if not g then
+                            g = {
+                                kindId = ac.kindId, name = ac.name, hasLoadout = ac.hasLoadout,
+                                isCombat = ac.isCombat, isPalletCarrier = ac.isPalletCarrier, isBomber = ac.isBomber,
+                                isAwacs = ac.isAwacs, isAttackHeli = ac.isAttackHeli,
+                                total = 0, ready = 0, parked = 0, flying = 0, empty = 0,
+                                units = {}, readyUnits = {}, parkedUnits = {},
+                                albm = 0, cruise = 0, harm = 0, glide = 0, bomb = 0, aa = 0,
+                                hellfire = 0, torpedo = 0, gun = 0, pallet = 0, palletMax = 0,
+                            }
+                            newGroups[ac.kindId] = g
+                        end
+                        local am = ac.ammo
+                        g.total = g.total + 1
+                        table.insert(g.units, ac)
+                        if am then
+                            g.albm = g.albm + (am.albm or 0); g.cruise = g.cruise + (am.cruise or 0); g.harm = g.harm + (am.harm or 0)
+                            g.glide = g.glide + (am.glide or 0); g.bomb = g.bomb + (am.bomb or 0)
+                            g.aa = g.aa + (am.totalAir or 0); g.hellfire = g.hellfire + (am.hellfire or 0)
+                            g.torpedo = g.torpedo + (am.torpedo or 0); g.gun = g.gun + (am.gun or 0)
+                            if ac.isPalletCarrier then
+                                g.pallet = g.pallet + (am.pallet or 0)
+                                g.palletMax = g.palletMax + (am.palletWanted or 0)
+                            end
+                        end
+                        if ac.isParked then g.parked = g.parked + 1; table.insert(g.parkedUnits, ac)
+                        else g.flying = g.flying + 1 end
+                        if ac.isCombat then
+                            nOwn = nOwn + 1
+                            if ac.isParked then nPrk = nPrk + 1 else nFly = nFly + 1 end
+                            local isRdy = ac.isPalletCarrier and ((am and am.pallet or 0) > 0)
+                                or ((not ac.needsRearm) and (am and am.totalCombat or 0) > 0)
+                            if isRdy then g.ready = g.ready + 1; table.insert(g.readyUnits, ac); nRdy = nRdy + 1
+                            else g.empty = g.empty + 1; nEmp = nEmp + 1 end
+                        end
+                    end
+                end
+                groups, allUnits, totalOwned, totalReady, totalParked, totalFlying, totalEmpty =
+                    newGroups, newAll, nOwn, nRdy, nPrk, nFly, nEmp
+                if type(D.scanCache) == "table" then
+                    D.scanCache.air = {
+                        at = os.clock(),
+                        r1 = groups, r2 = allUnits, r3 = totalOwned, r4 = totalReady,
+                        r5 = totalParked, r6 = totalFlying, r7 = totalEmpty,
+                    }
+                end
+            end
+        end
+
+        return groups, allUnits, totalOwned, totalReady, totalParked, totalFlying, totalEmpty
+    end
+
+    local prevSendOrder752 = F.sendPlaneOrder
+    function F.sendPlaneOrder(payload)
+        if type(payload) ~= "table" then return false end
+        H752.ensureRemotes()
+        local rem = R.HeliOrder
+        if (not rem) or (not rem.Parent) then return false end
+
+        local allOutActive = H752.isAllOutWarActive()
+        local function cloneWith(src, field, val)
+            local t = {}
+            for k, v in pairs(src) do t[k] = v end
+            t[field] = val
+            return t
+        end
+
+        local okAny = false
+        if type(payload.units) == "table" then
+            local waspWarU, restU = {}, {}
+            for _, u in ipairs(payload.units) do
+                if typeof(u) == "Instance" and u.Parent then
+                    local kId = tostring(u:GetAttribute("HeliKind") or "")
+                    if not H752.isHeliTransportKind(kId) then
+                        if allOutActive and H752.isWaspWarJet(u, kId) then
+                            table.insert(waspWarU, u)
+                        elseif not H752.isWaspModel(H752.getHomeBase(u)) then
+                            table.insert(restU, u)
+                        end
+                    end
+                end
+            end
+            if #waspWarU > 0 then
+                if F.enqueueNet(rem, cloneWith(payload, "units", waspWarU)) then okAny = true end
+            end
+            if #restU > 0 then
+                if prevSendOrder752(cloneWith(payload, "units", restU)) then okAny = true end
+            end
+            return okAny
+        elseif type(payload.orders) == "table" then
+            local waspWarO, restO = {}, {}
+            for _, ord in ipairs(payload.orders) do
+                if type(ord) == "table" and typeof(ord.unit) == "Instance" and ord.unit.Parent then
+                    local kId = tostring(ord.unit:GetAttribute("HeliKind") or "")
+                    if not H752.isHeliTransportKind(kId) then
+                        if allOutActive and H752.isWaspWarJet(ord.unit, kId) then
+                            table.insert(waspWarO, ord)
+                        elseif not H752.isWaspModel(H752.getHomeBase(ord.unit)) then
+                            table.insert(restO, ord)
+                        end
+                    end
+                end
+            end
+            if #waspWarO > 0 then
+                if F.enqueueNet(rem, cloneWith(payload, "orders", waspWarO)) then okAny = true end
+            end
+            if #restO > 0 then
+                if prevSendOrder752(cloneWith(payload, "orders", restO)) then okAny = true end
+            end
+            return okAny
+        end
+        return prevSendOrder752(payload)
+    end
+
+    -- ========================================================================
+    -- 2. OVERRIDE F.deployVipersToEmptyDecks (4 MODE DEK WASP + ANTI-RUGI SWAP
+    --    + LIMIT CAP GUARD V1.2 + READINESS ACTIVE + ZERO LOADOUT SPAM)
+    -- ========================================================================
+    function H752.getWaspSpotPrio(mode, sp)
+        if mode == "HYBRID" then
+            if sp <= 6 then
+                return {"F35B", "AV8B", "Viper"}
+            elseif sp <= 8 then
+                return {"Viper", "SeahawkAttack", "F35B", "AV8B"}
+            else
+                return {"SeahawkASW", "Viper", "SeahawkAttack"}
+            end
+        elseif mode == "AV8B" then
+            return {"AV8B", "F35B", "Viper"}
+        elseif mode == "VIPER" then
+            return {"Viper", "SeahawkAttack"}
+        end
+        return {"F35B", "AV8B", "Viper"}
+    end
+
+    function H752.getNonWaspSpotPrio(shipKind, sp)
+        if shipKind == "ArleighBurkeASW" then
+            if sp == 1 then return {"SeahawkASW", "Viper"} end
+            return {"Viper", "SeahawkASW"}
+        end
+        return {"Viper", "SeahawkAttack", "SeahawkASW"}
+    end
+
+    function F.deployVipersToEmptyDecks(a1, a2)
+        if not F.isStillActive() then return 0 end
+        local now = os.clock()
+        if now < (S.airDeployCapPauseUntil or 0) then return 0 end
+
+        local liveAir = H752.countOwnLiveAir()
+        if (S.airDeployMaxCap or 0) > 0 and liveAir >= S.airDeployMaxCap then return 0 end
+
+        H752.ensureRemotes()
+        if not (R.HeliBase and R.HeliBase:IsA("RemoteEvent")) then return 0 end
+
+        local sf = Workspace:FindFirstChild("Ships")
+        if not sf then return 0 end
+        local effUid = H752.getEffUid()
+        local lpUid = LP752 and LP752.UserId or 0
+
+        local liveOnShip = {}
+        local hf = Workspace:FindFirstChild("Helicopters")
+        if hf then
+            for _, m in ipairs(hf:GetChildren()) do
+                if m:IsA("Model") and m:GetAttribute("Destroyed") ~= true and m:GetAttribute("HeliMode") ~= "Dead" then
+                    local o = tonumber(m:GetAttribute("OwnerUserId")) or 0
+                    if o == effUid or o == lpUid then
+                        local bm = H752.getHomeBase(m)
+                        local sp = tonumber(m:GetAttribute("HomeSpot"))
+                        if bm and sp then
+                            liveOnShip[bm] = liveOnShip[bm] or {}
+                            liveOnShip[bm][sp] = {
+                                model  = m,
+                                kindId = tostring(m:GetAttribute("HeliKind") or m.Name),
+                                mode   = tostring(m:GetAttribute("HeliMode") or "Parked"),
+                            }
+                        end
+                    end
+                end
+            end
+        end
+
+        local stock = {
+            F35B          = H752.getWhStock("F35B"),
+            AV8B          = H752.getWhStock("AV8B"),
+            Viper         = H752.getWhStock("Viper"),
+            SeahawkAttack = H752.getWhStock("SeahawkAttack"),
+            SeahawkASW    = H752.getWhStock("SeahawkASW"),
+        }
+        local depByKind, swapped, totalAct = {}, 0, 0
+        local maxPerCall = (type(a1) == "number") and math.max(math.floor(a1), 1) or ((a1 == true) and 4 or 16)
+        local deckMode = S.waspDeckMode or "F35B"
+
+        for _, ship in ipairs(sf:GetChildren()) do
+            if totalAct >= maxPerCall then break end
+            if os.clock() < (S.airDeployCapPauseUntil or 0) then break end
+            if (S.airDeployMaxCap or 0) > 0 and (liveAir + totalAct) >= S.airDeployMaxCap then break end
+
+            if ship:IsA("Model") and H752.isShipActiveReadiness(ship) then
+                local o = tonumber(ship:GetAttribute("OwnerUserId")) or 0
+                if o == effUid or o == lpUid then
+                    local sKind = tostring(ship:GetAttribute("ShipKind") or "")
+                    local isWasp = (sKind == "Wasp")
+                    local allowShip = (isWasp and (S.swIncludeWasp ~= false))
+                        or ((not isWasp) and (M752.shipDeckSpots[sKind] ~= nil))
+
+                    if allowShip then
+                        local spots = M752.shipDeckSpots[sKind] or 1
+                        if R.HeliKinds and type(R.HeliKinds.BaseSpec) == "function" then
+                            local okB, bSpec = pcall(R.HeliKinds.BaseSpec, ship)
+                            if okB and type(bSpec) == "table" and tonumber(bSpec.spots) and tonumber(bSpec.spots) > 0 then
+                                spots = tonumber(bSpec.spots)
+                            end
+                        end
+
+                        local occByAw = {}
+                        local aw = ship:GetAttribute("AirWing")
+                        if type(aw) == "string" and aw ~= "" then
+                            local head = string.match(aw, "^([^|]*)") or aw
+                            for tok in string.gmatch(head, "[^,]+") do
+                                if string.sub(tok, 1, 1) ~= "L" then
+                                    local spStr, code = string.match(tok, "^(%d+):([%w_]+)")
+                                    local spNum = tonumber(spStr)
+                                    if spNum and code then
+                                        occByAw[spNum] = M752.awCodeToKind[code] or code
+                                    end
+                                end
+                            end
+                        end
+
+                        local liveMap = liveOnShip[ship] or {}
+                        local isMoored = (tostring(ship:GetAttribute("ShipOrder") or "") == "Moored")
+
+                        for sp = 1, spots do
+                            if totalAct >= maxPerCall then break end
+                            if (S.airDeployMaxCap or 0) > 0 and (liveAir + totalAct) >= S.airDeployMaxCap then break end
+
+                            local sk = H752.slotKeyOf(ship, sp)
+                            local liveRec = liveMap[sp]
+                            local occKind = (liveRec and liveRec.kindId) or occByAw[sp]
+                            local hasOcc = (occKind ~= nil and occKind ~= "")
+                            local prioList = isWasp and H752.getWaspSpotPrio(deckMode, sp) or H752.getNonWaspSpotPrio(sKind, sp)
+
+                            if not hasOcc then
+                                local pickKind = nil
+                                for _, cand in ipairs(prioList) do
+                                    if (stock[cand] or 0) > 0 and ((not isWasp) or M752.waspValidUnits[cand]) then
+                                        pickKind = cand
+                                        break
+                                    end
+                                end
+                                if pickKind and now >= ((S.swSpotDeployCd and S.swSpotDeployCd[sk]) or 0) then
+                                    if S.swSpotDeployCd then S.swSpotDeployCd[sk] = now + 5.0 end
+                                    if M752.waspLoadoutJets[pickKind] and sk and type(S.v737LoadoutHoldSlot) == "table" then
+                                        S.v737LoadoutHoldSlot[sk] = now + 5.5
+                                    end
+                                    local okD = pcall(function() R.HeliBase:FireServer(ship, "Buy", sp, pickKind) end)
+                                    if okD then
+                                        stock[pickKind] = math.max((stock[pickKind] or 0) - 1, 0)
+                                        depByKind[pickKind] = (depByKind[pickKind] or 0) + 1
+                                        totalAct = totalAct + 1
+                                        -- ZERO SPAM LOADOUT: HANYA untuk F35B & AV8B!
+                                        if M752.waspLoadoutJets[pickKind] and type(F.scheduleOptimalAfterDeploy737) == "function" then
+                                            F.scheduleOptimalAfterDeploy737(ship, sp, pickKind)
+                                        end
+                                    end
+                                end
+                            elseif isWasp and S.waspAutoSwap == true and isMoored then
+                                -- Auto-Swap aman: hanya saat Moored, parkir, bukan Heli Transport, dan stok target tersedia
+                                if not H752.isHeliTransportKind(occKind) then
+                                    local isParked = (liveRec == nil) or (liveRec.mode == "Parked" or liveRec.mode == "Landed")
+                                    local desired = prioList[1]
+                                    if isParked and desired and occKind ~= desired and (stock[desired] or 0) >= 1
+                                        and M752.waspValidUnits[desired]
+                                        and now >= ((S.v737WaspSwapCd and S.v737WaspSwapCd[sk]) or 0)
+                                        and now >= (S.airDeployCapPauseUntil or 0) then
+                                        if S.v737WaspSwapCd then S.v737WaspSwapCd[sk] = now + 9.0 end
+                                        stock[desired] = math.max((stock[desired] or 0) - 1, 0)
+                                        swapped = swapped + 1
+                                        totalAct = totalAct + 1
+                                        local shipRef, spRef, wantRef, mySeq = ship, sp, desired, S.runSeq
+                                        pcall(function() R.HeliBase:FireServer(shipRef, "Scrap", spRef, nil) end)
+                                        task.delay(0.65, function()
+                                            if (not F.isStillActive()) or S.runSeq ~= mySeq then return end
+                                            if os.clock() < (S.airDeployCapPauseUntil or 0) then return end
+                                            if shipRef and shipRef.Parent and H752.isShipActiveReadiness(shipRef) and H752.getWhStock(wantRef) > 0 then
+                                                local sk2 = H752.slotKeyOf(shipRef, spRef)
+                                                if M752.waspLoadoutJets[wantRef] and sk2 and type(S.v737LoadoutHoldSlot) == "table" then
+                                                    S.v737LoadoutHoldSlot[sk2] = os.clock() + 5.5
+                                                end
+                                                pcall(function() R.HeliBase:FireServer(shipRef, "Buy", spRef, wantRef) end)
+                                                if M752.waspLoadoutJets[wantRef] and type(F.scheduleOptimalAfterDeploy737) == "function" then
+                                                    F.scheduleOptimalAfterDeploy737(shipRef, spRef, wantRef)
+                                                end
+                                            end
+                                        end)
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
+        if totalAct > 0 then
+            S.swLastDeployAt = now
+            D.scanCache.shipAirWing = nil
+            local parts = {}
+            for kId, c in pairs(depByKind) do
+                table.insert(parts, string.format("+%d %s", c, kId))
+            end
+            table.sort(parts)
+            if swapped > 0 then table.insert(parts, string.format("Swap:%d", swapped)) end
+            S.swStatusText = string.format("Dek [%s]: %s", deckMode, table.concat(parts, " | "))
+            S.swStatusColor = C.good
+            if type(F.markDirty) == "function" then F.markDirty("kapal") end
+        end
+        return totalAct
+    end
+
+    -- ========================================================================
+    -- 3. WASP CARRIER AIR ASSIST (F35B + AV8B + SeahawkASW + SEAD Harm)
+    --    + CANCEL/RTB SEMUA UNIT WASP (0% SENTUH HELI TRANSPORT)
+    -- ========================================================================
+    function H752.isAdOrRadarModel(em)
+        if typeof(em) ~= "Instance" then return false end
+        local raw = string.lower(
+            tostring(em:GetAttribute("VehicleKind") or "") .. " "
+            .. tostring(em:GetAttribute("RoadTemplateName") or "") .. " "
+            .. tostring(em.Name or "")
+        )
+        return string.find(raw, "patriot", 1, true) ~= nil
+            or string.find(raw, "radar", 1, true) ~= nil
+            or string.find(raw, "gepard", 1, true) ~= nil
+            or string.find(raw, "avenger", 1, true) ~= nil
+            or string.find(raw, "jammer", 1, true) ~= nil
+            or string.find(raw, "sampt", 1, true) ~= nil
+            or string.find(raw, "s350", 1, true) ~= nil
+            or string.find(raw, "iron dome", 1, true) ~= nil
+            or string.find(raw, "irondome", 1, true) ~= nil
+            or string.find(raw, "arrow", 1, true) ~= nil
+            or string.find(raw, "thaad", 1, true) ~= nil
+    end
+
+    function H752.tickWaspCarrierAssist()
+        if (not F.isStillActive()) or (not S.swEnabled) then return end
+        H752.ensureRemotes()
+        if not (R.HeliOrder and R.HeliOrder:IsA("RemoteEvent")) then return end
+
+        local hf = Workspace:FindFirstChild("Helicopters")
+        if not hf then return end
+        local effUid = H752.getEffUid()
+        local lpUid = LP752 and LP752.UserId or 0
+        local now = os.clock()
+
+        local warEnemies = (type(F.getWarEnemies) == "function") and F.getWarEnemies() or {}
+        local warMap = {}
+        for _, e in ipairs(warEnemies) do
+            if e and e.userId then warMap[e.userId] = true end
+        end
+        local allied = (type(F.getAlliedUserMap) == "function") and F.getAlliedUserMap() or {}
+        local allOutActive = (S.allOutWarEnabled == true) and (#warEnemies > 0)
+
+        local waspUnits = {}
+        local waspCenters = {}
+        local waspAtSea = {}
+        local seenCenter = {}
+
+        for _, m in ipairs(hf:GetChildren()) do
+            if m:IsA("Model") and m:GetAttribute("Destroyed") ~= true and m:GetAttribute("HeliMode") ~= "Dead" then
+                local o = tonumber(m:GetAttribute("OwnerUserId")) or 0
+                if o == effUid or o == lpUid then
+                    local kId = tostring(m:GetAttribute("HeliKind") or "")
+                    if M752.waspAssistKinds[kId] and (not H752.isHeliTransportKind(kId)) then
+                        local bm = H752.getHomeBase(m)
+                        if H752.isWaspModel(bm) then
+                            table.insert(waspUnits, {
+                                model  = m,
+                                kindId = kId,
+                                isJet  = (M752.waspLoadoutJets[kId] == true),
+                                isAsw  = (kId == "SeahawkASW"),
+                                wasp   = bm,
+                                spot   = tonumber(m:GetAttribute("HomeSpot")),
+                            })
+                            if not seenCenter[bm] then
+                                seenCenter[bm] = true
+                                local shOrder = tostring(bm:GetAttribute("ShipOrder") or "")
+                                local atSea = (bm:GetAttribute("Repairing") ~= true)
+                                    and H752.isShipActiveReadiness(bm)
+                                    and shOrder ~= "Moored" and shOrder ~= "Docking"
+                                    and shOrder ~= "Returning" and shOrder ~= "Leaving port"
+                                waspAtSea[bm] = atSea
+                                if atSea then
+                                    local cPos = H752.getLivePos(bm, true)
+                                    if cPos then table.insert(waspCenters, cPos) end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        if #waspUnits == 0 then return end
+
+        -- 1x per model: nyalakan AutoFire + Intercept + Sead (untuk jet yg punya HARM)
+        local needAf, needInt, needSead = {}, {}, {}
+        for _, wu in ipairs(waspUnits) do
+            local m = wu.model
+            if not S.wasp752Toggled[m] then
+                S.wasp752Toggled[m] = true
+                table.insert(needAf, m)
+                if m:GetAttribute("Intercept") ~= nil then table.insert(needInt, m) end
+                if wu.isJet and ((tonumber(m:GetAttribute("AmmoMax_HARM")) or 0) > 0 or m:GetAttribute("Ammo_HARM") ~= nil) then
+                    table.insert(needSead, m)
+                end
+            end
+        end
+        if #needAf > 0 then
+            pcall(function() R.HeliOrder:FireServer({action = "AutoFire", units = needAf, enabled = true, _v737WaspBypass = true}) end)
+        end
+        if #needInt > 0 then
+            pcall(function() R.HeliOrder:FireServer({action = "Intercept", units = needInt, enabled = true, _v737WaspBypass = true}) end)
+        end
+        if #needSead > 0 then
+            pcall(function() R.HeliOrder:FireServer({action = "Sead", units = needSead, enabled = true, _v737WaspBypass = true}) end)
+        end
+
+        -- Kumpulkan musuh dalam radius >= 1800 stud sekitar Wasp yang di laut (4 kategori)
+        local assistR = math.max(tonumber(S.swAssistRange) or 1800, 1800)
+        local enemyAir, enemyAdRadar, enemySubs, enemySurf, enemySurfShips = {}, {}, {}, {}, {}
+
+        local function isNearWasp(pos)
+            for _, cPos in ipairs(waspCenters) do
+                if Vector3.new(pos.X - cPos.X, 0, pos.Z - cPos.Z).Magnitude <= assistR then return true end
+            end
+            return false
+        end
+
+        local function collectEnemies(folderName, isAir, isShip)
+            if #waspCenters == 0 then return end
+            local fld = Workspace:FindFirstChild(folderName)
+            if not fld then return end
+            for _, em in ipairs(fld:GetChildren()) do
+                if em:IsA("Model") and em:GetAttribute("Destroyed") ~= true
+                    and em:GetAttribute("InWellDeck") ~= true and em:GetAttribute("LandingHeld") ~= true then
+                    if isAir then
+                        local hm = tostring(em:GetAttribute("HeliMode") or "")
+                        if hm == "Parked" or hm == "Landed" or hm == "Dead" then continue end
+                    end
+                    local isHostileNpc = (em:GetAttribute("Faction") == "Hostile")
+                    local eo = tonumber(em:GetAttribute("OwnerUserId")) or 0
+                    local isEnemyPlr = (eo > 0) and (eo ~= effUid) and (eo ~= lpUid) and (not allied[eo])
+                    if isHostileNpc or isEnemyPlr then
+                        local isSub = false
+                        if isShip and em:GetAttribute("Submarine") == true then
+                            isSub = true
+                            local mot = em:GetAttribute("ShipMotion")
+                            local depth = (typeof(mot) == "Vector3") and mot.Z or (tonumber(em:GetAttribute("Depth")) or 0)
+                            local detBy = tostring(em:GetAttribute("DetectedBy") or "")
+                            if depth > 1.5 and em:GetAttribute("Detected") ~= true
+                                and (not string.find(detBy, "," .. tostring(effUid) .. ",", 1, true))
+                                and (not string.find(detBy, "," .. tostring(lpUid) .. ",", 1, true)) then
+                                continue
+                            end
+                        end
+                        local pos = H752.getLivePos(em, isShip)
+                        if pos and isNearWasp(pos) then
+                            local inSafePlot = (not warMap[eo]) and (not isHostileNpc)
+                                and (type(F.isPointInsideAnyPlotSafe) == "function") and F.isPointInsideAnyPlotSafe(pos)
+                            if not inSafePlot then
+                                if isAir then
+                                    table.insert(enemyAir, em)
+                                elseif isSub then
+                                    table.insert(enemySubs, em)
+                                else
+                                    table.insert(enemySurf, em)
+                                    if isShip then table.insert(enemySurfShips, em) end
+                                    if H752.isAdOrRadarModel(em) then
+                                        table.insert(enemyAdRadar, em)
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
+        -- Selalu scan kapal (untuk SeahawkASW); saat damai/Mainland scan semua 4 kategori!
+        collectEnemies("Ships", false, true)
+        if not allOutActive then
+            collectEnemies("Helicopters",    true,  false)
+            collectEnemies("MilitaryTrucks", false, false)
+            collectEnemies("Vehicles",       false, false)
+            collectEnemies("Squads",         false, false)
+        end
+
+        if #enemyAir > 0 or #enemyAdRadar > 0 or #enemySubs > 0 or #enemySurf > 0 then
+            S.wasp752LastEnemyAt = now
+        end
+
+        local airIdx, radIdx, subIdx, surfIdx, shipIdx = 1, 1, 1, 1, 1
+
+        for _, wu in ipairs(waspUnits) do
+            local m = wu.model
+            local mode = tostring(m:GetAttribute("HeliMode") or "Parked")
+            local isParked = (mode == "Parked" or mode == "Landed")
+
+            if wu.isAsw then
+                -- SeahawkASW: buru kapal selam (Torpedo), fallback kapal permukaan musuh
+                local tp = tonumber(m:GetAttribute("Ammo_Torpedo")) or 0
+                local hasTorp = (tp > 0)
+                if (not waspAtSea[wu.wasp]) or (not hasTorp) then
+                    if (not isParked) and mode ~= "Returning" and mode ~= "Landing" and now >= (S.wasp752UnitCd[m] or 0) then
+                        S.wasp752UnitCd[m] = now + 5.0
+                        pcall(function() R.HeliOrder:FireServer({action = "Return", units = {m}}) end)
+                    end
+                elseif #enemySubs == 0 and #enemySurfShips == 0 then
+                    if (not isParked) and mode ~= "Returning" and mode ~= "Landing"
+                        and (now - (S.wasp752LastEnemyAt or 0)) >= 8.0 and now >= (S.wasp752UnitCd[m] or 0) then
+                        S.wasp752UnitCd[m] = now + 6.0
+                        pcall(function() R.HeliOrder:FireServer({action = "Return", units = {m}}) end)
+                    end
+                elseif now >= (S.wasp752UnitCd[m] or 0) then
+                    local tgt = nil
+                    if #enemySubs > 0 then
+                        tgt = enemySubs[subIdx]; subIdx = (subIdx % #enemySubs) + 1
+                    elseif #enemySurfShips > 0 then
+                        tgt = enemySurfShips[shipIdx]; shipIdx = (shipIdx % #enemySurfShips) + 1
+                    end
+                    if tgt then
+                        S.wasp752UnitCd[m] = now + 5.0
+                        pcall(function() R.HeliOrder:FireServer({action = "Torpedo", units = {m}, target = tgt}) end)
+                    end
+                end
+            elseif wu.isJet then
+                -- F-35B / AV-8B Wasp
+                if isParked and S.airLdAutoBestOnExec and type(F.buildJetPresetLoadout) == "function" then
+                    local curLd = tostring(m:GetAttribute("JetLoadout") or "")
+                    local defAf = D.AIR_BUILTIN_AIRFRAMES and D.AIR_BUILTIN_AIRFRAMES[wu.kindId]
+                    local defEnc = (type(defAf) == "table" and defAf.default) or ""
+                    if (curLd == "" or (defEnc ~= "" and curLd == defEnc)) and wu.wasp and wu.spot then
+                        if type(F.sendOptimalLoadoutFast737) == "function" then
+                            pcall(F.sendOptimalLoadoutFast737, wu.wasp, wu.spot, wu.kindId, false)
+                        end
+                        continue
+                    end
+                end
+
+                local harm  = tonumber(m:GetAttribute("Ammo_HARM")) or 0
+                local albm  = tonumber(m:GetAttribute("Ammo_ALBM")) or 0
+                local glide = tonumber(m:GetAttribute("Ammo_GlideBomb")) or 0
+                local cru   = tonumber(m:GetAttribute("Ammo_Cruise")) or 0
+                local jdam  = (tonumber(m:GetAttribute("Ammo_JDAM")) or 0)
+                    + (tonumber(m:GetAttribute("Ammo_GBU31")) or 0)
+                    + (tonumber(m:GetAttribute("Ammo_GBU12")) or 0)
+                local amr   = tonumber(m:GetAttribute("Ammo_AMRAAM")) or 0
+                local sw    = tonumber(m:GetAttribute("Ammo_Sidewinder")) or 0
+                local gun   = tonumber(m:GetAttribute("Ammo_GunPod")) or 0
+                local hasStrike = (albm + glide + cru + jdam) > 0
+                local hasAir    = (amr + sw) > 0
+
+                -- ALL-OUT WAR ON + PERANG: biarkan All-Out War v7.5.0 mengarahkan tembakan!
+                -- Di sini cukup jaga RTB cepat bila amunisi benar-benar habis total (0 strike, 0 air, 0 harm).
+                if allOutActive then
+                    if (not hasStrike) and (not hasAir) and harm <= 0
+                        and (not isParked) and mode ~= "Returning" and mode ~= "Landing"
+                        and now >= (S.wasp752UnitCd[m] or 0) then
+                        S.wasp752UnitCd[m] = now + 5.0
+                        pcall(function() R.HeliOrder:FireServer({action = "Return", units = {m}}) end)
+                    end
+                    continue
+                end
+
+                -- DAMAI / MAINLAND: kendali penuh Wasp Carrier Assist
+                local noAmmo = (not hasStrike) and (not hasAir) and (harm <= 0)
+                if (not waspAtSea[wu.wasp]) or noAmmo then
+                    if (not isParked) and mode ~= "Returning" and mode ~= "Landing" and now >= (S.wasp752UnitCd[m] or 0) then
+                        S.wasp752UnitCd[m] = now + 5.0
+                        pcall(function() R.HeliOrder:FireServer({action = "Return", units = {m}}) end)
+                    end
+                elseif #enemyAir == 0 and #enemyAdRadar == 0 and #enemySurf == 0 then
+                    if (not isParked) and mode ~= "Returning" and mode ~= "Landing"
+                        and (now - (S.wasp752LastEnemyAt or 0)) >= 8.0 and now >= (S.wasp752UnitCd[m] or 0) then
+                        S.wasp752UnitCd[m] = now + 6.0
+                        pcall(function() R.HeliOrder:FireServer({action = "Return", units = {m}}) end)
+                    end
+                elseif now >= (S.wasp752UnitCd[m] or 0) then
+                    -- Prioritas 1: SEAD HARM ke AD / Radar musuh
+                    if harm > 0 and #enemyAdRadar > 0 then
+                        local tgt = enemyAdRadar[radIdx]; radIdx = (radIdx % #enemyAdRadar) + 1
+                        S.wasp752UnitCd[m] = now + 4.5
+                        pcall(function() R.HeliOrder:FireServer({action = "Harm", units = {m}, target = tgt, _v737WaspBypass = true}) end)
+                    -- Prioritas 2: Air-to-Air (AMRAAM / Sidewinder)
+                    elseif #enemyAir > 0 and (hasAir or gun > 0) then
+                        local tgt = enemyAir[airIdx]; airIdx = (airIdx % #enemyAir) + 1
+                        local act = (amr > 0 and "Amraam") or (sw > 0 and "Sidewinder") or "Gun"
+                        S.wasp752UnitCd[m] = now + 4.0
+                        pcall(function() R.HeliOrder:FireServer({action = act, units = {m}, target = tgt, _v737WaspBypass = true}) end)
+                    -- Prioritas 3: Strike permukaan (multi-target maks 4 untuk Glide/Bomb)
+                    elseif #enemySurf > 0 and hasStrike then
+                        local act = (glide > 0 and "Glide") or (albm > 0 and "Ballistic") or (cru > 0 and "Cruise") or "Bomb"
+                        S.wasp752UnitCd[m] = now + 4.5
+                        if act == "Glide" or act == "Bomb" then
+                            local tList = {}
+                            local takeN = math.min(4, #enemySurf)
+                            for _ = 1, takeN do
+                                table.insert(tList, enemySurf[surfIdx])
+                                surfIdx = (surfIdx % #enemySurf) + 1
+                            end
+                            pcall(function() R.HeliOrder:FireServer({action = act, units = {m}, target = tList[1], targets = tList, _v737WaspBypass = true}) end)
+                        else
+                            local tgt = enemySurf[surfIdx]; surfIdx = (surfIdx % #enemySurf) + 1
+                            pcall(function() R.HeliOrder:FireServer({action = act, units = {m}, target = tgt, rounds = 1, _v737WaspBypass = true}) end)
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    if type(F.tickShipAirWingViper) == "function" then
+        local prevTickSw752 = F.tickShipAirWingViper
+        function F.tickShipAirWingViper(...)
+            -- Tahan tickWaspF35AirAssist737 lama agar tidak kirim order / RTB ganda ke F-35B Wasp!
+            if type(S.v737WaspF35Cd) == "table" then
+                local hf = Workspace:FindFirstChild("Helicopters")
+                if hf then
+                    local holdUntil = os.clock() + 30.0
+                    for _, m in ipairs(hf:GetChildren()) do
+                        if m:IsA("Model") and tostring(m:GetAttribute("HeliKind") or "") == "F35B" then
+                            if H752.isWaspModel(H752.getHomeBase(m)) then
+                                S.v737WaspF35Cd[m] = holdUntil
+                            end
+                        end
+                    end
+                end
+            end
+            local r = prevTickSw752(...)
+            pcall(H752.tickWaspCarrierAssist)
+            return r
+        end
+    end
+
+    if type(F.cancelShipAirWingAndReturn) == "function" then
+        local prevCancelSw752 = F.cancelShipAirWingAndReturn
+        function F.cancelShipAirWingAndReturn(...)
+            S.swStartedByWaspMainland = false
+            local retCnt = prevCancelSw752(...) or 0
+            H752.ensureRemotes()
+            local hf = Workspace:FindFirstChild("Helicopters")
+            if hf and R.HeliOrder and R.HeliOrder:IsA("RemoteEvent") then
+                local effUid = H752.getEffUid()
+                local lpUid = LP752 and LP752.UserId or 0
+                local toRet = {}
+                for _, m in ipairs(hf:GetChildren()) do
+                    if m:IsA("Model") and m:GetAttribute("Destroyed") ~= true and m:GetAttribute("HeliMode") ~= "Dead" then
+                        local o = tonumber(m:GetAttribute("OwnerUserId")) or 0
+                        if o == effUid or o == lpUid then
+                            local kId = tostring(m:GetAttribute("HeliKind") or "")
+                            local md = tostring(m:GetAttribute("HeliMode") or "Parked")
+                            if M752.waspValidUnits[kId] and (not H752.isHeliTransportKind(kId))
+                                and md ~= "Parked" and md ~= "Landed" then
+                                if H752.isWaspModel(H752.getHomeBase(m)) then
+                                    table.insert(toRet, m)
+                                end
+                            end
+                        end
+                    end
+                end
+                if #toRet > 0 then
+                    pcall(function() R.HeliOrder:FireServer({action = "Return", units = toRet}) end)
+                    retCnt = retCnt + #toRet
+                end
+            end
+            return retCnt
+        end
+    end
+
+    -- ========================================================================
+    -- 4. UPGRADE WASP MAINLAND (v7.2.9): LAID UP + ammoDry AKURAT + AUTO-SYNC
+    --    + YIELD KE NAVAL WAR RAID SAAT ALL-OUT WAR + WELL DECK LCAC INFO
+    -- ========================================================================
+    function H752.recallWaspAirWing(waspModel)
+        H752.ensureRemotes()
+        local hf = Workspace:FindFirstChild("Helicopters")
+        if (not hf) or (not R.HeliOrder) then return 0 end
+        local toRet = {}
+        for _, h in ipairs(hf:GetChildren()) do
+            if h:IsA("Model") and h:GetAttribute("Destroyed") ~= true and h:GetAttribute("HeliMode") ~= "Dead" then
+                local kId = tostring(h:GetAttribute("HeliKind") or "")
+                local md = tostring(h:GetAttribute("HeliMode") or "Parked")
+                if (not H752.isHeliTransportKind(kId)) and md ~= "Parked" and md ~= "Landed"
+                    and H752.getHomeBase(h) == waspModel then
+                    table.insert(toRet, h)
+                end
+            end
+        end
+        if #toRet > 0 then
+            pcall(function() R.HeliOrder:FireServer({action = "Return", units = toRet}) end)
+        end
+        return #toRet
+    end
+
+    function H752.pickWaspRingIdx(ring, curPos, curIdx)
+        if #ring == 0 then return 1 end
+        local focusPos = nil
+        if type(F.scanMainlandPatrolTargets) == "function" then
+            local okT, rawT = pcall(F.scanMainlandPatrolTargets)
+            if okT and type(rawT) == "table" and #rawT > 0 then
+                local bestD = math.huge
+                for _, t in ipairs(rawT) do
+                    if t and typeof(t.pos) == "Vector3" then
+                        local d = curPos and Vector3.new(t.pos.X - curPos.X, 0, t.pos.Z - curPos.Z).Magnitude or 0
+                        if d < bestD then bestD = d; focusPos = t.pos end
+                    end
+                end
+            end
+        end
+        if focusPos then
+            local bestI, bestD = 1, math.huge
+            for i, wp in ipairs(ring) do
+                local d = Vector3.new(wp.X - focusPos.X, 0, wp.Z - focusPos.Z).Magnitude
+                if d < bestD then bestD = d; bestI = i end
+            end
+            return bestI
+        end
+        if curIdx and curIdx >= 1 and curIdx <= #ring then return (curIdx % #ring) + 1 end
+        if curPos then
+            local bestI, bestD = 1, math.huge
+            for i, wp in ipairs(ring) do
+                local d = Vector3.new(wp.X - curPos.X, 0, wp.Z - curPos.Z).Magnitude
+                if d < bestD then bestD = d; bestI = i end
+            end
+            return bestI
+        end
+        return 1
+    end
+
+    function H752.setSeaStatus(txt, col)
+        if type(F.setLandSeaStatus) == "function" then
+            F.setLandSeaStatus(txt, col)
+        else
+            S.landSeaStatusText = tostring(txt or "")
+            S.landSeaStatusColor = col or C.muted
+        end
+    end
+
+    function F.tickLandSeaWasp()
+        if not F.isStillActive() then return end
+        local shipList = F.scanOwnShips(0.8)
+        local activeWasps, laidUpWasps = {}, {}
+        for _, sh in ipairs(shipList) do
+            if sh.isWasp and (not sh.destroyed) and sh.model and sh.model.Parent then
+                if sh.readiness == "Active" and H752.isShipActiveReadiness(sh.model) then
+                    table.insert(activeWasps, sh)
+                else
+                    table.insert(laidUpWasps, sh)
+                end
+            end
+        end
+        S.landSeaWaspCount = #activeWasps
+
+        if not S.landSeaWaspEnabled then
+            S.landSeaWaspPhase = "IDLE"
+            return
+        end
+
+        if #activeWasps == 0 then
+            if #laidUpWasps > 0 then
+                S.landSeaWaspPhase = "LAID UP"
+                H752.setSeaStatus(string.format("Ada %d Wasp sedang Laid Up (aktifkan dulu di Shipyard).", #laidUpWasps), C.warn)
+            else
+                S.landSeaWaspPhase = "NO WASP"
+                H752.setSeaStatus("0 kapal Wasp aktif ditemukan di pelabuhan/laut.", C.warn)
+            end
+            return
+        end
+
+        -- Sinkron ALL-OUT WAR + Naval War Raid: yield sementara agar Wasp langsung ke plot musuh!
+        if S.allOutWarEnabled == true and S.nwrEnabled == true and S.nwrIncludeWasp == true
+            and H752.isAllOutWarActive() then
+            for _, sh in ipairs(activeWasps) do
+                if type(F.releaseUnit) == "function" then F.releaseUnit(sh.model, "landWasp") end
+            end
+            S.landSeaWaspPhase = "YIELD -> WAR RAID"
+            return
+        end
+
+        local ring = (type(F.getMainlandSeaRing) == "function") and F.getMainlandSeaRing(false) or {}
+        if #ring == 0 then
+            S.landSeaWaspPhase = "NO RING"
+            return
+        end
+
+        H752.ensureRemotes()
+        local now = os.clock()
+        local atSeaCnt, deployingCnt, returningCnt, repairingCnt = 0, 0, 0, 0
+
+        for idx, sh in ipairs(activeWasps) do
+            local m = sh.model
+            local st = S.landSeaWaspState[m]
+            if not st then
+                st = {wpIdx = nil, targetWp = nil, lastMoveAt = 0, lastModeAt = 0, lastDeployAt = 0, lastRetAt = 0, returning = false}
+                S.landSeaWaspState[m] = st
+            end
+
+            if type(F.reserveUnit) == "function" then F.reserveUnit(m, "landWasp", 45) end
+
+            local sum = H752.getWaspDeckSummary(m)
+            -- Kondisi ammoDry akurat V1.2:
+            -- Jika membawa F35B/AV8B (jetCnt > 0), TIDAK pernah pulang hanya karena HeliStore HF = 0!
+            local viperOnlyDry = (sum.viperCnt > 0 and sum.jetCnt == 0) and (sum.storeHf <= 0 and sum.vHf <= 0)
+            local aswOnlyDry   = (sum.aswCnt > 0 and sum.jetCnt == 0 and sum.viperCnt == 0) and (sum.storeTp <= 0 and sum.aswTp <= 0)
+            local ammoDry      = S.swEnabled and (viperOnlyDry or aswOnlyDry)
+
+            if sh.isMoored then
+                st.returning = false
+                st.targetWp  = nil
+                if sh.hpPct < 0.90 then
+                    repairingCnt = repairingCnt + 1
+                    if (not sh.repairing) and type(F.repairShipAsync) == "function" then
+                        F.repairShipAsync(m)
+                    end
+                elseif ammoDry then
+                    repairingCnt = repairingCnt + 1
+                elseif (not sh.repairing) and now >= (st.lastDeployAt or 0) then
+                    st.lastDeployAt = now + 6.5
+                    deployingCnt = deployingCnt + 1
+                    if type(F.deployShipAsync) == "function" then
+                        F.deployShipAsync(m)
+                        H752.setSeaStatus(string.format("Deploy Wasp [%s] ke Mainland (HP %.0f%% | Dek:%d/9)!", sum.roleTag, sh.hpPct * 100, sum.total), C.accent)
+                    end
+                end
+            elseif sh.isLeavingPort then
+                deployingCnt = deployingCnt + 1
+            else
+                -- Auto-Sync S.swEnabled saat Wasp tiba di laut membawa AirWing!
+                if (not S.swEnabled) and sum.total > 0 then
+                    S.swEnabled = true
+                    S.swStartedByWaspMainland = true
+                    H752.setSeaStatus("Auto-ON Ship AirWing untuk Wasp Mainland (" .. sum.mixStr .. ")!", C.good)
+                end
+
+                if sh.hpPct <= 0.45 or ammoDry then
+                    st.returning = true
+                end
+
+                if st.returning then
+                    returningCnt = returningCnt + 1
+                    H752.recallWaspAirWing(m)
+                    if sh.isBlocked and now >= (st.lastRetAt or 0) then
+                        st.lastRetAt = now + 8.0
+                        if type(F.recallShipViaYardAsync) == "function" then F.recallShipViaYardAsync(m) end
+                    elseif (not sh.isDocking) and now >= (st.lastRetAt or 0) and R.NavalReturn then
+                        st.lastRetAt = now + 8.5
+                        S.shipRouteSeq[m] = (S.shipRouteSeq[m] or 0) + 1
+                        F.enqueueNet(R.NavalReturn, {m})
+                        H752.setSeaStatus(string.format("Wasp balik port (%s) -> repair/refill!",
+                            sh.hpPct <= 0.45 and ("HP " .. math.floor(sh.hpPct * 100) .. "%") or "Store dek habis"), C.warn)
+                    end
+                else
+                    atSeaCnt = atSeaCnt + 1
+                    if now >= (st.lastModeAt or 0) and type(F.ensureShipCombatModes) == "function" then
+                        st.lastModeAt = now + 10.0
+                        F.ensureShipCombatModes(m)
+                    end
+                    if sh.pos and (not sh.isDocking) then
+                        local distToTarget = st.targetWp and Vector3.new(sh.pos.X - st.targetWp.X, 0, sh.pos.Z - st.targetWp.Z).Magnitude or math.huge
+                        local needNewWp = (st.targetWp == nil) or (distToTarget <= 150) or sh.isIdle or sh.isBlocked
+                        if needNewWp and now >= (st.lastMoveAt or 0) then
+                            local nextI = H752.pickWaspRingIdx(ring, sh.pos, st.wpIdx)
+                            if idx > 1 then nextI = ((nextI + idx * 3 - 1) % #ring) + 1 end
+                            local dest = ring[nextI]
+                            if dest then
+                                st.wpIdx      = nextI
+                                st.targetWp   = dest
+                                st.lastMoveAt = now + 11.0
+                                local route = (type(F.buildOceanTransitRoute) == "function")
+                                    and F.buildOceanTransitRoute(sh, dest, 0)
+                                    or {dest}
+                                if type(F.sendShipRoute) == "function" then
+                                    F.sendShipRoute(m, route)
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
+        S.landSeaWaspPhase = (atSeaCnt > 0) and "STANDOFF PATROL"
+            or ((deployingCnt > 0) and "DEPLOYING"
+            or ((returningCnt > 0) and "RETURNING"
+            or ((repairingCnt > 0) and "REPAIR/REFILL" or "STANDBY")))
+    end
+
+    if type(F.cancelLandSeaWaspAndReturn) == "function" then
+        local prevCancelWasp752 = F.cancelLandSeaWaspAndReturn
+        function F.cancelLandSeaWaspAndReturn(...)
+            local shipList = F.scanOwnShips(0)
+            for _, sh in ipairs(shipList) do
+                if sh.isWasp and sh.model and sh.model.Parent then
+                    H752.recallWaspAirWing(sh.model)
+                end
+            end
+            local ret = prevCancelWasp752(...)
+            if S.swStartedByWaspMainland == true then
+                S.swStartedByWaspMainland = false
+                S.swEnabled = false
+                F.markDirty("kapal")
+            end
+            return ret
+        end
+    end
+
+    -- ========================================================================
+    -- 5. UPGRADE UI KOMPAK DI SUB-TAB AIRWING (0 OVERLAP PC/HP)
+    --    + LABEL PERAN DINAMIS WASP DI NAVAL WAR RAID & MAINLAND + LIFECYCLE
+    -- ========================================================================
+    local prevBuildUI752 = F.buildUI
+    function F.buildUI()
+        local res = prevBuildUI752()
+        pcall(function()
+            -- Perbesar wCard Sub-Tab AirWing +28px (150 -> 178) & tambah Row 3 (y=89, h=24)
+            local wCard = UI.swSummaryLbl and UI.swSummaryLbl.Parent or nil
+            local iBar  = UI.swInfoLbl and UI.swInfoLbl.Parent or nil
+            local sBar  = UI.swStatusLbl and UI.swStatusLbl.Parent or nil
+            if wCard and wCard:IsA("GuiObject") then
+                wCard.Size = UDim2.new(1, -20, 0, 178)
+                if not UI.swWaspModeBtn then
+                    UI.swWaspModeBtn = F.makeBtn(wCard, M752.modeLabels[S.waspDeckMode] or "Dek Wasp: F-35B",
+                        UDim2.new(0, 8, 0, 89), UDim2.new(0.58, -10, 0, 24), C.purple, 10)
+                    UI.swWaspModeBtn.TextTruncate = Enum.TextTruncate.AtEnd
+                end
+                if not UI.swWaspSwapBtn then
+                    UI.swWaspSwapBtn = F.makeBtn(wCard, "Auto-Swap Dek: OFF",
+                        UDim2.new(0.58, 2, 0, 89), UDim2.new(0.42, -10, 0, 24), C.cardAlt, 10)
+                    UI.swWaspSwapBtn.TextTruncate = Enum.TextTruncate.AtEnd
+                end
+            end
+            if iBar and iBar:IsA("GuiObject") then
+                iBar.Position = UDim2.fromOffset(8, 118)
+            end
+            if sBar and sBar:IsA("GuiObject") then
+                sBar.Position = UDim2.fromOffset(8, 146)
+            end
+            if UI.swListFrame and UI.swListFrame:IsA("GuiObject") then
+                UI.swListFrame.Position = UDim2.fromOffset(10, 184)
+                UI.swListFrame.Size = UDim2.new(1, -20, 1, -192)
+            end
+            if UI.landSeaSubLbl and UI.landSeaSubLbl:IsA("TextLabel") then
+                UI.landSeaSubLbl.Text = "Patroli laut Mainland | Tombol Wasp (Induk F-35B/AV-8B/Hybrid/Viper) terpisah"
+            end
+        end)
+        return res
+    end
+
+    local prevBindTabs752 = F.bindAllTabControls
+    function F.bindAllTabControls()
+        local res = prevBindTabs752()
+        if S.wasp752BoundSeq == S.runSeq then return res end
+        S.wasp752BoundSeq = S.runSeq
+
+        local function refreshAirWingTab()
+            local tabKey = UI.swIsOnKapal and "kapal" or "rig"
+            F.markDirty(tabKey); F.markDirty("land"); F.markDirty("quick")
+            if UI.swIsOnKapal and type(F.renderKapal) == "function" then pcall(F.renderKapal, true)
+            elseif type(F.renderRig) == "function" then pcall(F.renderRig, true) end
+        end
+
+        if UI.swWaspModeBtn then
+            F.trackConn(UI.swWaspModeBtn.MouseButton1Click:Connect(function()
+                local nextIdx = 1
+                for i, md in ipairs(M752.modeOrder) do
+                    if md == S.waspDeckMode then nextIdx = (i % #M752.modeOrder) + 1; break end
+                end
+                S.waspDeckMode = M752.modeOrder[nextIdx] or "F35B"
+                H752.saveCfg()
+                D.scanCache.shipAirWing = nil
+                S.swStatusText = "Mode Dek Wasp -> " .. (M752.modeLabels[S.waspDeckMode] or S.waspDeckMode)
+                S.swStatusColor = C.purple
+                refreshAirWingTab()
+            end))
+        end
+
+        if UI.swWaspSwapBtn then
+            F.trackConn(UI.swWaspSwapBtn.MouseButton1Click:Connect(function()
+                S.waspAutoSwap = not S.waspAutoSwap
+                H752.saveCfg()
+                if S.waspAutoSwap then
+                    S.swStatusText = "Auto-Swap Dek: ON (PERHATIAN: unit parkir beda mode di Wasp Moored akan di-Scrap & diganti!)"
+                    S.swStatusColor = C.warn
+                else
+                    S.swStatusText = "Auto-Swap Dek: OFF (aman, tidak pernah Scrap unit dek Wasp)."
+                    S.swStatusColor = C.good
+                end
+                refreshAirWingTab()
+            end))
+        end
+
+        return res
+    end
+
+    if type(F.renderShipAirWing) == "function" then
+        local prevRenderSw752 = F.renderShipAirWing
+        function F.renderShipAirWing(force)
+            local r = prevRenderSw752(force)
+            pcall(function()
+                if UI.swWaspBtn then
+                    UI.swWaspBtn.Text = (S.swIncludeWasp ~= false) and "Wasp 9x: ON" or "Wasp 9x: OFF"
+                    UI.swWaspBtn.BackgroundColor3 = (S.swIncludeWasp ~= false) and C.good or C.cardAlt
+                end
+                if UI.swWaspModeBtn then
+                    UI.swWaspModeBtn.Text = M752.modeLabels[S.waspDeckMode] or "Dek Wasp: F-35B"
+                    UI.swWaspModeBtn.BackgroundColor3 = (S.waspDeckMode == "HYBRID") and C.cyan
+                        or ((S.waspDeckMode == "AV8B") and C.accent
+                        or ((S.waspDeckMode == "VIPER") and C.good or C.purple))
+                end
+                if UI.swWaspSwapBtn then
+                    UI.swWaspSwapBtn.Text = S.waspAutoSwap and "Auto-Swap Dek: ON" or "Auto-Swap Dek: OFF"
+                    UI.swWaspSwapBtn.BackgroundColor3 = S.waspAutoSwap and C.warn or C.cardAlt
+                end
+            end)
+            return r
+        end
+    end
+
+    -- Perbarui kartu Wasp di Sub-Tab Patroli Laut (roleTag dinamis + Well Deck LCAC/3 + LAID UP)
+    if type(F.renderLand) == "function" then
+        local prevRenderLand752 = F.renderLand
+        function F.renderLand(force)
+            local r = prevRenderLand752(force)
+            if S.landSubTab == "sea" then
+                pcall(function()
+                    local pool = UI.pools and UI.pools.landSea
+                    if not (pool and type(pool.rows) == "table") then return end
+                    local wasps = {}
+                    for _, sh in ipairs(F.scanOwnShips()) do
+                        if sh.isWasp and (not sh.destroyed) then table.insert(wasps, sh) end
+                    end
+                    local wIdx = 0
+                    for i = 1, (pool.used or 0) do
+                        local row = pool.rows[i]
+                        if row and row.title and row.sub and string.find(row.title.Text, "[INDUK HELI]", 1, true) then
+                            wIdx = wIdx + 1
+                            local sh = wasps[wIdx]
+                            if sh and sh.model then
+                                local sum = H752.getWaspDeckSummary(sh.model)
+                                local rdTag = (sh.readiness == "Active") and sum.roleTag or "LAID UP"
+                                row.title.Text = string.format("%s [%s] | HP %.0f%% | %s",
+                                    sh.name, rdTag, sh.hpPct * 100, sh.order ~= "" and sh.order or "Ready")
+                                row.sub.Text = string.format("Dek: %d/9 (%s) | Terbang:%d | LCAC:%d/3 | HF:%d",
+                                    sum.total, sum.mixStr, sum.flying, sum.lcacCnt, sum.storeHf)
+                            end
+                        end
+                    end
+                end)
+            end
+            return r
+        end
+    end
+
+    -- Perbarui label peran Wasp secara dinamis di Naval War Raid (UI.nwrListFrame)
+    if type(F.renderNavalWarRaid) == "function" then
+        local prevRenderNwr752 = F.renderNavalWarRaid
+        function F.renderNavalWarRaid(force)
+            local r = prevRenderNwr752(force)
+            pcall(function()
+                local pool = UI.pools and UI.pools.kapalRaid
+                if not (pool and type(pool.rows) == "table") then return end
+                local raidWasps = {}
+                for _, sh in ipairs(F.scanOwnShips()) do
+                    if sh.isWasp and (not sh.destroyed) and sh.readiness == "Active" and S.nwrIncludeWasp then
+                        table.insert(raidWasps, sh)
+                    end
+                end
+                local wIdx = 0
+                for i = 1, (pool.used or 0) do
+                    local row = pool.rows[i]
+                    if row and row.title and string.find(row.title.Text, "[INDUK VIPER]", 1, true) then
+                        wIdx = wIdx + 1
+                        local sh = raidWasps[wIdx]
+                        if sh and sh.model then
+                            local sum = H752.getWaspDeckSummary(sh.model)
+                            row.title.Text = string.gsub(row.title.Text, "%[INDUK VIPER%]", "[" .. sum.roleTag .. "]", 1)
+                        end
+                    end
+                end
+            end)
+            return r
+        end
+    end
+
+    local prevStopAll752 = F.stopAllAutos
+    function F.stopAllAutos()
+        S.swStartedByWaspMainland = false
+        return prevStopAll752()
+    end
+
+    local prevCleanup752 = F.cleanupAll
+    function F.cleanupAll()
+        S.swStartedByWaspMainland = false
+        S.wasp752BoundSeq         = 0
+        S.wasp752LastEnemyAt      = 0
+        S.wasp752LastAirCacheWar  = nil
+        return prevCleanup752()
+    end
+    local env752 = F.getGlobalEnv()
+    if type(env752) == "table" then env752._BNC_ALLINONE_CLEANUP = F.cleanupAll end
+end
+-- ==================== AKHIR PATCH v7.5.2 (WASP CARRIER V1.2 OVERHAUL) ====================
+-- ============================================================================
+-- PATCH v7.5.3: MIL HQ QUICK AIR AUTO-QUEUE SWITCHES
+--               (F16V, F15E, F35B, A10, A400M, B52)
+--   * Dynamic Layout Anti-Overlap di UI.pageHq (baca baseY aktual UI.hqListFrame)
+--   * 6 Switch ON/OFF pesawat V1.2 + Mode (Terus INF / Max 10 / 25 / 50 / 100)
+--     + Master ALL AIR: ON/OFF, auto-save ke BNC_HqAirSwitch_Cfg.json
+--   * Auto-Queue exact ke LargeMilitaryFactory via protokol V1.2 QueueMany /
+--     QueueOrder, cek Research + SupplyChain pool + storage full + yield perang
+--   * 0 top-level local baru | Pure-Lua safe | Pure ASCII | Zero FPS Drop
+-- ============================================================================
+do
+    local Players753     = Players or game:GetService("Players")
+    local LP753          = LocalPlayer or Players753.LocalPlayer
+    local HttpService753 = HttpService or game:GetService("HttpService")
+
+    local AIR_SWITCH_LIST_753 = {
+        {id = "F16V",  label = "F-16V", cost = 750000,  cycle = 320},
+        {id = "F15E",  label = "F-15E", cost = 900000,  cycle = 380},
+        {id = "F35B",  label = "F-35B", cost = 1500000, cycle = 360},
+        {id = "A10",   label = "A-10",  cost = 550000,  cycle = 280},
+        {id = "A400M", label = "A400M", cost = 1000000, cycle = 420},
+        {id = "B52",   label = "B-52H", cost = 1400000, cycle = 540},
+    }
+
+    local M753 = {
+        targetCycle = {0, 10, 25, 50, 100},
+        byId = {},
+        pooledAttrs = {
+            electronics     = {attr = "FactoryPool_Electronics",    label = "Electronics"},
+            bauxite         = {attr = "FactoryPool_Bauxite",        label = "Bauxite"},
+            raremetals      = {attr = "FactoryPool_RareMetals",     label = "RareMetals"},
+            ["rare metals"] = {attr = "FactoryPool_RareMetals",     label = "RareMetals"},
+            chemicals       = {attr = "FactoryPool_Chemicals",      label = "Chemicals"},
+            semiconductors  = {attr = "FactoryPool_Semiconductors", label = "Semiconductors"},
+        },
+        defaultAirPools = {"Electronics", "Bauxite", "RareMetals"},
+    }
+    for _, it in ipairs(AIR_SWITCH_LIST_753) do
+        M753.byId[it.id] = it
+    end
+
+    local H753 = {}
+
+    -- State & Auto-Save Config v7.5.3
+    D.HQ_AIR_SW_CFG_FILE = "BNC_HqAirSwitch_Cfg.json"
+    S.hqAirSwitches = type(S.hqAirSwitches) == "table" and S.hqAirSwitches or {}
+    for _, it in ipairs(AIR_SWITCH_LIST_753) do
+        if type(S.hqAirSwitches[it.id]) ~= "boolean" then
+            S.hqAirSwitches[it.id] = false
+        end
+    end
+    S.hqAirSwitchTarget = tonumber(S.hqAirSwitchTarget) or 0
+    S.hq753BoundSeq     = 0
+    S.hq753AirBusy      = false
+    S.hq753AirAt        = 0
+    S.hq753AirSeq       = 0
+    S.hq753RrCursor     = 1
+    S.hq753WarnAt       = 0
+
+    function H753.loadCfg()
+        pcall(function()
+            if S.caps and S.caps.isfile and S.caps.readfile and isfile(D.HQ_AIR_SW_CFG_FILE) then
+                local okD, dec = pcall(HttpService753.JSONDecode, HttpService753, readfile(D.HQ_AIR_SW_CFG_FILE))
+                if okD and type(dec) == "table" then
+                    if type(dec.switches) == "table" then
+                        for _, it in ipairs(AIR_SWITCH_LIST_753) do
+                            if type(dec.switches[it.id]) == "boolean" then
+                                S.hqAirSwitches[it.id] = dec.switches[it.id]
+                            end
+                        end
+                    end
+                    local tgt = tonumber(dec.target)
+                    if tgt ~= nil then
+                        local valid = false
+                        for _, v in ipairs(M753.targetCycle) do
+                            if v == tgt then valid = true; break end
+                        end
+                        S.hqAirSwitchTarget = valid and tgt or 0
+                    end
+                end
+            end
+        end)
+    end
+
+    function H753.saveCfg()
+        pcall(function()
+            if S.caps and S.caps.writefile then
+                local swCopy = {}
+                for _, it in ipairs(AIR_SWITCH_LIST_753) do
+                    swCopy[it.id] = (S.hqAirSwitches[it.id] == true)
+                end
+                writefile(D.HQ_AIR_SW_CFG_FILE, HttpService753:JSONEncode({
+                    switches = swCopy,
+                    target   = S.hqAirSwitchTarget or 0,
+                }))
+            end
+        end)
+        if type(F.saveConfig) == "function" then pcall(F.saveConfig) end
+    end
+    H753.loadCfg()
+
+    function F.hasAnyHqAirSwitchOn()
+        for _, it in ipairs(AIR_SWITCH_LIST_753) do
+            if S.hqAirSwitches[it.id] == true then return true end
+        end
+        return false
+    end
+
+    function H753.ensureMilRemote()
+        if (not R.MilitaryAction) or (not R.MilitaryAction.Parent) then
+            local mf = ReplicatedStorage:FindFirstChild("MilitaryRemotes")
+            R.MilitaryAction = (mf and mf:FindFirstChild("MilitaryAction")) or R.MilitaryAction
+        end
+        return R.MilitaryAction
+    end
+
+    function H753.isAirUnlocked(id)
+        if not LP753 then return true end
+        if LP753:GetAttribute("Research_" .. tostring(id)) == false then
+            return false
+        end
+        local catEntry = D.hqCatalogMap751 and D.hqCatalogMap751[id]
+        if catEntry and type(F.isHqItemUnlocked) == "function" then
+            local okU, resU = pcall(F.isHqItemUnlocked, catEntry)
+            if okU and resU == false then return false end
+        end
+        return true
+    end
+
+    function H753.getUnitCost(it)
+        local catEntry = D.hqCatalogMap751 and D.hqCatalogMap751[it.id]
+        if catEntry and tonumber(catEntry.moneyCost) and tonumber(catEntry.moneyCost) > 0 then
+            return tonumber(catEntry.moneyCost)
+        end
+        if R.WeaponOrders and type(R.WeaponOrders.MoneyCostFor) == "function" and catEntry and catEntry.rawOrder then
+            local okC, mc = pcall(R.WeaponOrders.MoneyCostFor, LP753, catEntry.rawOrder)
+            if okC and tonumber(mc) and tonumber(mc) > 0 then return tonumber(mc) end
+        end
+        return tonumber(it.cost) or 0
+    end
+
+    function H753.checkAirSupply(id)
+        if not LP753 then return true, nil end
+        local sc = nil
+        if R.WeaponOrders and type(R.WeaponOrders.SupplyChain) == "table" then
+            sc = R.WeaponOrders.SupplyChain[id]
+        end
+        if (not sc) and D.hqCatalogMap751 and D.hqCatalogMap751[id] then
+            sc = D.hqCatalogMap751[id].supplyChain
+        end
+        if type(sc) == "table" then
+            local function walkTab(t)
+                for k, v in pairs(t) do
+                    if type(k) == "number" and type(v) == "string" then
+                        local pm = M753.pooledAttrs[string.lower(v)]
+                        if pm then
+                            local av = LP753:GetAttribute(pm.attr)
+                            if av ~= nil and (tonumber(av) or 0) <= 0 then return false, pm.label end
+                        end
+                    elseif type(k) == "string" then
+                        local lowK = string.lower(k)
+                        local pm = M753.pooledAttrs[lowK]
+                        if pm and ((type(v) == "number" and v > 0) or v == true) then
+                            local av = LP753:GetAttribute(pm.attr)
+                            if av ~= nil and (tonumber(av) or 0) <= 0 then return false, pm.label end
+                        elseif type(v) == "table" and (lowK == "inputs" or lowK == "needs" or lowK == "resources" or lowK == "pooled") then
+                            local okS, mS = walkTab(v)
+                            if not okS then return false, mS end
+                        end
+                    elseif type(v) == "table" then
+                        local nm = v.resource or v.name or v.id
+                        if type(nm) == "string" then
+                            local pm = M753.pooledAttrs[string.lower(nm)]
+                            if pm then
+                                local av = LP753:GetAttribute(pm.attr)
+                                if av ~= nil and (tonumber(av) or 0) <= 0 then return false, pm.label end
+                            end
+                        end
+                    end
+                end
+                return true, nil
+            end
+            return walkTab(sc)
+        end
+        -- Fallback Pure-Lua: cek FactoryPool_Electronics / Bauxite / RareMetals jika atribut tersedia di LocalPlayer
+        for _, resName in ipairs(M753.defaultAirPools) do
+            local pm = M753.pooledAttrs[string.lower(resName)]
+            if pm then
+                local av = LP753:GetAttribute(pm.attr)
+                if av ~= nil and (tonumber(av) or 0) <= 0 then
+                    return false, pm.label
+                end
+            end
+        end
+        return true, nil
+    end
+
+    function H753.yieldIfWarHigh(mySeq, myAirSeq)
+        local dl = os.clock() + 4.5
+        while D.netQueueHigh and #D.netQueueHigh > 0 and os.clock() < dl do
+            if (not F.isStillActive()) or S.runSeq ~= mySeq or S.hq753AirSeq ~= myAirSeq then return false end
+            if (not S.hqRestockMaster) or S.hqClearBusy then return false end
+            task.wait(0.15)
+        end
+        if (not F.isStillActive()) or S.runSeq ~= mySeq or S.hq753AirSeq ~= myAirSeq then return false end
+        if (not S.hqRestockMaster) or S.hqClearBusy then return false end
+        return true
+    end
+
+    function H753.modeLabelText(tgt)
+        local n = tonumber(tgt) or 0
+        if n <= 0 then return "Mode: Terus (INF)" end
+        return "Mode: Max " .. tostring(n)
+    end
+
+    -- ========================================================================
+    -- 1. DYNAMIC ANTI-OVERLAP UI (UI.hqAirSwitchCard DI UI.pageHq)
+    -- ========================================================================
+    local prevBuildUI753 = F.buildUI
+    function F.buildUI()
+        local res = prevBuildUI753()
+        pcall(function()
+            if (not UI.pageHq) or (not UI.hqListFrame) or UI.hqAirSwitchCard then return end
+            local baseY = UI.hqListFrame.Position.Y.Offset
+
+            UI.hqAirSwitchCard = F.make("Frame", {
+                Name             = "HqAirSwitchCard753",
+                Position         = UDim2.fromOffset(10, baseY),
+                Size             = UDim2.new(1, -20, 0, 58),
+                BackgroundColor3 = C.card,
+                BorderSizePixel  = 0,
+            }, UI.pageHq)
+            F.addCorner(UI.hqAirSwitchCard, 8)
+            F.addStroke(UI.hqAirSwitchCard, C.cyan, 1, 0.45)
+
+            -- Baris 1 (y=4, h=22): Header + Mode + ALL AIR Master
+            UI.hqAirSwTitleLbl = F.make("TextLabel", {
+                BackgroundTransparency = 1,
+                Position               = UDim2.fromOffset(8, 4),
+                Size                   = UDim2.new(0.44, -8, 0, 22),
+                Font                   = Enum.Font.GothamBold,
+                TextSize               = 10,
+                TextColor3             = C.cyan,
+                TextXAlignment         = Enum.TextXAlignment.Left,
+                TextTruncate           = Enum.TextTruncate.AtEnd,
+                Text                   = "Auto-Queue Pesawat (0/6 ON)",
+            }, UI.hqAirSwitchCard)
+
+            UI.hqAirSwModeBtn = F.makeBtn(
+                UI.hqAirSwitchCard,
+                H753.modeLabelText(S.hqAirSwitchTarget),
+                UDim2.new(0.44, 2, 0, 4),
+                UDim2.new(0.28, -4, 0, 22),
+                C.accent, 9
+            )
+            UI.hqAirSwModeBtn.TextTruncate = Enum.TextTruncate.AtEnd
+
+            UI.hqAirSwAllBtn = F.makeBtn(
+                UI.hqAirSwitchCard,
+                "ALL AIR: OFF",
+                UDim2.new(0.72, 2, 0, 4),
+                UDim2.new(0.28, -10, 0, 22),
+                C.cardAlt, 9
+            )
+            UI.hqAirSwAllBtn.TextTruncate = Enum.TextTruncate.AtEnd
+
+            -- Baris 2 (y=30, h=24): 6 Switch Pesawat Sejajar (1/6 lebar merata)
+            UI.hqAirSwBtns = {}
+            for idx, item in ipairs(AIR_SWITCH_LIST_753) do
+                local btn = F.makeBtn(
+                    UI.hqAirSwitchCard,
+                    item.label .. ": OFF",
+                    UDim2.new((idx - 1) / 6, (idx == 1) and 8 or 2, 0, 30),
+                    UDim2.new(1 / 6, (idx == 1 or idx == 6) and -10 or -4, 0, 24),
+                    C.cardAlt, 9
+                )
+                btn.TextTruncate = Enum.TextTruncate.AtEnd
+                UI.hqAirSwBtns[item.id] = btn
+            end
+
+            -- Geser UI.hqListFrame ke bawah secara dinamis (0 overlap dengan/tanpa v7.5.1)
+            UI.hqListFrame.Position = UDim2.fromOffset(10, baseY + 64)
+            UI.hqListFrame.Size     = UDim2.new(1, -20, 1, -(baseY + 72))
+        end)
+        return res
+    end
+
+    -- ========================================================================
+    -- 2. BIND TOMBOL SWITCH PESAWAT, MODE & ALL AIR MASTER
+    -- ========================================================================
+    local prevBindTabs753 = F.bindAllTabControls
+    function F.bindAllTabControls()
+        local res = prevBindTabs753()
+        if S.hq753BoundSeq == S.runSeq then return res end
+        if not UI.hqAirSwitchCard then return res end
+        S.hq753BoundSeq = S.runSeq
+
+        if UI.hqAirSwModeBtn then
+            F.trackConn(UI.hqAirSwModeBtn.MouseButton1Click:Connect(function()
+                local nextIdx = 1
+                for i, v in ipairs(M753.targetCycle) do
+                    if v == (S.hqAirSwitchTarget or 0) then nextIdx = (i % #M753.targetCycle) + 1; break end
+                end
+                S.hqAirSwitchTarget = M753.targetCycle[nextIdx] or 0
+                H753.saveCfg()
+                F.setHqStatus("Auto-Queue Pesawat -> " .. H753.modeLabelText(S.hqAirSwitchTarget), C.cyan)
+                F.markDirty("hq")
+                pcall(F.renderHq, true)
+                if S.hqRestockMaster and F.hasAnyHqAirSwitchOn() then
+                    task.defer(function() if F.isStillActive() then pcall(F.tickHqAuto) end end)
+                end
+            end))
+        end
+
+        if UI.hqAirSwAllBtn then
+            F.trackConn(UI.hqAirSwAllBtn.MouseButton1Click:Connect(function()
+                local anyUnlockedOff = false
+                for _, item in ipairs(AIR_SWITCH_LIST_753) do
+                    if H753.isAirUnlocked(item.id) and (not S.hqAirSwitches[item.id]) then
+                        anyUnlockedOff = true
+                        break
+                    end
+                end
+                if anyUnlockedOff then
+                    local onCnt = 0
+                    for _, item in ipairs(AIR_SWITCH_LIST_753) do
+                        if H753.isAirUnlocked(item.id) then
+                            S.hqAirSwitches[item.id] = true
+                            onCnt = onCnt + 1
+                        else
+                            S.hqAirSwitches[item.id] = false
+                        end
+                    end
+                    if onCnt > 0 then
+                        S.hqRestockMaster = true
+                        local msg = string.format("[ALL AIR ON] %d pesawat aktif antre di Large Military Factory!", onCnt)
+                        F.setHqStatus(msg, C.good)
+                        F.showToast(msg, C.good)
+                        task.defer(function() if F.isStillActive() then pcall(F.tickHqAuto) end end)
+                    else
+                        F.showToast("Belum ada pesawat dari 6 daftar yang sudah di-research!", C.bad)
+                    end
+                else
+                    for _, item in ipairs(AIR_SWITCH_LIST_753) do
+                        S.hqAirSwitches[item.id] = false
+                    end
+                    F.setHqStatus("[ALL AIR OFF] Semua switch auto-queue pesawat dimatikan.", C.warn)
+                end
+                H753.saveCfg()
+                F.markDirty("hq")
+                pcall(F.renderHq, true)
+            end))
+        end
+
+        if type(UI.hqAirSwBtns) == "table" then
+            for _, item in ipairs(AIR_SWITCH_LIST_753) do
+                local itRef = item
+                local btn = UI.hqAirSwBtns[itRef.id]
+                if btn then
+                    F.trackConn(btn.MouseButton1Click:Connect(function()
+                        if not H753.isAirUnlocked(itRef.id) then
+                            S.hqAirSwitches[itRef.id] = false
+                            local lockMsg = itRef.label .. " belum di-research!"
+                            F.showToast(lockMsg, C.bad)
+                            F.setHqStatus(lockMsg, C.bad)
+                            H753.saveCfg()
+                            F.markDirty("hq")
+                            pcall(F.renderHq, true)
+                            return
+                        end
+                        local newVal = not (S.hqAirSwitches[itRef.id] == true)
+                        S.hqAirSwitches[itRef.id] = newVal
+                        H753.saveCfg()
+                        if newVal then
+                            S.hqRestockMaster = true
+                            local onMsg = "[AIR QUEUE ON] " .. itRef.label .. " otomatis antre di Large Military Factory!"
+                            F.setHqStatus(onMsg, C.good)
+                            F.showToast(onMsg, C.good)
+                            task.defer(function() if F.isStillActive() then pcall(F.tickHqAuto) end end)
+                        else
+                            F.setHqStatus("[AIR QUEUE OFF] " .. itRef.label .. " dihentikan.", C.warn)
+                        end
+                        F.markDirty("hq")
+                        pcall(F.renderHq, true)
+                    end))
+                end
+            end
+        end
+
+        return res
+    end
+
+    -- ========================================================================
+    -- 3. AUTO-QUEUE EXACT KE LargeMilitaryFactory (TERINTEGRASI F.tickHqAuto)
+    -- ========================================================================
+    function H753.tickAirSwitches()
+        local now = os.clock()
+        if S.hq753AirBusy and (now - (S.hq753AirAt or 0)) > 25.0 then
+            S.hq753AirBusy = false
+            S.hq753AirSeq = (tonumber(S.hq753AirSeq) or 0) + 1
+        end
+        if S.hq753AirBusy or S.hqClearBusy or (not S.hqRestockMaster) then return end
+        if not F.hasAnyHqAirSwitchOn() then return end
+
+        local rem = H753.ensureMilRemote()
+        if not (rem and rem.Parent) then return end
+
+        local pendByFac = {}
+        for reqId, info in pairs(S.hqExactReqs) do
+            if type(info) ~= "table" or (now - (info.at or 0)) > 25.0 then
+                S.hqExactReqs[reqId] = nil
+            elseif (info.action == "QueueOrder" or info.action == "QueueMany") and typeof(info.factory) == "Instance" then
+                pendByFac[info.factory] = (pendByFac[info.factory] or 0) + math.max(tonumber(info.count) or 1, 1)
+            end
+        end
+
+        local facs, _, _, inPipeById = F.scanHqFactories(0.8)
+        if (not facs) or #facs == 0 then return end
+        inPipeById = inPipeById or {}
+
+        -- Filter KHUSUS LargeMilitaryFactory operasional & bukan storage full
+        local workLargeFacs, fullCnt = {}, 0
+        for _, f in ipairs(facs) do
+            if f and f.model and f.model.Parent and f.tpl == "LargeMilitaryFactory"
+                and now >= ((S.hqFacFailAt and S.hqFacFailAt[f.model]) or 0) + 6.0 then
+                if f.isStorageFull then
+                    fullCnt = fullCnt + 1
+                else
+                    local pend   = pendByFac[f.model] or 0
+                    local qLen   = (tonumber(f.qLen) or 0) + pend
+                    local totOrd = (tonumber(f.totalOrders) or 0) + pend
+                    local freeS  = math.max((tonumber(f.freeSlots) or 0) - pend, 0)
+                    local act    = (f.hasActive == true) or (pend > 0)
+                    if freeS > 0 then
+                        table.insert(workLargeFacs, {
+                            model       = f.model,
+                            qLen        = qLen,
+                            totalOrders = totOrd,
+                            hasActive   = act,
+                            freeSlots   = freeS,
+                        })
+                    end
+                end
+            end
+        end
+        if #workLargeFacs == 0 then
+            if fullCnt > 0 and (now - (S.hq753WarnAt or 0)) >= 6.0 then
+                S.hq753WarnAt = now
+                F.setHqStatus(string.format("Air Queue Standby: %d Large Military Factory 'storage full'.", fullCnt), C.warn)
+            end
+            return
+        end
+
+        -- Idle paling depan, lalu antrean terpendek
+        table.sort(workLargeFacs, function(a, b)
+            local aIdle = (not a.hasActive) and a.qLen == 0
+            local bIdle = (not b.hasActive) and b.qLen == 0
+            if aIdle ~= bIdle then return aIdle end
+            if a.totalOrders ~= b.totalOrders then return a.totalOrders < b.totalOrders end
+            return a.qLen < b.qLen
+        end)
+
+        local targetLim = tonumber(S.hqAirSwitchTarget) or 0
+        local activeItems, supplyBlocked = {}, {}
+        for _, it in ipairs(AIR_SWITCH_LIST_753) do
+            if S.hqAirSwitches[it.id] == true and H753.isAirUnlocked(it.id) then
+                local okSup, missRes = H753.checkAirSupply(it.id)
+                if not okSup then
+                    table.insert(supplyBlocked, string.format("%s(%s=0)", it.label, tostring(missRes)))
+                else
+                    local stock  = F.getHqItemStock(it.id)
+                    local inPipe = inPipeById[it.id] or 0
+                    local def    = (targetLim > 0) and math.max(targetLim - (stock + inPipe), 0) or 999999
+                    if def > 0 then
+                        table.insert(activeItems, {
+                            id      = it.id,
+                            label   = it.label,
+                            cost    = H753.getUnitCost(it),
+                            deficit = def,
+                        })
+                    end
+                end
+            end
+        end
+
+        if #activeItems == 0 then
+            if #supplyBlocked > 0 and (now - (S.hq753WarnAt or 0)) >= 6.0 then
+                S.hq753WarnAt = now
+                F.setHqStatus("Air Queue Skip Bahan Kosong: " .. table.concat(supplyBlocked, ", "), C.warn)
+            end
+            return
+        end
+
+        local ls = LP753 and LP753:FindFirstChild("leaderstats")
+        local money = ls and ls:FindFirstChild("Money") and tonumber(ls.Money.Value) or 0
+        local maxQ = tonumber(D.HQ_MAX_QUEUE) or 50
+        local MAX_AIR_JOBS = 120
+        local nItems = #activeItems
+        local cursor = ((tonumber(S.hq753RrCursor) or 1) - 1) % nItems + 1
+        local planJobs = {}
+
+        if targetLim == 0 then
+            -- Mode Terus (INF): jaga buffer antrean minimal min(freeSlots, 6) per LargeMilitaryFactory secara round-robin adil
+            for _, wf in ipairs(workLargeFacs) do
+                if #planJobs >= MAX_AIR_JOBS then break end
+                local needBuf = math.min(math.max(6 - wf.totalOrders, 0), wf.freeSlots)
+                if needBuf > 0 then
+                    local picked = nil
+                    for off = 0, nItems - 1 do
+                        local tryIdx = ((cursor - 1 + off) % nItems) + 1
+                        local it = activeItems[tryIdx]
+                        local afford = (it.cost > 0) and math.floor(money / it.cost) or needBuf
+                        if afford >= 1 then
+                            picked = {idx = tryIdx, item = it, cnt = math.min(needBuf, afford, maxQ)}
+                            break
+                        end
+                    end
+                    if not picked then break end
+                    table.insert(planJobs, {
+                        fac    = wf.model,
+                        itemId = picked.item.id,
+                        label  = picked.item.label,
+                        cnt    = picked.cnt,
+                    })
+                    wf.totalOrders = wf.totalOrders + picked.cnt
+                    wf.qLen        = wf.qLen + picked.cnt
+                    wf.freeSlots   = math.max(wf.freeSlots - picked.cnt, 0)
+                    wf.hasActive   = true
+                    money          = math.max(money - picked.item.cost * picked.cnt, 0)
+                    cursor         = (picked.idx % nItems) + 1
+                    S.hq753RrCursor = cursor
+                end
+            end
+        else
+            -- Mode Max N: bagi adil ke LargeMilitaryFactory (Idle dulu, lalu terpendek), buffer <= 6 per kirim
+            local guard, guardMax = 0, MAX_AIR_JOBS * nItems + nItems + 8
+            while #planJobs < MAX_AIR_JOBS and guard < guardMax do
+                guard = guard + 1
+                local chosenIdx = nil
+                for off = 0, nItems - 1 do
+                    local tryIdx = ((cursor - 1 + off) % nItems) + 1
+                    local it = activeItems[tryIdx]
+                    local afford = (it.cost > 0) and math.floor(money / it.cost) or it.deficit
+                    if it.deficit > 0 and afford >= 1 then
+                        chosenIdx = tryIdx
+                        break
+                    end
+                end
+                if not chosenIdx then break end
+
+                local bestFac, nAvail = nil, 0
+                for _, wf in ipairs(workLargeFacs) do
+                    if wf.freeSlots > 0 then
+                        nAvail = nAvail + 1
+                        local wIdle = (not wf.hasActive) and wf.qLen == 0
+                        local bIdle = bestFac and ((not bestFac.hasActive) and bestFac.qLen == 0) or false
+                        if (not bestFac)
+                            or (wIdle and not bIdle)
+                            or (wIdle == bIdle and wf.totalOrders < bestFac.totalOrders) then
+                            bestFac = wf
+                        end
+                    end
+                end
+                if (not bestFac) or nAvail == 0 then break end
+
+                local it = activeItems[chosenIdx]
+                local afford = (it.cost > 0) and math.floor(money / it.cost) or it.deficit
+                local remNeed = math.min(it.deficit, afford)
+                local fairShare = math.max(1, math.ceil(remNeed / math.max(nAvail, 1)))
+                local batchCnt = math.min(remNeed, bestFac.freeSlots, fairShare, 6, maxQ)
+                if batchCnt <= 0 then break end
+
+                table.insert(planJobs, {
+                    fac    = bestFac.model,
+                    itemId = it.id,
+                    label  = it.label,
+                    cnt    = batchCnt,
+                })
+                bestFac.totalOrders = bestFac.totalOrders + batchCnt
+                bestFac.qLen        = bestFac.qLen + batchCnt
+                bestFac.freeSlots   = math.max(bestFac.freeSlots - batchCnt, 0)
+                bestFac.hasActive   = true
+                it.deficit          = it.deficit - batchCnt
+                money               = math.max(money - it.cost * batchCnt, 0)
+                cursor              = (chosenIdx % nItems) + 1
+                S.hq753RrCursor     = cursor
+            end
+        end
+
+        local totalJobs = #planJobs
+        if totalJobs == 0 then return end
+
+        S.hq753AirSeq  = (tonumber(S.hq753AirSeq) or 0) + 1
+        local myAirSeq = S.hq753AirSeq
+        local mySeq    = S.runSeq
+        S.hq753AirBusy = true
+        S.hq753AirAt   = now
+
+        task.spawn(function()
+            local sentUnits, sentByLabel, facSet = 0, {}, {}
+            local okW, errW = pcall(function()
+                for i = 1, totalJobs, 6 do
+                    if (not F.isStillActive()) or S.runSeq ~= mySeq or S.hq753AirSeq ~= myAirSeq
+                        or (not S.hqRestockMaster) or S.hqClearBusy then
+                        break
+                    end
+                    if not H753.yieldIfWarHigh(mySeq, myAirSeq) then break end
+                    if (not rem) or (not rem.Parent) then break end
+
+                    local lastIdx = math.min(i + 5, totalJobs)
+                    for j = i, lastIdx do
+                        local job = planJobs[j]
+                        -- Cek switch tepat sebelum setiap FireServer: jika user klik OFF di tengah gelombang, langsung stop!
+                        if job and S.hqAirSwitches[job.itemId] == true and job.fac and job.fac.Parent and (job.cnt or 0) > 0 then
+                            local sendCnt = math.clamp(math.floor(tonumber(job.cnt) or 1), 1, maxQ)
+                            local actName = (sendCnt > 1) and "QueueMany" or "QueueOrder"
+                            S.hqExactReqId = (tonumber(S.hqExactReqId) or 500000) + 1
+                            local reqId = S.hqExactReqId
+                            S.hqExactReqs[reqId] = {
+                                action  = "QueueOrder",
+                                factory = job.fac,
+                                orderId = job.itemId,
+                                count   = sendCnt,
+                                at      = os.clock(),
+                            }
+                            local okF = pcall(function()
+                                rem:FireServer(actName, job.fac, job.itemId, reqId, sendCnt)
+                            end)
+                            if okF then
+                                sentUnits = sentUnits + sendCnt
+                                sentByLabel[job.label] = (sentByLabel[job.label] or 0) + sendCnt
+                                facSet[job.fac] = true
+                                D.cacheStats.netSentTotal = (D.cacheStats.netSentTotal or 0) + 1
+                            else
+                                S.hqExactReqs[reqId] = nil
+                            end
+                        end
+                    end
+                    S.hq753AirAt = os.clock()
+                    if lastIdx < totalJobs then task.wait(0.16) end
+                end
+            end)
+
+            if S.hq753AirSeq == myAirSeq then
+                S.hq753AirBusy = false
+            end
+            if not okW then
+                F.setHqStatus("AirQueueErr: " .. tostring(errW), C.bad)
+            elseif sentUnits > 0 then
+                F.invalidateCache("hqFac")
+                local nFac, parts = 0, {}
+                for _ in pairs(facSet) do nFac = nFac + 1 end
+                for lb, c in pairs(sentByLabel) do table.insert(parts, string.format("%s +%d", lb, c)) end
+                table.sort(parts)
+                local warnTail = (#supplyBlocked > 0) and (" | SkipBahan:" .. #supplyBlocked) or ""
+                F.setHqStatus(string.format("Air Auto-Queue (%d LargeFac): %s%s", nFac, table.concat(parts, ", "), warnTail), C.good)
+                F.markDirty("hq")
+            end
+        end)
+    end
+
+    local prevTickHqAuto753 = F.tickHqAuto
+    function F.tickHqAuto()
+        if type(prevTickHqAuto753) == "function" then
+            pcall(prevTickHqAuto753)
+        end
+        pcall(H753.tickAirSwitches)
+    end
+
+    -- ========================================================================
+    -- 4. RENDERER & LIFECYCLE HOOKS (F.renderHq, F.stopAllAutos, F.cleanupAll)
+    -- ========================================================================
+    local prevRenderHq753 = F.renderHq
+    function F.renderHq(force)
+        if type(prevRenderHq753) == "function" then
+            pcall(prevRenderHq753, force)
+        end
+        pcall(function()
+            if not UI.hqAirSwitchCard then return end
+            local _, _, _, inPipeById = F.scanHqFactories()
+            inPipeById = inPipeById or {}
+
+            local onCnt, unlockedCnt = 0, 0
+            for _, item in ipairs(AIR_SWITCH_LIST_753) do
+                local unlocked = H753.isAirUnlocked(item.id)
+                if unlocked then unlockedCnt = unlockedCnt + 1 end
+                local isOn = unlocked and (S.hqAirSwitches[item.id] == true)
+                if isOn then onCnt = onCnt + 1 end
+
+                local btn = UI.hqAirSwBtns and UI.hqAirSwBtns[item.id]
+                if btn and btn.Parent then
+                    if not unlocked then
+                        btn.Text = item.label .. " [Lock]"
+                        btn.BackgroundColor3 = Color3.fromRGB(24, 28, 38)
+                        btn.TextColor3 = C.muted
+                    elseif isOn then
+                        local qPipe = inPipeById[item.id] or 0
+                        btn.Text = (qPipe > 0)
+                            and string.format("%s:ON(%d)", item.label, qPipe)
+                            or  (item.label .. ": ON")
+                        btn.BackgroundColor3 = S.hqRestockMaster and C.good or C.warn
+                        btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+                    else
+                        btn.Text = item.label .. ": OFF"
+                        btn.BackgroundColor3 = C.cardAlt
+                        btn.TextColor3 = C.text
+                    end
+                end
+            end
+
+            if UI.hqAirSwTitleLbl then
+                UI.hqAirSwTitleLbl.Text = string.format("Auto-Queue Pesawat (%d/6 ON)", onCnt)
+            end
+            if UI.hqAirSwModeBtn then
+                UI.hqAirSwModeBtn.Text = H753.modeLabelText(S.hqAirSwitchTarget)
+                UI.hqAirSwModeBtn.BackgroundColor3 = (S.hqAirSwitchTarget == 0) and C.accent or C.purple
+            end
+            if UI.hqAirSwAllBtn then
+                local allOn = (unlockedCnt > 0 and onCnt >= unlockedCnt)
+                UI.hqAirSwAllBtn.Text = allOn and "ALL AIR: ON" or "ALL AIR: OFF"
+                UI.hqAirSwAllBtn.BackgroundColor3 = allOn and C.good or C.cardAlt
+            end
+        end)
+    end
+
+    local prevStopAll753 = F.stopAllAutos
+    function F.stopAllAutos()
+        S.hqRestockMaster = false
+        S.hq753AirBusy    = false
+        S.hq753AirSeq     = (tonumber(S.hq753AirSeq) or 0) + 1
+        return prevStopAll753()
+    end
+
+    local prevCleanup753 = F.cleanupAll
+    function F.cleanupAll()
+        S.hq753BoundSeq = 0
+        S.hq753AirBusy  = false
+        S.hq753AirSeq   = (tonumber(S.hq753AirSeq) or 0) + 1
+        return prevCleanup753()
+    end
+    local env753 = F.getGlobalEnv()
+    if type(env753) == "table" then env753._BNC_ALLINONE_CLEANUP = F.cleanupAll end
+end
+-- ==================== AKHIR PATCH v7.5.3 (MIL HQ QUICK AIR AUTO-QUEUE SWITCHES) ====================
+-- ============================================================================
+-- PATCH v7.5.4: EXACT maxOwned V1.2 SYNC (AUTO-REFILL + MIL HQ SWITCH + WASP)
+--   * Konstanta resmi V1.2: D.AIR_MAX_OWNED_V12, D.SHIP_MAX_OWNED_V12,
+--     D.AIR_LOADOUT_OK_V12 + F.getAirMaxOwned() & F.getAirOwnedCount()
+--   * Mil HQ 6 Switch Pesawat: Auto-Cap ke maxOwned (F16V:12, F15E:10,
+--     F35B:10, A10:8, A400M:3, B52:2), 0% spam saat penuh, label live X/Max
+--   * Auto-Refill Apron/Hangar: patuh deployed < maxOwned, cadangkan 1 Apron
+--     kosong untuk B52 (2/2), cadangkan kuota F35B/AV8B untuk Wasp aktif,
+--     status [MAX] di mode manual, & Cap Guard 30s ("most" + limit/cap/upkeep)
+--   * Wasp Carrier V1.2: Default mode AV8B_ASW (8 AV-8B + 1 SeahawkASW),
+--     4 mode (AV8B_ASW / VIPER / HYBRID / F35B), patuh maxOwned & 0 spam loadout
+--   * 0 top-level local baru | Pure-Lua safe | Pure ASCII | Zero FPS Drop
+-- ============================================================================
+do
+    local Players754     = Players or game:GetService("Players")
+    local LP754          = LocalPlayer or Players754.LocalPlayer
+    local HttpService754 = HttpService or game:GetService("HttpService")
+
+    -- 1. Konstanta Resmi Limit V1.2 (WeaponOrders L741352-L742110)
+    D.AIR_MAX_OWNED_V12 = {
+        F16V  = 12,
+        F35B  = 10,
+        F15E  = 10,
+        A10   = 8,
+        AV8B  = 8,
+        MQ9   = 6,
+        C130J = 4,
+        A400M = 3,
+        E7    = 2,
+        B52   = 2,
+    }
+    D.SHIP_MAX_OWNED_V12 = {
+        Wasp            = 1,
+        Zumwalt         = 2,
+        ArleighBurkeASW = 2,
+        VirginiaBlockV  = 2,
+    }
+    D.AIR_LOADOUT_OK_V12 = {
+        F35B = true, F15E = true, F16V = true, A10 = true, AV8B = true, B52 = true,
+    }
+
+    -- Sinkronkan field maxOwned ke fallback katalog Mil HQ
+    if type(D.HQ_BUILTIN_CATALOG) == "table" then
+        for _, bOrd in ipairs(D.HQ_BUILTIN_CATALOG) do
+            if type(bOrd) == "table" and type(bOrd.id) == "string" then
+                local mx = D.AIR_MAX_OWNED_V12[bOrd.id] or D.SHIP_MAX_OWNED_V12[bOrd.id]
+                if mx then bOrd.maxOwned = mx end
+            end
+        end
+    end
+
+    local M754 = {
+        airSwitches = {
+            {id = "F16V",  label = "F-16V", cost = 750000},
+            {id = "F15E",  label = "F-15E", cost = 900000},
+            {id = "F35B",  label = "F-35B", cost = 1500000},
+            {id = "A10",   label = "A-10",  cost = 550000},
+            {id = "A400M", label = "A400M", cost = 1000000},
+            {id = "B52",   label = "B-52H", cost = 1400000},
+        },
+        waspModeOrder = {"AV8B_ASW", "VIPER", "HYBRID", "F35B"},
+        waspModeLabels = {
+            AV8B_ASW = "Dek Wasp: 8 AV-8B + 1 ASW (V1.2)",
+            VIPER    = "Dek Wasp: 9x VIPER ($312)",
+            HYBRID   = "Dek Wasp: HYBRID (4F35+4AV8+1ASW)",
+            F35B     = "Dek Wasp: 9x F-35B",
+        },
+        waspValidUnits = {
+            F35B = true, AV8B = true, Viper = true, SeahawkAttack = true, SeahawkASW = true,
+        },
+        heliTransportDeny = {
+            MV22B = true, SuperStallion = true, SeahawkUtility = true,
+        },
+        shipDeckSpots = {
+            Wasp = 9, Ticonderoga = 1, FreedomClass = 1,
+            ArleighBurke = 1, ArleighBurkeASW = 2, Zumwalt = 1, Moskva = 1,
+        },
+        awCodeToKind = {
+            F35 = "F35B", F35B = "F35B", AV8 = "AV8B", AV8B = "AV8B",
+            V = "Viper", Viper = "Viper", AH1Z = "Viper",
+            SA = "SeahawkAttack", SeahawkAttack = "SeahawkAttack",
+            ASW = "SeahawkASW", SeahawkASW = "SeahawkASW",
+            SU = "SeahawkUtility", SeahawkUtility = "SeahawkUtility",
+            MV22 = "MV22B", MV22B = "MV22B",
+            SS = "SuperStallion", SuperStallion = "SuperStallion",
+        },
+        pooledAttrs = {
+            electronics     = {attr = "FactoryPool_Electronics",    label = "Electronics"},
+            bauxite         = {attr = "FactoryPool_Bauxite",        label = "Bauxite"},
+            raremetals      = {attr = "FactoryPool_RareMetals",     label = "RareMetals"},
+            ["rare metals"] = {attr = "FactoryPool_RareMetals",     label = "RareMetals"},
+            chemicals       = {attr = "FactoryPool_Chemicals",      label = "Chemicals"},
+            semiconductors  = {attr = "FactoryPool_Semiconductors", label = "Semiconductors"},
+        },
+        defaultAirPools = {"Electronics", "Bauxite", "RareMetals"},
+        helipadOrder    = {"Viper", "SeahawkAttack", "SeahawkASW", "F35B", "AV8B"},
+        regularOrder    = {"F35B", "F15E", "F16V", "A10", "AV8B", "MQ9"},
+        wideOrder       = {"E7", "A400M", "C130J", "F35B", "F15E", "F16V", "A10", "AV8B", "MQ9"},
+    }
+
+    local H754 = {}
+
+    -- State & Auto-Save Config Wasp V1.2 (default AV8B_ASW)
+    D.WASP_754_CFG_FILE = "BNC_Wasp754_Cfg.json"
+    S.hq754AirBusy      = false
+    S.hq754AirAt        = 0
+    S.hq754AirSeq       = 0
+    S.hq754RrCursor     = 1
+    S.hq754WarnAt       = 0
+    S.air754ResSeq      = 0
+    S.wasp754BoundSeq   = 0
+
+    function H754.loadWaspCfg()
+        local loadedMode = false
+        pcall(function()
+            if S.caps and S.caps.isfile and S.caps.readfile and isfile(D.WASP_754_CFG_FILE) then
+                local okD, dec = pcall(HttpService754.JSONDecode, HttpService754, readfile(D.WASP_754_CFG_FILE))
+                if okD and type(dec) == "table" then
+                    if type(dec.waspDeckMode) == "string" then
+                        local dm = (dec.waspDeckMode == "AV8B") and "AV8B_ASW" or dec.waspDeckMode
+                        if M754.waspModeLabels[dm] then
+                            S.waspDeckMode = dm
+                            loadedMode = true
+                        end
+                    end
+                    if type(dec.waspAutoSwap) == "boolean" then
+                        S.waspAutoSwap = dec.waspAutoSwap
+                    end
+                end
+            end
+        end)
+        if not loadedMode then
+            -- Default V1.2: 8 AV-8B + 1 SeahawkASW agar 10 F-35B tetap utuh di Airfield!
+            S.waspDeckMode = "AV8B_ASW"
+        end
+    end
+
+    function H754.saveWaspCfg()
+        pcall(function()
+            if S.caps and S.caps.writefile then
+                writefile(D.WASP_754_CFG_FILE, HttpService754:JSONEncode({
+                    waspDeckMode = S.waspDeckMode,
+                    waspAutoSwap = (S.waspAutoSwap == true),
+                }))
+            end
+        end)
+        if type(F.saveConfig) == "function" then pcall(F.saveConfig) end
+    end
+    H754.loadWaspCfg()
+
+    function H754.getEffUid()
+        if type(F.getEffectiveOwnerUid) == "function" then
+            local okU, u = pcall(F.getEffectiveOwnerUid)
+            if okU and tonumber(u) then return tonumber(u) end
+        end
+        return (LP754 and (tonumber(LP754:GetAttribute("CoopAs")) or LP754.UserId)) or 0
+    end
+
+    function H754.ensureRemotes()
+        local hf = ReplicatedStorage:FindFirstChild("HeliRemotes")
+        if hf then
+            R.HeliBase   = hf:FindFirstChild("Base")   or R.HeliBase
+            R.HeliOrder  = hf:FindFirstChild("Order")  or R.HeliOrder
+            R.HeliResult = hf:FindFirstChild("Result") or R.HeliResult
+        end
+        local mf = ReplicatedStorage:FindFirstChild("MilitaryRemotes")
+        if mf then
+            R.MilitaryAction = mf:FindFirstChild("MilitaryAction") or R.MilitaryAction
+        end
+    end
+
+    function H754.isHeliTransportKind(kId)
+        local s = tostring(kId or "")
+        if M754.heliTransportDeny[s] then return true end
+        local low = string.lower(s)
+        return string.find(low, "mv22", 1, true) ~= nil
+            or string.find(low, "osprey", 1, true) ~= nil
+            or string.find(low, "stallion", 1, true) ~= nil
+            or string.find(low, "seahawkutility", 1, true) ~= nil
+    end
+
+    function H754.isShipActiveReadiness(ship)
+        if typeof(ship) ~= "Instance" or (not ship.Parent) then return false end
+        if ship:GetAttribute("Destroyed") == true then return false end
+        local r1 = ship:GetAttribute("ShipReadiness")
+        local r2 = ship:GetAttribute("Readiness")
+        local rd = (type(r1) == "string" and r1 ~= "") and r1 or ((type(r2) == "string" and r2 ~= "") and r2 or "Active")
+        return rd == "Active"
+    end
+
+    function H754.getHomeBase(m)
+        if typeof(m) ~= "Instance" or (not m.Parent) then return nil end
+        local hb = m:FindFirstChild("HomeBase")
+        return (hb and hb:IsA("ObjectValue")) and hb.Value or nil
+    end
+
+    function H754.getWhStock(kindId)
+        if (not LP754) or type(kindId) ~= "string" or kindId == "" then return 0 end
+        local v = tonumber(LP754:GetAttribute(kindId .. "Total"))
+        if v == nil then v = tonumber(LP754:GetAttribute(kindId .. "Stored")) end
+        return math.max(math.floor(v or 0), 0)
+    end
+
+    -- Helper Resmi: F.getAirMaxOwned(kindId)
+    function F.getAirMaxOwned(kindId)
+        local k = tostring(kindId or "")
+        if k == "" then return nil end
+        if R.WeaponOrders and type(R.WeaponOrders.Items) == "table" then
+            local direct = R.WeaponOrders.Items[k]
+            if type(direct) == "table" and tonumber(direct.maxOwned) and tonumber(direct.maxOwned) > 0 then
+                return math.floor(tonumber(direct.maxOwned))
+            end
+            for _, ord in pairs(R.WeaponOrders.Items) do
+                if type(ord) == "table" and ord.id == k and tonumber(ord.maxOwned) and tonumber(ord.maxOwned) > 0 then
+                    return math.floor(tonumber(ord.maxOwned))
+                end
+            end
+        end
+        local cat = D.hqCatalogMap751 and D.hqCatalogMap751[k]
+        if type(cat) == "table" and type(cat.rawOrder) == "table"
+            and tonumber(cat.rawOrder.maxOwned) and tonumber(cat.rawOrder.maxOwned) > 0 then
+            return math.floor(tonumber(cat.rawOrder.maxOwned))
+        end
+        return D.AIR_MAX_OWNED_V12[k]
+    end
+
+    function H754.countDeployedByKind()
+        local byKind, total = {}, 0
+        local hf = Workspace:FindFirstChild("Helicopters")
+        if not hf then return byKind, 0 end
+        local uid = H754.getEffUid()
+        local lpUid = LP754 and LP754.UserId or 0
+        for _, m in ipairs(hf:GetChildren()) do
+            if m:IsA("Model") and m:GetAttribute("Destroyed") ~= true and m:GetAttribute("HeliMode") ~= "Dead" then
+                local own = tonumber(m:GetAttribute("OwnerUserId")) or 0
+                if own == uid or own == lpUid then
+                    local kId = tostring(m:GetAttribute("HeliKind") or m.Name)
+                    byKind[kId] = (byKind[kId] or 0) + 1
+                    total = total + 1
+                end
+            end
+        end
+        return byKind, total
+    end
+
+    -- Helper Resmi: F.getAirOwnedCount(kindId, inPipeById, deployedMapOverride)
+    -- Return: totalOwned (deployed + stock + inPipe), deployed, stock, inPipe, maxOwned
+    function F.getAirOwnedCount(kindId, inPipeById, deployedMapOverride)
+        local k = tostring(kindId or "")
+        local deployed = 0
+        if type(deployedMapOverride) == "table" then
+            deployed = tonumber(deployedMapOverride[k]) or 0
+        else
+            local byK = H754.countDeployedByKind()
+            deployed = byK[k] or 0
+        end
+        local stock = H754.getWhStock(k)
+        local inPipe = 0
+        if type(inPipeById) == "table" then
+            inPipe = math.max(math.floor(tonumber(inPipeById[k]) or 0), 0)
+        elseif type(F.scanHqFactories) == "function" then
+            local _, _, _, pipeMap = F.scanHqFactories()
+            inPipe = (type(pipeMap) == "table" and math.max(math.floor(tonumber(pipeMap[k]) or 0), 0)) or 0
+        end
+        local maxOwned = F.getAirMaxOwned(k) or 0
+        return (deployed + stock + inPipe), deployed, stock, inPipe, maxOwned
+    end
+
+    -- ========================================================================
+    -- 2. MIL HQ: 6 SWITCH AUTO-QUEUE PESAWAT PATUH EXACT maxOwned V1.2
+    -- ========================================================================
+    function H754.isAirUnlocked(id)
+        if not LP754 then return true end
+        if LP754:GetAttribute("Research_" .. tostring(id)) == false then return false end
+        local cat = D.hqCatalogMap751 and D.hqCatalogMap751[id]
+        if cat and type(F.isHqItemUnlocked) == "function" then
+            local okU, resU = pcall(F.isHqItemUnlocked, cat)
+            if okU and resU == false then return false end
+        end
+        return true
+    end
+
+    function H754.getUnitCost(it)
+        local cat = D.hqCatalogMap751 and D.hqCatalogMap751[it.id]
+        if cat and tonumber(cat.moneyCost) and tonumber(cat.moneyCost) > 0 then
+            return tonumber(cat.moneyCost)
+        end
+        return tonumber(it.cost) or 0
+    end
+
+    function H754.checkAirSupply(id)
+        if not LP754 then return true, nil end
+        local sc = (R.WeaponOrders and type(R.WeaponOrders.SupplyChain) == "table" and R.WeaponOrders.SupplyChain[id])
+            or (D.hqCatalogMap751 and D.hqCatalogMap751[id] and D.hqCatalogMap751[id].supplyChain)
+            or nil
+        if type(sc) == "table" then
+            local function walk(t)
+                for k, v in pairs(t) do
+                    if type(k) == "number" and type(v) == "string" then
+                        local pm = M754.pooledAttrs[string.lower(v)]
+                        if pm then
+                            local av = LP754:GetAttribute(pm.attr)
+                            if av ~= nil and (tonumber(av) or 0) <= 0 then return false, pm.label end
+                        end
+                    elseif type(k) == "string" then
+                        local lowK = string.lower(k)
+                        local pm = M754.pooledAttrs[lowK]
+                        if pm and ((type(v) == "number" and v > 0) or v == true) then
+                            local av = LP754:GetAttribute(pm.attr)
+                            if av ~= nil and (tonumber(av) or 0) <= 0 then return false, pm.label end
+                        elseif type(v) == "table" and (lowK == "inputs" or lowK == "needs" or lowK == "resources" or lowK == "pooled") then
+                            local okS, mS = walk(v)
+                            if not okS then return false, mS end
+                        end
+                    elseif type(v) == "table" then
+                        local nm = v.resource or v.name or v.id
+                        if type(nm) == "string" then
+                            local pm = M754.pooledAttrs[string.lower(nm)]
+                            if pm then
+                                local av = LP754:GetAttribute(pm.attr)
+                                if av ~= nil and (tonumber(av) or 0) <= 0 then return false, pm.label end
+                            end
+                        end
+                    end
+                end
+                return true, nil
+            end
+            return walk(sc)
+        end
+        for _, resName in ipairs(M754.defaultAirPools) do
+            local pm = M754.pooledAttrs[string.lower(resName)]
+            if pm then
+                local av = LP754:GetAttribute(pm.attr)
+                if av ~= nil and (tonumber(av) or 0) <= 0 then return false, pm.label end
+            end
+        end
+        return true, nil
+    end
+
+    function H754.yieldIfWarHigh(mySeq, myAirSeq)
+        local dl = os.clock() + 4.5
+        while D.netQueueHigh and #D.netQueueHigh > 0 and os.clock() < dl do
+            if (not F.isStillActive()) or S.runSeq ~= mySeq or S.hq754AirSeq ~= myAirSeq then return false end
+            if (not S.hqRestockMaster) or S.hqClearBusy then return false end
+            task.wait(0.15)
+        end
+        if (not F.isStillActive()) or S.runSeq ~= mySeq or S.hq754AirSeq ~= myAirSeq then return false end
+        if (not S.hqRestockMaster) or S.hqClearBusy then return false end
+        return true
+    end
+
+    function H754.tickAirSwitchesMaxOwned()
+        local now = os.clock()
+        if S.hq754AirBusy and (now - (S.hq754AirAt or 0)) > 25.0 then
+            S.hq754AirBusy = false
+            S.hq754AirSeq = (tonumber(S.hq754AirSeq) or 0) + 1
+        end
+        if S.hq754AirBusy or S.hqClearBusy or (not S.hqRestockMaster) then return end
+        if type(F.hasAnyHqAirSwitchOn) ~= "function" or (not F.hasAnyHqAirSwitchOn()) then return end
+
+        H754.ensureRemotes()
+        local rem = R.MilitaryAction
+        if not (rem and rem.Parent) then return end
+
+        local pendByFac = {}
+        for reqId, info in pairs(S.hqExactReqs) do
+            if type(info) ~= "table" or (now - (info.at or 0)) > 25.0 then
+                S.hqExactReqs[reqId] = nil
+            elseif (info.action == "QueueOrder" or info.action == "QueueMany") and typeof(info.factory) == "Instance" then
+                pendByFac[info.factory] = (pendByFac[info.factory] or 0) + math.max(tonumber(info.count) or 1, 1)
+            end
+        end
+
+        local facs, _, _, inPipeById = F.scanHqFactories(0.8)
+        if (not facs) or #facs == 0 then return end
+        inPipeById = inPipeById or {}
+
+        local workLargeFacs, fullCnt = {}, 0
+        for _, f in ipairs(facs) do
+            if f and f.model and f.model.Parent and f.tpl == "LargeMilitaryFactory"
+                and now >= ((S.hqFacFailAt and S.hqFacFailAt[f.model]) or 0) + 6.0 then
+                if f.isStorageFull then
+                    fullCnt = fullCnt + 1
+                else
+                    local pend   = pendByFac[f.model] or 0
+                    local qLen   = (tonumber(f.qLen) or 0) + pend
+                    local totOrd = (tonumber(f.totalOrders) or 0) + pend
+                    local freeS  = math.max((tonumber(f.freeSlots) or 0) - pend, 0)
+                    local act    = (f.hasActive == true) or (pend > 0)
+                    if freeS > 0 then
+                        table.insert(workLargeFacs, {
+                            model       = f.model,
+                            qLen        = qLen,
+                            totalOrders = totOrd,
+                            hasActive   = act,
+                            freeSlots   = freeS,
+                        })
+                    end
+                end
+            end
+        end
+        if #workLargeFacs == 0 then
+            if fullCnt > 0 and (now - (S.hq754WarnAt or 0)) >= 6.0 then
+                S.hq754WarnAt = now
+                F.setHqStatus(string.format("Air Queue Standby: %d Large Military Factory 'storage full'.", fullCnt), C.warn)
+            end
+            return
+        end
+
+        local deployedMap = H754.countDeployedByKind()
+        local targetLim = tonumber(S.hqAirSwitchTarget) or 0
+        local activeItems, supplyBlocked = {}, {}
+
+        for _, it in ipairs(M754.airSwitches) do
+            if S.hqAirSwitches and S.hqAirSwitches[it.id] == true and H754.isAirUnlocked(it.id) then
+                local totalOwned, deployed, stock, inPipe, maxOwned = F.getAirOwnedCount(it.id, inPipeById, deployedMap)
+                local capTgt = (targetLim > 0 and maxOwned > 0) and math.min(targetLim, maxOwned)
+                    or ((targetLim > 0) and targetLim or maxOwned)
+                -- Rumus exact V1.2: deficit = max(capTgt - (deployed + stock + inPipe), 0)
+                local def = math.max((capTgt or 0) - (deployed + stock + inPipe), 0)
+                if def > 0 then
+                    local okSup, missRes = H754.checkAirSupply(it.id)
+                    if not okSup then
+                        table.insert(supplyBlocked, string.format("%s(%s=0)", it.label, tostring(missRes)))
+                    else
+                        table.insert(activeItems, {
+                            id      = it.id,
+                            label   = it.label,
+                            cost    = H754.getUnitCost(it),
+                            deficit = def,
+                        })
+                    end
+                end
+            end
+        end
+
+        -- 0% spam jika semua switch ON sudah penuh (deficit == 0)!
+        if #activeItems == 0 then
+            if #supplyBlocked > 0 and (now - (S.hq754WarnAt or 0)) >= 6.0 then
+                S.hq754WarnAt = now
+                F.setHqStatus("Air Queue Skip Bahan Kosong: " .. table.concat(supplyBlocked, ", "), C.warn)
+            end
+            return
+        end
+
+        local ls = LP754 and LP754:FindFirstChild("leaderstats")
+        local money = ls and ls:FindFirstChild("Money") and tonumber(ls.Money.Value) or 0
+        local maxQ = tonumber(D.HQ_MAX_QUEUE) or 50
+        local MAX_AIR_JOBS = 120
+        local nItems = #activeItems
+        local cursor = ((tonumber(S.hq754RrCursor) or 1) - 1) % nItems + 1
+        local planJobs = {}
+
+        local guard, guardMax = 0, MAX_AIR_JOBS * nItems + nItems + 8
+        while #planJobs < MAX_AIR_JOBS and guard < guardMax do
+            guard = guard + 1
+            local chosenIdx = nil
+            for off = 0, nItems - 1 do
+                local tryIdx = ((cursor - 1 + off) % nItems) + 1
+                local it = activeItems[tryIdx]
+                local afford = (it.cost > 0) and math.floor(money / it.cost) or it.deficit
+                if it.deficit > 0 and afford >= 1 then
+                    chosenIdx = tryIdx
+                    break
+                end
+            end
+            if not chosenIdx then break end
+
+            local bestFac, nAvail = nil, 0
+            for _, wf in ipairs(workLargeFacs) do
+                if wf.freeSlots > 0 then
+                    nAvail = nAvail + 1
+                    local wIdle = (not wf.hasActive) and wf.qLen == 0
+                    local bIdle = bestFac and ((not bestFac.hasActive) and bestFac.qLen == 0) or false
+                    if (not bestFac)
+                        or (wIdle and not bIdle)
+                        or (wIdle == bIdle and wf.totalOrders < bestFac.totalOrders) then
+                        bestFac = wf
+                    end
+                end
+            end
+            if (not bestFac) or nAvail == 0 then break end
+
+            local it = activeItems[chosenIdx]
+            local afford = (it.cost > 0) and math.floor(money / it.cost) or it.deficit
+            local remNeed = math.min(it.deficit, afford)
+            local fairShare = math.max(1, math.ceil(remNeed / math.max(nAvail, 1)))
+            local batchCnt = math.min(remNeed, bestFac.freeSlots, fairShare, 6, maxQ)
+            if batchCnt <= 0 then break end
+
+            table.insert(planJobs, {
+                fac    = bestFac.model,
+                itemId = it.id,
+                label  = it.label,
+                cnt    = batchCnt,
+            })
+            bestFac.totalOrders = bestFac.totalOrders + batchCnt
+            bestFac.qLen        = bestFac.qLen + batchCnt
+            bestFac.freeSlots   = math.max(bestFac.freeSlots - batchCnt, 0)
+            bestFac.hasActive   = true
+            it.deficit          = it.deficit - batchCnt
+            money               = math.max(money - it.cost * batchCnt, 0)
+            cursor              = (chosenIdx % nItems) + 1
+            S.hq754RrCursor     = cursor
+        end
+
+        local totalJobs = #planJobs
+        if totalJobs == 0 then return end
+
+        S.hq754AirSeq  = (tonumber(S.hq754AirSeq) or 0) + 1
+        local myAirSeq = S.hq754AirSeq
+        local mySeq    = S.runSeq
+        S.hq754AirBusy = true
+        S.hq754AirAt   = now
+
+        task.spawn(function()
+            local sentUnits, sentByLabel, facSet = 0, {}, {}
+            local okW, errW = pcall(function()
+                for i = 1, totalJobs, 6 do
+                    if (not F.isStillActive()) or S.runSeq ~= mySeq or S.hq754AirSeq ~= myAirSeq
+                        or (not S.hqRestockMaster) or S.hqClearBusy then
+                        break
+                    end
+                    if not H754.yieldIfWarHigh(mySeq, myAirSeq) then break end
+                    if (not rem) or (not rem.Parent) then break end
+
+                    local lastIdx = math.min(i + 5, totalJobs)
+                    for j = i, lastIdx do
+                        local job = planJobs[j]
+                        if job and S.hqAirSwitches and S.hqAirSwitches[job.itemId] == true
+                            and job.fac and job.fac.Parent and (job.cnt or 0) > 0 then
+                            local sendCnt = math.clamp(math.floor(tonumber(job.cnt) or 1), 1, maxQ)
+                            local actName = (sendCnt > 1) and "QueueMany" or "QueueOrder"
+                            S.hqExactReqId = (tonumber(S.hqExactReqId) or 500000) + 1
+                            local reqId = S.hqExactReqId
+                            S.hqExactReqs[reqId] = {
+                                action  = "QueueOrder",
+                                factory = job.fac,
+                                orderId = job.itemId,
+                                count   = sendCnt,
+                                at      = os.clock(),
+                            }
+                            local okF = pcall(function()
+                                rem:FireServer(actName, job.fac, job.itemId, reqId, sendCnt)
+                            end)
+                            if okF then
+                                sentUnits = sentUnits + sendCnt
+                                sentByLabel[job.label] = (sentByLabel[job.label] or 0) + sendCnt
+                                facSet[job.fac] = true
+                                D.cacheStats.netSentTotal = (D.cacheStats.netSentTotal or 0) + 1
+                            else
+                                S.hqExactReqs[reqId] = nil
+                            end
+                        end
+                    end
+                    S.hq754AirAt = os.clock()
+                    if lastIdx < totalJobs then task.wait(0.16) end
+                end
+            end)
+
+            if S.hq754AirSeq == myAirSeq then
+                S.hq754AirBusy = false
+            end
+            if not okW then
+                F.setHqStatus("AirQueueErr: " .. tostring(errW), C.bad)
+            elseif sentUnits > 0 then
+                F.invalidateCache("hqFac")
+                local nFac, parts = 0, {}
+                for _ in pairs(facSet) do nFac = nFac + 1 end
+                for lb, c in pairs(sentByLabel) do table.insert(parts, string.format("%s +%d", lb, c)) end
+                table.sort(parts)
+                local warnTail = (#supplyBlocked > 0) and (" | SkipBahan:" .. #supplyBlocked) or ""
+                F.setHqStatus(string.format("Air Auto-Queue V1.2 (%d LargeFac): %s%s", nFac, table.concat(parts, ", "), warnTail), C.good)
+                F.markDirty("hq")
+            end
+        end)
+    end
+
+    local prevTickHqAuto754 = F.tickHqAuto
+    function F.tickHqAuto()
+        -- Tahan H753.tickAirSwitches lama secara sinkron agar v7.5.1 (S.hqTargets) tetap jalan normal
+        -- sementara 6 switch pesawat sepenuhnya ditangani H754.tickAirSwitchesMaxOwned (patuh maxOwned)!
+        local prev753Busy = S.hq753AirBusy
+        S.hq753AirBusy = true
+        S.hq753AirAt   = os.clock()
+        if type(prevTickHqAuto754) == "function" then
+            pcall(prevTickHqAuto754)
+        end
+        S.hq753AirBusy = prev753Busy
+        pcall(H754.tickAirSwitchesMaxOwned)
+    end
+
+    local prevRenderHq754 = F.renderHq
+    function F.renderHq(force)
+        if type(prevRenderHq754) == "function" then
+            pcall(prevRenderHq754, force)
+        end
+        pcall(function()
+            if not UI.hqAirSwitchCard then return end
+            local _, _, _, inPipeById = F.scanHqFactories()
+            inPipeById = inPipeById or {}
+            local deployedMap = H754.countDeployedByKind()
+
+            local onCnt = 0
+            for _, it in ipairs(M754.airSwitches) do
+                local unlocked = H754.isAirUnlocked(it.id)
+                local isOn = unlocked and S.hqAirSwitches and (S.hqAirSwitches[it.id] == true)
+                if isOn then onCnt = onCnt + 1 end
+
+                local btn = UI.hqAirSwBtns and UI.hqAirSwBtns[it.id]
+                if btn and btn.Parent then
+                    if not unlocked then
+                        btn.Text = it.label .. " [Lock]"
+                        btn.BackgroundColor3 = Color3.fromRGB(24, 28, 38)
+                        btn.TextColor3 = C.muted
+                    else
+                        local totalOwned, _, _, _, maxOwned = F.getAirOwnedCount(it.id, inPipeById, deployedMap)
+                        btn.Text = string.format("%s %d/%d", it.label, totalOwned, maxOwned)
+                        if isOn then
+                            btn.BackgroundColor3 = S.hqRestockMaster and C.good or C.warn
+                            btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+                        else
+                            btn.BackgroundColor3 = C.cardAlt
+                            btn.TextColor3 = C.text
+                        end
+                    end
+                end
+            end
+
+            if UI.hqAirSwTitleLbl then
+                UI.hqAirSwTitleLbl.Text = string.format("Auto-Queue Pesawat (%d/6 ON) | Limit V1.2", onCnt)
+            end
+            if UI.hqAirSwModeBtn then
+                local tgt = tonumber(S.hqAirSwitchTarget) or 0
+                UI.hqAirSwModeBtn.Text = (tgt <= 0) and "Mode: Terus (AUTO MAX)" or ("Mode: Max " .. tostring(tgt))
+                UI.hqAirSwModeBtn.BackgroundColor3 = (tgt <= 0) and C.accent or C.purple
+            end
+        end)
+    end
+
+    -- ========================================================================
+    -- 3. AUTO-REFILL PESAWAT PATUH maxOwned + CADANGAN APRON B-52H + RESERVE WASP
+    -- ========================================================================
+    function H754.getWaspAirReserve()
+        local reserveF35, reserveAV8 = 0, 0
+        if S.swIncludeWasp == false then return 0, 0 end
+        local sf = Workspace:FindFirstChild("Ships")
+        if not sf then return 0, 0 end
+
+        local uid = H754.getEffUid()
+        local lpUid = LP754 and LP754.UserId or 0
+
+        local liveOnShip = {}
+        local hf = Workspace:FindFirstChild("Helicopters")
+        if hf then
+            for _, m in ipairs(hf:GetChildren()) do
+                if m:IsA("Model") and m:GetAttribute("Destroyed") ~= true and m:GetAttribute("HeliMode") ~= "Dead" then
+                    local o = tonumber(m:GetAttribute("OwnerUserId")) or 0
+                    if o == uid or o == lpUid then
+                        local bm = H754.getHomeBase(m)
+                        local sp = tonumber(m:GetAttribute("HomeSpot"))
+                        if bm and sp then
+                            liveOnShip[bm] = liveOnShip[bm] or {}
+                            liveOnShip[bm][sp] = true
+                        end
+                    end
+                end
+            end
+        end
+
+        local dm = S.waspDeckMode or "AV8B_ASW"
+        for _, ship in ipairs(sf:GetChildren()) do
+            if ship:IsA("Model") and H754.isShipActiveReadiness(ship)
+                and tostring(ship:GetAttribute("ShipKind") or "") == "Wasp" then
+                local o = tonumber(ship:GetAttribute("OwnerUserId")) or 0
+                if o == uid or o == lpUid then
+                    local occ = {}
+                    local lm = liveOnShip[ship]
+                    if lm then
+                        for sp in pairs(lm) do occ[sp] = true end
+                    end
+                    local aw = ship:GetAttribute("AirWing")
+                    if type(aw) == "string" and aw ~= "" then
+                        local head = string.match(aw, "^([^|]*)") or aw
+                        for tok in string.gmatch(head, "[^,]+") do
+                            if string.sub(tok, 1, 1) ~= "L" then
+                                local spNum = tonumber(string.match(tok, "^(%d+):"))
+                                if spNum then occ[spNum] = true end
+                            end
+                        end
+                    end
+
+                    for sp = 1, 9 do
+                        if not occ[sp] then
+                            if dm == "AV8B_ASW" then
+                                if sp <= 8 then reserveAV8 = reserveAV8 + 1 end
+                            elseif dm == "HYBRID" then
+                                if sp <= 4 then reserveF35 = reserveF35 + 1
+                                elseif sp <= 8 then reserveAV8 = reserveAV8 + 1 end
+                            elseif dm == "F35B" then
+                                reserveF35 = reserveF35 + 1
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        return math.min(reserveF35, 9), math.min(reserveAV8, 8)
+    end
+
+    function H754.findReservedB52Apron(bases, deployedMap)
+        if S.airDeployKind ~= "AUTO" then return nil end
+        local maxB52 = F.getAirMaxOwned("B52") or 2
+        if (deployedMap.B52 or 0) >= maxB52 then return nil end
+        local wantB52 = (H754.getWhStock("B52") > 0)
+            or (S.hqAirSwitches and S.hqAirSwitches.B52 == true)
+        if not wantB52 then return nil end
+
+        for _, b in ipairs(bases or {}) do
+            if b.tpl == "MilitaryApron" and b.model and b.model.Parent then
+                local occMap = b.occMap or {}
+                local allParksEmpty = true
+                for s = 1, 14 do
+                    if occMap[s] ~= nil then allParksEmpty = false; break end
+                end
+                if allParksEmpty then
+                    return b.model
+                end
+            end
+        end
+        return nil
+    end
+
+    function H754.canApronDeploy(kindId, deployedMap, reserveF35, reserveAV8, ignoreReserve)
+        local maxO = F.getAirMaxOwned(kindId)
+        if maxO and maxO > 0 then
+            local curDep = deployedMap[kindId] or 0
+            local effMax = maxO
+            if not ignoreReserve then
+                if kindId == "F35B" and (reserveF35 or 0) > 0 then
+                    effMax = math.max(maxO - reserveF35, 0)
+                elseif kindId == "AV8B" and (reserveAV8 or 0) > 0 then
+                    effMax = math.max(maxO - reserveAV8, 0)
+                end
+            end
+            if curDep >= effMax then return false end
+        end
+        return true
+    end
+
+    function F.pickDeployKindForSpot(baseRec, spotIdx, stockOverride, liveAwacsOverride)
+        if type(baseRec) ~= "table" then return nil end
+        local function getStk(k)
+            if type(stockOverride) == "table" and stockOverride[k] ~= nil then
+                return tonumber(stockOverride[k]) or 0
+            end
+            return F.getAircraftWarehouseStock(k)
+        end
+
+        local deployedMap = H754.countDeployedByKind()
+
+        if S.airDeployKind ~= "AUTO" then
+            local k = S.airDeployKind
+            if getStk(k) > 0
+                and H754.canApronDeploy(k, deployedMap, 0, 0, true)
+                and F.doesJetFitBaseSpot(baseRec, spotIdx, k) then
+                return k
+            end
+            return nil
+        end
+
+        local reserveF35, reserveAV8 = H754.getWaspAirReserve()
+        local function canPick(k)
+            return getStk(k) > 0
+                and H754.canApronDeploy(k, deployedMap, reserveF35, reserveAV8, false)
+                and F.doesJetFitBaseSpot(baseRec, spotIdx, k)
+        end
+
+        local spInfo = baseRec.spots and baseRec.spots[spotIdx]
+        local tag = spInfo and spInfo.spotTag or "JET"
+
+        if baseRec.isHelipad then
+            for _, k in ipairs(M754.helipadOrder) do
+                if canPick(k) then return k end
+            end
+            return nil
+        end
+
+        if tag == "HUGE/B52" then
+            if canPick("B52") then return "B52" end
+            return nil
+        end
+
+        if tag == "WIDE/E7/A400M" then
+            local liveAwacs = (liveAwacsOverride ~= nil) and liveAwacsOverride or (deployedMap.E7 or 0)
+            if S.airAwacsAutoStation == true and liveAwacs <= 0 and canPick("E7") then
+                return "E7"
+            end
+            for _, k in ipairs(M754.wideOrder) do
+                if canPick(k) then return k end
+            end
+            return nil
+        end
+
+        for _, k in ipairs(M754.regularOrder) do
+            if canPick(k) then return k end
+        end
+        return nil
+    end
+
+    local prevDeploySpot754 = F.deployAircraftToSpot
+    function F.deployAircraftToSpot(baseRec, spotIdx, kindId, isAuto)
+        local k = kindId or F.pickDeployKindForSpot(baseRec, spotIdx)
+        if k then
+            local maxO = F.getAirMaxOwned(k)
+            if maxO and maxO > 0 then
+                local deployedMap = H754.countDeployedByKind()
+                local curDep = deployedMap[k] or 0
+                if curDep >= maxO then
+                    if not isAuto then
+                        F.setAirDeployStatus(string.format(
+                            "[MAX] %s sudah %d/%d (ganti ke AUTO untuk isi jet lain).",
+                            k, curDep, maxO
+                        ), C.warn)
+                    end
+                    return false
+                end
+            end
+        end
+        return prevDeploySpot754(baseRec, spotIdx, k, isAuto)
+    end
+
+    function F.deployAllEmptyAirSpots(isAuto)
+        if not F.isStillActive() then return end
+        local now = os.clock()
+        if now < (S.airDeployCapPauseUntil or 0) then
+            local rem = math.max(math.ceil(S.airDeployCapPauseUntil - now), 1)
+            if (not isAuto) or S.airSubTab == "deploy" then
+                F.setAirDeployStatus(string.format("[LIMIT SERVER] %s (Jeda %ds)", tostring(S.airDeployCapReason or "Limit penuh"), rem), C.warn)
+            end
+            return
+        end
+        if S.airDeployBusy then
+            if not isAuto then F.setAirDeployStatus("Masih menjalankan proses deploy lain...", C.warn) end
+            return
+        end
+
+        local deployedInit, liveTotalInit = H754.countDeployedByKind()
+        if (S.airDeployMaxCap or 0) > 0 and liveTotalInit >= S.airDeployMaxCap then
+            if not isAuto then
+                F.setAirDeployStatus(string.format("Cap Udara Tercapai (%d/%d) - tidak kirim remote.", liveTotalInit, S.airDeployMaxCap), C.warn)
+            end
+            return
+        end
+
+        -- Mode manual 1 tipe: cek maxOwned sebelum mulai agar 0% spam!
+        if S.airDeployKind ~= "AUTO" then
+            local maxO = F.getAirMaxOwned(S.airDeployKind)
+            local curDep = deployedInit[S.airDeployKind] or 0
+            if maxO and maxO > 0 and curDep >= maxO then
+                if not isAuto then
+                    F.setAirDeployStatus(string.format(
+                        "[MAX] %s sudah %d/%d (ganti ke AUTO untuk isi jet lain).",
+                        S.airDeployKind, curDep, maxO
+                    ), C.warn)
+                end
+                return
+            end
+        end
+
+        H754.ensureRemotes()
+        if not (R.HeliBase and R.HeliBase:IsA("RemoteEvent")) then
+            if not isAuto then F.setAirDeployStatus("HeliRemotes.Base tidak ditemukan!", C.bad) end
+            return
+        end
+
+        S.airDeployBusy = true
+        S.airDeployStopNow = false
+        local mySeq = S.runSeq
+
+        task.spawn(function()
+            local ok, err = pcall(function()
+                local deployed, failedInRow = 0, 0
+                local triedSpot = {}
+                local maxSteps = isAuto and 8 or 48
+
+                for _ = 1, maxSteps do
+                    if (not F.isStillActive()) or S.runSeq ~= mySeq or S.airDeployStopNow then break end
+                    if os.clock() < (S.airDeployCapPauseUntil or 0) then break end
+                    local deployedMap, liveCnt = H754.countDeployedByKind()
+                    if (S.airDeployMaxCap or 0) > 0 and liveCnt >= S.airDeployMaxCap then break end
+
+                    local bases = F.scanAirBases(0)
+                    local reserveF35, reserveAV8 = H754.getWaspAirReserve()
+                    local reservedB52Apron = H754.findReservedB52Apron(bases, deployedMap)
+                    local pickedBase, pickedSpot, pickedKind = nil, nil, nil
+
+                    if S.airDeployKind == "AUTO" then
+                        -- Pass 1: B-52H (max 2) di Apron kosong spot 15-16 dulu agar tidak diserobot jet kecil!
+                        if H754.getWhStock("B52") > 0 and H754.canApronDeploy("B52", deployedMap, reserveF35, reserveAV8, true) then
+                            for _, b in ipairs(bases) do
+                                if b.tpl == "MilitaryApron" and ((not S.airRefillOnlyMilBases) or b.isMilitary) then
+                                    for _, sp in ipairs(b.spots) do
+                                        local key = tostring(b.model) .. ":" .. tostring(sp.index)
+                                        if sp.isEmpty and sp.spotTag == "HUGE/B52" and (not triedSpot[key])
+                                            and F.doesJetFitBaseSpot(b, sp.index, "B52") then
+                                            pickedBase, pickedSpot, pickedKind = b, sp.index, "B52"
+                                            triedSpot[key] = true
+                                            break
+                                        end
+                                    end
+                                    if pickedBase then break end
+                                end
+                            end
+                        end
+
+                        -- Pass 2: Unit Wide (E7 max 2 -> A400M max 3 -> C130J max 4) di ujung Apron spot 1 & 7
+                        if not pickedBase then
+                            local widePrio = {"E7", "A400M", "C130J"}
+                            for _, wk in ipairs(widePrio) do
+                                if H754.getWhStock(wk) > 0 and H754.canApronDeploy(wk, deployedMap, reserveF35, reserveAV8, true) then
+                                    for _, b in ipairs(bases) do
+                                        if b.tpl == "MilitaryApron" and b.model ~= reservedB52Apron
+                                            and ((not S.airRefillOnlyMilBases) or b.isMilitary) then
+                                            for _, sp in ipairs(b.spots) do
+                                                local key = tostring(b.model) .. ":" .. tostring(sp.index)
+                                                if sp.isEmpty and sp.spotTag == "WIDE/E7/A400M" and (not triedSpot[key])
+                                                    and F.doesJetFitBaseSpot(b, sp.index, wk) then
+                                                    pickedBase, pickedSpot, pickedKind = b, sp.index, wk
+                                                    triedSpot[key] = true
+                                                    break
+                                                end
+                                            end
+                                            if pickedBase then break end
+                                        end
+                                    end
+                                end
+                                if pickedBase then break end
+                            end
+                        end
+                    end
+
+                    -- Pass 3: Spot reguler / Helipad / manual kind (hormati reservedB52Apron, maxOwned, & reserve Wasp)
+                    if not pickedBase then
+                        for _, b in ipairs(bases) do
+                            if ((not S.airRefillOnlyMilBases) or b.isMilitary)
+                                and (b.model ~= reservedB52Apron or S.airDeployKind == "B52") then
+                                for _, sp in ipairs(b.spots) do
+                                    local key = tostring(b.model) .. ":" .. tostring(sp.index)
+                                    if sp.isEmpty and (not triedSpot[key]) then
+                                        local k = F.pickDeployKindForSpot(b, sp.index, nil, deployedMap.E7 or 0)
+                                        if k then
+                                            pickedBase, pickedSpot, pickedKind = b, sp.index, k
+                                            triedSpot[key] = true
+                                            break
+                                        end
+                                    end
+                                end
+                                if pickedBase then break end
+                            end
+                        end
+                    end
+
+                    if not pickedBase then break end
+                    if F.deployAircraftToSpot(pickedBase, pickedSpot, pickedKind, true) then
+                        deployed = deployed + 1
+                        failedInRow = 0
+                    else
+                        failedInRow = failedInRow + 1
+                        if S.airDeployStopNow or os.clock() < (S.airDeployCapPauseUntil or 0) or failedInRow >= 3 then
+                            break
+                        end
+                    end
+                    task.wait(0.28)
+                end
+
+                F.invalidateCache("airBases")
+                F.invalidateCache("air")
+                F.markDirty("air")
+                if os.clock() < (S.airDeployCapPauseUntil or 0) then
+                    local rem = math.max(math.ceil(S.airDeployCapPauseUntil - os.clock()), 1)
+                    F.setAirDeployStatus(string.format("[LIMIT SERVER] %s (Jeda %ds)", tostring(S.airDeployCapReason or "Limit penuh"), rem), C.warn)
+                elseif deployed > 0 then
+                    F.setAirDeployStatus(string.format("SELESAI! %d unit di-deploy (Exact maxOwned V1.2)!", deployed), C.good)
+                elseif not isAuto then
+                    local dmEnd, liveEnd = H754.countDeployedByKind()
+                    if S.airDeployKind ~= "AUTO" then
+                        local maxO = F.getAirMaxOwned(S.airDeployKind)
+                        local curD = dmEnd[S.airDeployKind] or 0
+                        if maxO and maxO > 0 and curD >= maxO then
+                            F.setAirDeployStatus(string.format("[MAX] %s sudah %d/%d (ganti ke AUTO untuk isi jet lain).", S.airDeployKind, curD, maxO), C.warn)
+                            return
+                        end
+                    end
+                    if (S.airDeployMaxCap or 0) > 0 and liveEnd >= S.airDeployMaxCap then
+                        F.setAirDeployStatus(string.format("Cap Udara Tercapai (%d/%d).", liveEnd, S.airDeployMaxCap), C.warn)
+                    else
+                        F.setAirDeployStatus("0 unit di-deploy (semua maxOwned/spot cocok penuh atau stok gudang 0).", C.warn)
+                    end
+                end
+            end)
+            S.airDeployBusy = false
+            if not ok then F.setAirDeployStatus("DeployErr: " .. tostring(err), C.bad) end
+            if F.isStillActive() and F.safeRender then pcall(F.safeRender, true) end
+        end)
+    end
+
+    -- ========================================================================
+    -- 4. WASP CARRIER V1.2 (DEFAULT AV8B_ASW + maxOwned GUARD + UI BINDING)
+    -- ========================================================================
+    function H754.getWaspSpotPrio(mode, sp)
+        if mode == "AV8B_ASW" or mode == "AV8B" then
+            if sp <= 8 then
+                return {"AV8B", "Viper", "F35B"}
+            else
+                return {"SeahawkASW", "Viper", "SeahawkAttack"}
+            end
+        elseif mode == "VIPER" then
+            return {"Viper", "SeahawkAttack"}
+        elseif mode == "HYBRID" then
+            if sp <= 4 then
+                return {"F35B", "AV8B", "Viper"}
+            elseif sp <= 8 then
+                return {"AV8B", "F35B", "Viper"}
+            else
+                return {"SeahawkASW", "Viper", "SeahawkAttack"}
+            end
+        end
+        return {"F35B", "AV8B", "Viper"}
+    end
+
+    function H754.getNonWaspSpotPrio(shipKind, sp)
+        if shipKind == "ArleighBurkeASW" then
+            if sp == 1 then return {"SeahawkASW", "Viper"} end
+            return {"Viper", "SeahawkASW"}
+        end
+        return {"Viper", "SeahawkAttack", "SeahawkASW"}
+    end
+
+    function F.deployVipersToEmptyDecks(a1, a2)
+        if not F.isStillActive() then return 0 end
+        local now = os.clock()
+        if now < (S.airDeployCapPauseUntil or 0) then return 0 end
+
+        local deployedMap, liveAir = H754.countDeployedByKind()
+        if (S.airDeployMaxCap or 0) > 0 and liveAir >= S.airDeployMaxCap then return 0 end
+
+        H754.ensureRemotes()
+        if not (R.HeliBase and R.HeliBase:IsA("RemoteEvent")) then return 0 end
+
+        local sf = Workspace:FindFirstChild("Ships")
+        if not sf then return 0 end
+        local effUid = H754.getEffUid()
+        local lpUid = LP754 and LP754.UserId or 0
+
+        local liveOnShip = {}
+        local hf = Workspace:FindFirstChild("Helicopters")
+        if hf then
+            for _, m in ipairs(hf:GetChildren()) do
+                if m:IsA("Model") and m:GetAttribute("Destroyed") ~= true and m:GetAttribute("HeliMode") ~= "Dead" then
+                    local o = tonumber(m:GetAttribute("OwnerUserId")) or 0
+                    if o == effUid or o == lpUid then
+                        local bm = H754.getHomeBase(m)
+                        local sp = tonumber(m:GetAttribute("HomeSpot"))
+                        if bm and sp then
+                            liveOnShip[bm] = liveOnShip[bm] or {}
+                            liveOnShip[bm][sp] = {
+                                model  = m,
+                                kindId = tostring(m:GetAttribute("HeliKind") or m.Name),
+                                mode   = tostring(m:GetAttribute("HeliMode") or "Parked"),
+                            }
+                        end
+                    end
+                end
+            end
+        end
+
+        local stock = {
+            F35B          = H754.getWhStock("F35B"),
+            AV8B          = H754.getWhStock("AV8B"),
+            Viper         = H754.getWhStock("Viper"),
+            SeahawkAttack = H754.getWhStock("SeahawkAttack"),
+            SeahawkASW    = H754.getWhStock("SeahawkASW"),
+        }
+        local function withinMaxOwned(kId)
+            local mx = F.getAirMaxOwned(kId)
+            if mx and mx > 0 then
+                return (deployedMap[kId] or 0) < mx
+            end
+            return true
+        end
+
+        local depByKind, swapped, totalAct = {}, 0, 0
+        local maxPerCall = (type(a1) == "number") and math.max(math.floor(a1), 1) or ((a1 == true) and 4 or 16)
+        local deckMode = S.waspDeckMode or "AV8B_ASW"
+
+        for _, ship in ipairs(sf:GetChildren()) do
+            if totalAct >= maxPerCall then break end
+            if os.clock() < (S.airDeployCapPauseUntil or 0) then break end
+            if (S.airDeployMaxCap or 0) > 0 and (liveAir + totalAct) >= S.airDeployMaxCap then break end
+
+            if ship:IsA("Model") and H754.isShipActiveReadiness(ship) then
+                local o = tonumber(ship:GetAttribute("OwnerUserId")) or 0
+                if o == effUid or o == lpUid then
+                    local sKind = tostring(ship:GetAttribute("ShipKind") or "")
+                    local isWasp = (sKind == "Wasp")
+                    local allowShip = (isWasp and (S.swIncludeWasp ~= false))
+                        or ((not isWasp) and (M754.shipDeckSpots[sKind] ~= nil))
+
+                    if allowShip then
+                        local spots = M754.shipDeckSpots[sKind] or 1
+                        if R.HeliKinds and type(R.HeliKinds.BaseSpec) == "function" then
+                            local okB, bSpec = pcall(R.HeliKinds.BaseSpec, ship)
+                            if okB and type(bSpec) == "table" and tonumber(bSpec.spots) and tonumber(bSpec.spots) > 0 then
+                                spots = tonumber(bSpec.spots)
+                            end
+                        end
+
+                        local occByAw = {}
+                        local aw = ship:GetAttribute("AirWing")
+                        if type(aw) == "string" and aw ~= "" then
+                            local head = string.match(aw, "^([^|]*)") or aw
+                            for tok in string.gmatch(head, "[^,]+") do
+                                if string.sub(tok, 1, 1) ~= "L" then
+                                    local spStr, code = string.match(tok, "^(%d+):([%w_]+)")
+                                    local spNum = tonumber(spStr)
+                                    if spNum and code then
+                                        occByAw[spNum] = M754.awCodeToKind[code] or code
+                                    end
+                                end
+                            end
+                        end
+
+                        local liveMap = liveOnShip[ship] or {}
+                        local isMoored = (tostring(ship:GetAttribute("ShipOrder") or "") == "Moored")
+
+                        for sp = 1, spots do
+                            if totalAct >= maxPerCall then break end
+                            if (S.airDeployMaxCap or 0) > 0 and (liveAir + totalAct) >= S.airDeployMaxCap then break end
+
+                            local sk = tostring(ship:GetAttribute("ShipId") or ship:GetAttribute("PlacementId") or ship) .. ":" .. tostring(sp)
+                            local liveRec = liveMap[sp]
+                            local occKind = (liveRec and liveRec.kindId) or occByAw[sp]
+                            local hasOcc = (occKind ~= nil and occKind ~= "")
+                            local prioList = isWasp and H754.getWaspSpotPrio(deckMode, sp) or H754.getNonWaspSpotPrio(sKind, sp)
+
+                            if not hasOcc then
+                                local pickKind = nil
+                                for _, cand in ipairs(prioList) do
+                                    if (stock[cand] or 0) > 0 and withinMaxOwned(cand)
+                                        and ((not isWasp) or M754.waspValidUnits[cand]) then
+                                        pickKind = cand
+                                        break
+                                    end
+                                end
+                                if pickKind and now >= ((S.swSpotDeployCd and S.swSpotDeployCd[sk]) or 0) then
+                                    if S.swSpotDeployCd then S.swSpotDeployCd[sk] = now + 5.0 end
+                                    if D.AIR_LOADOUT_OK_V12[pickKind] and type(S.v737LoadoutHoldSlot) == "table" then
+                                        S.v737LoadoutHoldSlot[sk] = now + 5.5
+                                    end
+                                    local okD = pcall(function() R.HeliBase:FireServer(ship, "Buy", sp, pickKind) end)
+                                    if okD then
+                                        stock[pickKind] = math.max((stock[pickKind] or 0) - 1, 0)
+                                        deployedMap[pickKind] = (deployedMap[pickKind] or 0) + 1
+                                        depByKind[pickKind] = (depByKind[pickKind] or 0) + 1
+                                        totalAct = totalAct + 1
+                                        -- ZERO SPAM LOADOUT: HANYA untuk F35B & AV8B!
+                                        if D.AIR_LOADOUT_OK_V12[pickKind] and type(F.scheduleOptimalAfterDeploy737) == "function" then
+                                            F.scheduleOptimalAfterDeploy737(ship, sp, pickKind)
+                                        end
+                                    end
+                                end
+                            elseif isWasp and S.waspAutoSwap == true and isMoored then
+                                if not H754.isHeliTransportKind(occKind) then
+                                    local isParked = (liveRec == nil) or (liveRec.mode == "Parked" or liveRec.mode == "Landed")
+                                    local desired = prioList[1]
+                                    if isParked and desired and occKind ~= desired and (stock[desired] or 0) >= 1
+                                        and withinMaxOwned(desired) and M754.waspValidUnits[desired]
+                                        and now >= ((S.v737WaspSwapCd and S.v737WaspSwapCd[sk]) or 0)
+                                        and now >= (S.airDeployCapPauseUntil or 0) then
+                                        if S.v737WaspSwapCd then S.v737WaspSwapCd[sk] = now + 9.0 end
+                                        stock[desired] = math.max((stock[desired] or 0) - 1, 0)
+                                        deployedMap[desired] = (deployedMap[desired] or 0) + 1
+                                        swapped = swapped + 1
+                                        totalAct = totalAct + 1
+                                        local shipRef, spRef, wantRef, mySeq = ship, sp, desired, S.runSeq
+                                        pcall(function() R.HeliBase:FireServer(shipRef, "Scrap", spRef, nil) end)
+                                        task.delay(0.65, function()
+                                            if (not F.isStillActive()) or S.runSeq ~= mySeq then return end
+                                            if os.clock() < (S.airDeployCapPauseUntil or 0) then return end
+                                            if shipRef and shipRef.Parent and H754.isShipActiveReadiness(shipRef) and H754.getWhStock(wantRef) > 0 then
+                                                local sk2 = tostring(shipRef:GetAttribute("ShipId") or shipRef:GetAttribute("PlacementId") or shipRef) .. ":" .. tostring(spRef)
+                                                if D.AIR_LOADOUT_OK_V12[wantRef] and type(S.v737LoadoutHoldSlot) == "table" then
+                                                    S.v737LoadoutHoldSlot[sk2] = os.clock() + 5.5
+                                                end
+                                                pcall(function() R.HeliBase:FireServer(shipRef, "Buy", spRef, wantRef) end)
+                                                if D.AIR_LOADOUT_OK_V12[wantRef] and type(F.scheduleOptimalAfterDeploy737) == "function" then
+                                                    F.scheduleOptimalAfterDeploy737(shipRef, spRef, wantRef)
+                                                end
+                                            end
+                                        end)
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
+        if totalAct > 0 then
+            S.swLastDeployAt = now
+            D.scanCache.shipAirWing = nil
+            local parts = {}
+            for kId, c in pairs(depByKind) do table.insert(parts, string.format("+%d %s", c, kId)) end
+            table.sort(parts)
+            if swapped > 0 then table.insert(parts, string.format("Swap:%d", swapped)) end
+            S.swStatusText = string.format("Dek [%s]: %s", deckMode, table.concat(parts, " | "))
+            S.swStatusColor = C.good
+            if type(F.markDirty) == "function" then F.markDirty("kapal") end
+        end
+        return totalAct
+    end
+
+    -- Unified 30s Cap Guard (termasuk pattern "most") + hindari listener HeliResult ganda
+    local prevConnectRem754 = F.connectGameRemotes
+    function F.connectGameRemotes()
+        S.air750ResSeq = S.runSeq
+        S.air751ResSeq = S.runSeq
+        local res = prevConnectRem754()
+        H754.ensureRemotes()
+        if S.air754ResSeq ~= S.runSeq and R.HeliResult then
+            S.air754ResSeq = S.runSeq
+            F.trackConn(R.HeliResult.OnClientEvent:Connect(function(a1, a2)
+                if not F.isStillActive() then return end
+                local okSrv = (a1 == true)
+                local msg = (type(a2) == "string" and a2) or (type(a1) == "string" and a1) or ""
+                if (not okSrv) and msg ~= "" then
+                    local low = string.lower(msg)
+                    if string.find(low, "limit", 1, true) or string.find(low, "max", 1, true)
+                        or string.find(low, "cap", 1, true) or string.find(low, "too many", 1, true)
+                        or string.find(low, "most", 1, true) or string.find(low, "upkeep", 1, true)
+                        or string.find(low, "not enough", 1, true) or string.find(low, "full", 1, true) then
+                        S.airDeployCapPauseUntil = os.clock() + 30.0
+                        S.airDeployCapReason = msg
+                        S.airDeployStopNow = true
+                        if type(F.setAirDeployStatus) == "function" then
+                            F.setAirDeployStatus("[LIMIT SERVER] " .. msg .. " (Jeda 30s)", C.warn)
+                        end
+                        F.markDirty("air")
+                    end
+                end
+            end))
+        end
+        return res
+    end
+
+    -- Bind tunggal UI.swWaspModeBtn (4 mode V1.2) & UI.swWaspSwapBtn (tahan double-bind v7.5.2)
+    local prevBindTabs754 = F.bindAllTabControls
+    function F.bindAllTabControls()
+        S.wasp752BoundSeq = S.runSeq
+        local res = prevBindTabs754()
+        if S.wasp754BoundSeq == S.runSeq then return res end
+        S.wasp754BoundSeq = S.runSeq
+
+        local function refreshAirWingTab()
+            local tabKey = UI.swIsOnKapal and "kapal" or "rig"
+            F.markDirty(tabKey); F.markDirty("land"); F.markDirty("air"); F.markDirty("quick")
+            if UI.swIsOnKapal and type(F.renderKapal) == "function" then pcall(F.renderKapal, true)
+            elseif type(F.renderRig) == "function" then pcall(F.renderRig, true) end
+        end
+
+        if UI.swWaspModeBtn then
+            F.trackConn(UI.swWaspModeBtn.MouseButton1Click:Connect(function()
+                local nextIdx = 1
+                for i, md in ipairs(M754.waspModeOrder) do
+                    if md == S.waspDeckMode then nextIdx = (i % #M754.waspModeOrder) + 1; break end
+                end
+                S.waspDeckMode = M754.waspModeOrder[nextIdx] or "AV8B_ASW"
+                H754.saveWaspCfg()
+                D.scanCache.shipAirWing = nil
+                S.swStatusText = "Mode Dek Wasp -> " .. (M754.waspModeLabels[S.waspDeckMode] or S.waspDeckMode)
+                S.swStatusColor = C.purple
+                refreshAirWingTab()
+            end))
+        end
+
+        if UI.swWaspSwapBtn then
+            F.trackConn(UI.swWaspSwapBtn.MouseButton1Click:Connect(function()
+                S.waspAutoSwap = not S.waspAutoSwap
+                H754.saveWaspCfg()
+                if S.waspAutoSwap then
+                    S.swStatusText = "Auto-Swap Dek: ON (unit parkir beda mode di Wasp Moored akan di-Scrap & diganti!)"
+                    S.swStatusColor = C.warn
+                else
+                    S.swStatusText = "Auto-Swap Dek: OFF (aman, tidak pernah Scrap unit dek Wasp)."
+                    S.swStatusColor = C.good
+                end
+                refreshAirWingTab()
+            end))
+        end
+        return res
+    end
+
+    if type(F.renderShipAirWing) == "function" then
+        local prevRenderSw754 = F.renderShipAirWing
+        function F.renderShipAirWing(force)
+            local r = prevRenderSw754(force)
+            pcall(function()
+                if UI.swWaspBtn then
+                    UI.swWaspBtn.Text = (S.swIncludeWasp ~= false) and "Wasp 9x: ON" or "Wasp 9x: OFF"
+                    UI.swWaspBtn.BackgroundColor3 = (S.swIncludeWasp ~= false) and C.good or C.cardAlt
+                end
+                if UI.swWaspModeBtn then
+                    local dm = S.waspDeckMode or "AV8B_ASW"
+                    UI.swWaspModeBtn.Text = M754.waspModeLabels[dm] or "Dek Wasp: 8 AV-8B + 1 ASW (V1.2)"
+                    UI.swWaspModeBtn.BackgroundColor3 = (dm == "AV8B_ASW") and C.accent
+                        or ((dm == "HYBRID") and C.cyan
+                        or ((dm == "VIPER") and C.good or C.purple))
+                end
+                if UI.swWaspSwapBtn then
+                    UI.swWaspSwapBtn.Text = S.waspAutoSwap and "Auto-Swap Dek: ON" or "Auto-Swap Dek: OFF"
+                    UI.swWaspSwapBtn.BackgroundColor3 = S.waspAutoSwap and C.warn or C.cardAlt
+                end
+            end)
+            return r
+        end
+    end
+
+    local prevStopAll754 = F.stopAllAutos
+    function F.stopAllAutos()
+        S.hq754AirBusy = false
+        S.hq754AirSeq  = (tonumber(S.hq754AirSeq) or 0) + 1
+        return prevStopAll754()
+    end
+
+    local prevCleanup754 = F.cleanupAll
+    function F.cleanupAll()
+        S.hq754AirBusy   = false
+        S.hq754AirSeq    = (tonumber(S.hq754AirSeq) or 0) + 1
+        S.air754ResSeq   = 0
+        S.wasp754BoundSeq = 0
+        return prevCleanup754()
+    end
+    local env754 = F.getGlobalEnv()
+    if type(env754) == "table" then env754._BNC_ALLINONE_CLEANUP = F.cleanupAll end
+end
+-- ==================== AKHIR PATCH v7.5.4 (EXACT maxOwned V1.2 SYNC) ====================
 -- ============================================================================
 -- HARDENED SINGLE BOOT ENTRYPOINT v7.0 (ZERO DEAD PANEL + INSTANT READY)
 -- ============================================================================
