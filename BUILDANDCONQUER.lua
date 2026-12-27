@@ -9991,8 +9991,33 @@ do
             for m, tpl in pairs(ix.hqFactories) do
                 if m and m.Parent and m:GetAttribute("Destroyed") ~= true and m:GetAttribute("UnderConstruction") ~= true then
                     local ov = S.hqExactCache[m]
-                    local qEnc = (ov and ov.encoded ~= nil) and ov.encoded or tostring(m:GetAttribute("WeaponOrderQueue") or "")
-                    local aEnc = (ov and ov.auto ~= nil) and ov.auto or tostring(m:GetAttribute("WeaponAutoOrders") or "")
+                    if ov and ((not ov.at) or (now - ov.at) > 3.5) then
+                        S.hqExactCache[m] = nil
+                        ov = nil
+                    end
+                    local liveQEnc  = tostring(m:GetAttribute("WeaponOrderQueue") or "")
+                    local liveAEnc  = tostring(m:GetAttribute("WeaponAutoOrders") or "")
+                    local liveQAttr = tonumber(m:GetAttribute("WeaponOrderQueueLength"))
+                    local useOvEnc  = false
+                    if ov and ov.encoded ~= nil then
+                        local ovPipe = F.countPipeItems(ov.encoded)
+                        if liveQAttr ~= nil then
+                            local liveQInt = math.floor(liveQAttr)
+                            local synced = (liveQInt >= ovPipe and (ovPipe == 0 or liveQEnc ~= ""))
+                            local dropped = (ov.initQAttr ~= nil and liveQInt ~= math.floor(ov.initQAttr) and liveQInt < ovPipe)
+                                or (ov.initQAttr == nil and liveQInt < ovPipe)
+                            if synced or dropped then
+                                S.hqExactCache[m] = nil
+                                ov = nil
+                            else
+                                useOvEnc = true
+                            end
+                        else
+                            useOvEnc = true
+                        end
+                    end
+                    local qEnc = useOvEnc and ov.encoded or liveQEnc
+                    local aEnc = (ov and ov.auto ~= nil) and ov.auto or liveAEnc
 
                     local qPipe, qTokens = F.countPipeItems(qEnc)
                     for _, tok in ipairs(qTokens) do inPipeById[tok] = (inPipeById[tok] or 0) + 1 end
@@ -10001,8 +10026,8 @@ do
                     local hasActive = (type(actRaw) == "string" and actRaw ~= "" and actRaw ~= "None")
                     if hasActive then inPipeById[actRaw] = (inPipeById[actRaw] or 0) + 1 end
 
-                    local qAttr = tonumber(m:GetAttribute("WeaponOrderQueueLength")) or 0
-                    local queued = (ov and ov.encoded ~= nil) and qPipe or math.max(math.floor(qAttr), qPipe, 0)
+                    local qAttr = liveQAttr or 0
+                    local queued = useOvEnc and qPipe or math.max(math.floor(qAttr), qPipe, 0)
                     local autoCnt, autoList = F.countPipeItems(aEnc)
                     local totalOrders = queued + (hasActive and 1 or 0)
 
@@ -10096,8 +10121,10 @@ do
     end
 
     function F.clearAllHqQueues()
+        if S.hqClearBusy and (os.clock() - (S.hqClearAt or 0)) > 25.0 then S.hqClearBusy = false end
         if S.hqClearBusy then return end
         S.hqClearBusy = true
+        S.hqClearAt = os.clock()
         S.hqRestockMaster = false
         if R.MilitaryAction then F.clearNetQueueFor(R.MilitaryAction) end
         if UI.hqClearAllBtn then UI.hqClearAllBtn.Text = "Clearing..." end
@@ -10111,8 +10138,9 @@ do
                 local clearedFacs, autoOffSent = 0, 0
                 for idx, f in ipairs(targets) do
                     if not F.isStillActive() then break end
+                    S.hqClearAt = os.clock()
                     F.fireExactMilitaryAction("ClearQueue", f.model, nil)
-                    S.hqExactCache[f.model] = {encoded = "", auto = ""}
+                    S.hqExactCache[f.model] = {encoded = "", auto = "", at = os.clock(), initQAttr = tonumber(f.model:GetAttribute("WeaponOrderQueueLength"))}
                     clearedFacs = clearedFacs + 1
                     F.setHqStatus(string.format("Clearing aman %d/%d pabrik (anti-spam)...", idx, #targets), C.warn)
                     task.wait(0.26)
@@ -11437,8 +11465,10 @@ function F.connectGameRemotes()
             if not F.isStillActive() then return end
             if typeof(a2) == "Instance" then
                 S.hqExactCache[a2] = {
-                    encoded = (typeof(a4) == "string") and a4 or nil,
-                    auto    = (typeof(a6) == "string") and a6 or nil,
+                    encoded   = (typeof(a4) == "string") and a4 or nil,
+                    auto      = (typeof(a6) == "string") and a6 or nil,
+                    at        = os.clock(),
+                    initQAttr = tonumber(a2:GetAttribute("WeaponOrderQueueLength")),
                 }
             end
             local req = S.hqExactReqs[a1]
@@ -19124,8 +19154,33 @@ do
                 if m and m.Parent and tpl ~= "EvilMilitaryFactory"
                     and m:GetAttribute("Destroyed") ~= true and m:GetAttribute("UnderConstruction") ~= true then
                     local ov = S.hqExactCache[m]
-                    local qEnc = (ov and ov.encoded ~= nil) and ov.encoded or tostring(m:GetAttribute("WeaponOrderQueue") or "")
-                    local aEnc = (ov and ov.auto ~= nil) and ov.auto or tostring(m:GetAttribute("WeaponAutoOrders") or "")
+                    if ov and ((not ov.at) or (now - ov.at) > 3.5) then
+                        S.hqExactCache[m] = nil
+                        ov = nil
+                    end
+                    local liveQEnc  = tostring(m:GetAttribute("WeaponOrderQueue") or "")
+                    local liveAEnc  = tostring(m:GetAttribute("WeaponAutoOrders") or "")
+                    local liveQAttr = tonumber(m:GetAttribute("WeaponOrderQueueLength"))
+                    local useOvEnc  = false
+                    if ov and ov.encoded ~= nil then
+                        local ovPipe = F.countPipeItems(ov.encoded)
+                        if liveQAttr ~= nil then
+                            local liveQInt = math.floor(liveQAttr)
+                            local synced = (liveQInt >= ovPipe and (ovPipe == 0 or liveQEnc ~= ""))
+                            local dropped = (ov.initQAttr ~= nil and liveQInt ~= math.floor(ov.initQAttr) and liveQInt < ovPipe)
+                                or (ov.initQAttr == nil and liveQInt < ovPipe)
+                            if synced or dropped then
+                                S.hqExactCache[m] = nil
+                                ov = nil
+                            else
+                                useOvEnc = true
+                            end
+                        else
+                            useOvEnc = true
+                        end
+                    end
+                    local qEnc = useOvEnc and ov.encoded or liveQEnc
+                    local aEnc = (ov and ov.auto ~= nil) and ov.auto or liveAEnc
 
                     local qPipe, qTokens = F.countPipeItems(qEnc)
                     for _, tok in ipairs(qTokens) do inPipeById[tok] = (inPipeById[tok] or 0) + 1 end
@@ -19134,8 +19189,8 @@ do
                     local hasActive = (type(actRaw) == "string" and actRaw ~= "" and actRaw ~= "None")
                     if hasActive then inPipeById[actRaw] = (inPipeById[actRaw] or 0) + 1 end
 
-                    local qAttr = tonumber(m:GetAttribute("WeaponOrderQueueLength")) or 0
-                    local queued = (ov and ov.encoded ~= nil) and qPipe or math.max(math.floor(qAttr), qPipe, 0)
+                    local qAttr = liveQAttr or 0
+                    local queued = useOvEnc and qPipe or math.max(math.floor(qAttr), qPipe, 0)
                     local autoCnt, autoList = F.countPipeItems(aEnc)
                     local totalOrders = queued + (hasActive and 1 or 0)
 
@@ -45613,6 +45668,9 @@ do
     S.hqDispatchDone   = 0
     S.hqDispatchTotal  = 0
     S.hqDispatchSeq    = 0
+    S.hqClearAt        = 0
+    S.hqRecoverAt      = 0
+    S.hqIdleMsgAt      = 0
 
     local function ensureMilRemote748()
         local mr = ReplicatedStorage:FindFirstChild("MilitaryRemotes")
@@ -45647,15 +45705,43 @@ do
             end
         end
 
+        if S.hqClearBusy and (now - (S.hqClearAt or 0)) > 25.0 then
+            S.hqClearBusy = false
+            pcall(function() if UI.hqClearAllBtn then UI.hqClearAllBtn.Text = "Clear Antrian" end end)
+        end
         if S.hqDispatchBusy and (now - (S.hqDispatchAt or 0)) > 25.0 then
-            S.hqDispatchBusy = false
+            S.hqDispatchBusy   = false
             S.hqDispatchCancel = true
+            S.hqDispatchDone   = 0
+            S.hqDispatchTotal  = 0
         end
         if S.hqDispatchBusy or S.hqClearBusy or (not S.hqRestockMaster) then return end
         if not ensureMilRemote748() then return end
 
         local facs, _, _, inPipeById = F.scanHqFactories(0.8)
-        if not facs or #facs == 0 then return end
+        if not facs or #facs == 0 then
+            if Workspace:FindFirstChild("PlacedRoads") and D.ownIndex and D.ownIndex.built == true then
+                F.ensurePlacedIndex()
+                if type(F.processPendingIndexQueue) == "function" then
+                    pcall(F.processPendingIndexQueue, 400)
+                end
+                if (now - (S.hqRecoverAt or 0)) >= 12.0 then
+                    S.hqRecoverAt = now
+                    F.invalidateCache("hqFac")
+                    facs, _, _, inPipeById = F.scanHqFactories(0)
+                    if (not facs or #facs == 0) and (not D.ownIndex.rebuilding) and type(F.rebuildPlacedIndexAsync) == "function" then
+                        task.spawn(function() pcall(F.rebuildPlacedIndexAsync, true) end)
+                    end
+                end
+            end
+            if not facs or #facs == 0 then
+                if (now - (S.hqIdleMsgAt or 0)) >= 6.0 then
+                    S.hqIdleMsgAt = now
+                    F.setHqStatus("Standby AFK: 0 pabrik militer terdeteksi (memulihkan index plot)...", C.warn)
+                end
+                return
+            end
+        end
         inPipeById = inPipeById or {}
 
         local workFacs = {}
@@ -45679,18 +45765,28 @@ do
                 end
             end
         end
-        if #workFacs == 0 then return end
+        if #workFacs == 0 then
+            local _, _, totDef = F.countActiveHqTargets()
+            if (totDef or 0) > 0 and (now - (S.hqIdleMsgAt or 0)) >= 6.0 then
+                S.hqIdleMsgAt = now
+                F.setHqStatus("Standby AFK: Semua pabrik penuh antrean (menunggu produksi selesai)...", C.muted)
+            end
+            return
+        end
 
         local catMap = {}
         for _, e in ipairs(F.getHqCatalog()) do catMap[e.id] = e end
 
-        local needList = {}
+        local needList, rawDeficitCnt, minUnitCost = {}, 0, 0
         for id, rec in pairs(S.hqTargets) do
             if type(rec) == "table" and rec.enabled and (rec.qty or 0) > 0 then
                 local entry = catMap[id]
                 if entry and F.isHqItemUnlocked(entry) then
                     local deficit = rec.qty - (F.getHqItemStock(id) + (inPipeById[id] or 0))
                     if deficit > 0 then
+                        rawDeficitCnt = rawDeficitCnt + 1
+                        local uCost = tonumber(entry.moneyCost) or 0
+                        if uCost > 0 and (minUnitCost == 0 or uCost < minUnitCost) then minUnitCost = uCost end
                         local compatAll, compatIdle = {}, {}
                         local facTpls = entry.factoryTemplates
                         if type(facTpls) == "table" then
@@ -45720,7 +45816,13 @@ do
                 end
             end
         end
-        if #needList == 0 then return end
+        if #needList == 0 then
+            if rawDeficitCnt > 0 and (now - (S.hqIdleMsgAt or 0)) >= 6.0 then
+                S.hqIdleMsgAt = now
+                F.setHqStatus("Standby AFK: Pabrik kompatibel penuh / cooldown (menunggu slot kosong)...", C.muted)
+            end
+            return
+        end
         table.sort(needList, function(a, b) return a.id < b.id end)
 
         local ls = LP748 and LP748:FindFirstChild("leaderstats")
@@ -45893,7 +45995,18 @@ do
         end
 
         local totalJobs = #planJobs
-        if totalJobs == 0 then return end
+        if totalJobs == 0 then
+            if (now - (S.hqIdleMsgAt or 0)) >= 6.0 then
+                S.hqIdleMsgAt = now
+                if minUnitCost > 0 and money < minUnitCost then
+                    F.setHqStatus(string.format("Standby AFK: Uang kurang (%s < %s) - otomatis lanjut saat cukup.",
+                        F.shortMoney(money), F.shortMoney(minUnitCost)), C.warn)
+                else
+                    F.setHqStatus("Standby AFK: Menunggu slot pabrik / kapasitas gudang tersedia...", C.muted)
+                end
+            end
+            return
+        end
 
         -- Eksekutor Chunk Terkendali (6 pabrik / 0.16s, cek jalur perang #D.netQueueHigh > 0)
         S.hqDispatchSeq    = (tonumber(S.hqDispatchSeq) or 0) + 1
@@ -45982,8 +46095,10 @@ do
 
     -- 2. Override F.clearAllHqQueues(): Fast Chunked Clear (6 pabrik / 0.16s, anti-lag 1000+ pabrik)
     function F.clearAllHqQueues()
+        if S.hqClearBusy and (os.clock() - (S.hqClearAt or 0)) > 25.0 then S.hqClearBusy = false end
         if S.hqClearBusy then return end
         S.hqClearBusy      = true
+        S.hqClearAt        = os.clock()
         S.hqRestockMaster  = false
         S.hqDispatchCancel = true
         S.hqDispatchBusy   = false
@@ -46031,7 +46146,7 @@ do
                             }
                             local okF = pcall(function() rem:FireServer("ClearQueue", f.model, "", reqId) end)
                             if okF then
-                                S.hqExactCache[f.model] = {encoded = "", auto = ""}
+                                S.hqExactCache[f.model] = {encoded = "", auto = "", at = os.clock(), initQAttr = tonumber(f.model:GetAttribute("WeaponOrderQueueLength"))}
                                 clearedFacs = clearedFacs + 1
                                 D.cacheStats.netSentTotal = (D.cacheStats.netSentTotal or 0) + 1
                             else
@@ -46039,6 +46154,7 @@ do
                             end
                         end
                     end
+                    S.hqClearAt = os.clock()
                     F.setHqStatus(string.format("Clearing %d/%d pabrik...", clearedFacs, nTargets), C.warn)
                     if lastIdx < nTargets then task.wait(0.16) end
                 end
@@ -46087,6 +46203,7 @@ do
                             end
                         end
                     end
+                    S.hqClearAt = os.clock()
                     F.setHqStatus(string.format("Matikan Auto pabrik %d/%d...", autoOffSent, nAuto), C.warn)
                     if lastIdx < nAuto then task.wait(0.16) end
                 end
@@ -46162,6 +46279,7 @@ do
         S.hqDispatchCancel = true
         S.hqDispatchBusy   = false
         S.hqClearBusy      = false
+        S.hqClearAt        = 0
         S.hqDispatchDone   = 0
         S.hqDispatchTotal  = 0
         S.hqDispatchSeq    = (tonumber(S.hqDispatchSeq) or 0) + 1
