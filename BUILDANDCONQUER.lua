@@ -59574,6 +59574,3116 @@ do
 end
 -- ==================== AKHIR PATCH v7.5.4 (COASTAL DEFENCE TAB) ====================
 -- ============================================================================
+-- PATCH v7.5.8: MIL HQ MILITARY PACK CATALOG FIX (FRANCE / USA / RUSSIA V1.2)
+--   * Fix F.getHqCatalog(): baca R.WeaponOrders.GetOrderedItems() dulu,
+--     fallback loop semua (id, ord) di R.WeaponOrders.Items (tidak pakai .Orders)
+--   * Cek kepemilikan Military Pack via R.MilitaryPacks.Owns(LP, pack),
+--     LP:GetAttribute("MilitaryPack_"..pack), LP:GetAttribute("Owns"..pack.."MilitaryPack"),
+--     LP:GetAttribute("MilitaryPackActive") == pack, dan StaffDebugModeEnabled
+--   * Terapkan skin nama tampilan dari R.MilitaryPacks.Skins[activePack][id].displayName
+--     (dengan fallback Pure-Lua V1.2 agar tetap jalan walau R.MilitaryPacks nil)
+--   * Tambahkan 12 kendaraan Pack (France/USA/Russia) ke D.HQ_BUILTIN_CATALOG
+--     (hanya ditampilkan bila pack dimiliki/aktif), clear D.hqCatalogById & markDirty("hq")
+-- 0 top-level local baru | 0 require() baru | 0 while-true baru | Pure ASCII
+-- ============================================================================
+do
+    local LP758 = LocalPlayer or game:GetService("Players").LocalPlayer
+
+    local VALID_HQ_CATS_758 = {
+        Firearms = true, Vehicles = true, Artillery = true,
+        Helicopters = true, Naval = true, Missiles = true,
+        Interceptors = true, Drones = true,
+    }
+
+    local function normHqCat758(cat)
+        local c = tostring(cat or "")
+        if VALID_HQ_CATS_758[c] then return c end
+        local low = string.lower(c)
+        if low == "aircraft" or low == "planes" or low == "bombers" or low == "air" or low == "helicopter" then
+            return "Helicopters"
+        elseif low == "ships" or low == "navy" or low == "vessels" then
+            return "Naval"
+        elseif low == "missile" then
+            return "Missiles"
+        elseif low == "interceptor" then
+            return "Interceptors"
+        elseif low == "drone" then
+            return "Drones"
+        elseif low == "vehicle" or low == "armor" or low == "tanks" then
+            return "Vehicles"
+        elseif low == "firearm" or low == "infantry" or low == "weapons" then
+            return "Firearms"
+        end
+        return "Firearms"
+    end
+
+    local function normFactoryTemplates758(ft, fallback)
+        local out = {}
+        if type(ft) == "table" then
+            local hasAny = false
+            for k, v in pairs(ft) do
+                if type(k) == "number" and type(v) == "string" and v ~= "" then
+                    out[v] = true; hasAny = true
+                elseif type(k) == "string" and v == true then
+                    out[k] = true; hasAny = true
+                end
+            end
+            if hasAny then return out end
+        end
+        if type(fallback) == "table" and next(fallback) ~= nil then
+            return fallback
+        end
+        return {LargeMilitaryFactory = true}
+    end
+
+    -- 1. Tambahkan / lengkapi fallback kendaraan Military Pack ke D.HQ_BUILTIN_CATALOG
+    local PACK_VEH_FALLBACK_758 = {
+        -- France Military Pack
+        {id = "Leclerc",     displayName = "Leclerc",      category = "Vehicles",  kindLabel = "Tank",             moneyCost = 10500, cycleTime = 75, researchId = "Leopard2A4", militaryPack = "France", factoryTemplates = {LargeMilitaryFactory = true}},
+        {id = "LeclercS2",   displayName = "Leclerc S2",   category = "Vehicles",  kindLabel = "Tank",             moneyCost = 14000, cycleTime = 90, researchId = "Leopard2A6", militaryPack = "France", factoryTemplates = {LargeMilitaryFactory = true}},
+        {id = "AMX10P",      displayName = "AMX-10P",      category = "Vehicles",  kindLabel = "Fighting Vehicle", moneyCost = 5250,  cycleTime = 45, researchId = "Marder",     militaryPack = "France", factoryTemplates = {LargeMilitaryFactory = true}},
+        {id = "Thundart",    displayName = "Thundart",     category = "Artillery", kindLabel = "Rocket Artillery", moneyCost = 12600, cycleTime = 80, researchId = "Himars",     militaryPack = "France", factoryTemplates = {LargeMilitaryFactory = true}},
+        -- USA Military Pack
+        {id = "M1A1",        displayName = "M1A1 Abrams",  category = "Vehicles",  kindLabel = "Tank",             moneyCost = 10500, cycleTime = 75, researchId = "Leopard2A4", militaryPack = "USA",    factoryTemplates = {LargeMilitaryFactory = true}},
+        {id = "M1A2SEPV2",   displayName = "M1A2 SEPv2",   category = "Vehicles",  kindLabel = "Tank",             moneyCost = 14000, cycleTime = 90, researchId = "Leopard2A6", militaryPack = "USA",    factoryTemplates = {LargeMilitaryFactory = true}},
+        {id = "M2A2Bradley", displayName = "M2A2 Bradley", category = "Vehicles",  kindLabel = "Fighting Vehicle", moneyCost = 5250,  cycleTime = 45, researchId = "Marder",     militaryPack = "USA",    factoryTemplates = {LargeMilitaryFactory = true}},
+        {id = "HimarsFlex",  displayName = "HIMARS FLEX",  category = "Artillery", kindLabel = "Rocket Artillery", moneyCost = 12600, cycleTime = 80, researchId = "Himars",     militaryPack = "USA",    factoryTemplates = {LargeMilitaryFactory = true}},
+        -- Russia Military Pack
+        {id = "T72A",        displayName = "T-72A",        category = "Vehicles",  kindLabel = "Tank",             moneyCost = 10500, cycleTime = 75, researchId = "Leopard2A4", militaryPack = "Russia", factoryTemplates = {LargeMilitaryFactory = true}},
+        {id = "T72B3",       displayName = "T-72B3",       category = "Vehicles",  kindLabel = "Tank",             moneyCost = 14000, cycleTime = 90, researchId = "Leopard2A6", militaryPack = "Russia", factoryTemplates = {LargeMilitaryFactory = true}},
+        {id = "BMP2",        displayName = "BMP-2",        category = "Vehicles",  kindLabel = "Fighting Vehicle", moneyCost = 5250,  cycleTime = 45, researchId = "Marder",     militaryPack = "Russia", factoryTemplates = {LargeMilitaryFactory = true}},
+        {id = "Smerch",      displayName = "Smerch",       category = "Artillery", kindLabel = "Rocket Artillery", moneyCost = 12600, cycleTime = 80, researchId = "Himars",     militaryPack = "Russia", factoryTemplates = {LargeMilitaryFactory = true}},
+    }
+
+    -- Fallback skin displayName Pure-Lua (exact dari MilitaryPacks.Skins V1.2)
+    local PURE_SKINS_758 = {
+        France = {
+            SRBM = "B-Strike 1000", MRBM = "B-Strike 2500", HypersonicBM = "B-Strike HGV", GLCM = "MdCN",
+            PAC2Interceptor = "VL MICA Interceptor", PAC3Interceptor = "Aster 30 Interceptor",
+            ArrowInterceptor = "Aquila Interceptor", TamirInterceptor = "Mistral Interceptor",
+            Shahed = "Rodeur 330", Shahed236 = "Veloce 330", Karrar = "One Way Effector",
+            GMLRS = "Thundart Rocket", ArleighBurke = "FREMM Aquitaine",
+            Leopard2A4 = "Leclerc", Leopard2A6 = "Leclerc S2", Leopard2A7 = "Leclerc XLR",
+            Marder = "AMX-10P", Himars = "Thundart", PzH2000 = "CAESAR",
+            Boxer = "VBCI", Gepard = "AMX-30 DCA", MobilePatriot = "SAMP-T",
+            M240 = "ANF1 Machine Gun", M110 = "FR-F2 Rifle", AT4 = "AT4 CS",
+            Javelin = "Akeron MP Missile", TOWMissile = "MILAN Missile",
+            Mortar81 = "MO-81 LLR Rounds", ATMine = "HPD F2 Mines",
+        },
+        USA = {
+            SRBM = "ATACMS", MRBM = "PrSM", HeavyMRBM = "SM-6", HypersonicBM = "Dark Eagle",
+            ClusterBM = "ATACMS Cluster", GLCM = "Tomahawk",
+            ArrowInterceptor = "THAAD Interceptor", PAC3Interceptor = "PAC-3 MSE Interceptor",
+            PAC2Interceptor = "PAC-2 GEM-T Interceptor", TamirInterceptor = "AIM-9X Interceptor",
+            Karrar = "Barracuda-500", Shahed = "Switchblade 600 / LUCAS", Shahed236 = "Red Wolf",
+            Leopard2A4 = "M1A1 Abrams", Leopard2A6 = "M1A2 SEPv2", Leopard2A7 = "M1A2 TUSK",
+            Marder = "M2A2 Bradley", Himars = "HIMARS FLEX", PzH2000 = "M109 Paladin",
+            Boxer = "Stryker", Gepard = "Stryker SHORAD",
+        },
+        Russia = {
+            M16 = "AK-74", SRBM = "Iskander-M", MRBM = "FP-9 Pelican", GLCM = "FP-5 Flamingo",
+            HypersonicBM = "Zircon", Shahed = "Geran-2", Shahed236 = "Geran-3", Karrar = "Geran-5",
+            PAC2Interceptor = "S-300 Interceptor", PAC3Interceptor = "S-400 Interceptor",
+            ArrowInterceptor = "S-500 Interceptor", TamirInterceptor = "Pantsir Interceptor",
+            Leopard2A4 = "T-72A", Leopard2A6 = "T-72B3", Leopard2A7 = "T-90M",
+            Marder = "BMP-2", Himars = "Smerch", PzH2000 = "2S19 Msta-S",
+            Boxer = "BTR-82A", Gepard = "ZSU-23-4 Shilka", MobilePatriot = "S-350 Vityaz",
+            Lars2 = "BM-21 Grad", HumveeM2 = "Tigr", HumveeTOW = "Tigr Kornet",
+            ArleighBurke = "Admiral Gorshkov", VirginiaSub = "Yasen submarine", Ticonderoga = "Moskva cruiser",
+            M240 = "PKM Machine Gun", M110 = "SVD Rifle", AT4 = "RPG-26", Matador = "RPG-7V2",
+            Javelin = "Metis-M Missile", TOWMissile = "Konkurs Missile",
+            Mortar60 = "2B25 Gall Rounds", Mortar81 = "2B14 Podnos Rounds", ATMine = "TM-62 Mines",
+        },
+    }
+
+    if type(D.HQ_BUILTIN_CATALOG) == "table" then
+        if type(D.HQ_BUILTIN_BY_ID) ~= "table" then D.HQ_BUILTIN_BY_ID = {} end
+        for _, item in ipairs(PACK_VEH_FALLBACK_758) do
+            local existing = D.HQ_BUILTIN_BY_ID[item.id]
+            if existing then
+                existing.displayName      = item.displayName
+                existing.militaryPack     = item.militaryPack
+                existing.factoryTemplates = {LargeMilitaryFactory = true}
+            else
+                table.insert(D.HQ_BUILTIN_CATALOG, item)
+                D.HQ_BUILTIN_BY_ID[item.id] = item
+            end
+        end
+    end
+
+    local function getActivePack758()
+        if LP758 then
+            local a = LP758:GetAttribute("MilitaryPackActive")
+            if type(a) == "string" and a ~= "" then return a end
+            local v = LP758:GetAttribute("MilitaryPackView")
+            if type(v) == "string" and v ~= "" then return v end
+        end
+        if R.MilitaryPacks and type(R.MilitaryPacks.GetView) == "function" then
+            local okV, vw = pcall(R.MilitaryPacks.GetView, LP758)
+            if okV and type(vw) == "string" and vw ~= "" then return vw end
+            if okV and type(vw) == "table" then
+                local a = vw.active or vw.activePack or vw.pack or vw.id
+                if type(a) == "string" and a ~= "" then return a end
+            end
+        end
+        return ""
+    end
+
+    local function ownsMilitaryPack758(packName, activePack)
+        if type(packName) ~= "string" or packName == "" or packName == "Standard" then
+            return true
+        end
+        if LP758 and LP758:GetAttribute("StaffDebugModeEnabled") == true then
+            return true
+        end
+        if R.MilitaryPacks and type(R.MilitaryPacks.Owns) == "function" then
+            local okO, resO = pcall(R.MilitaryPacks.Owns, LP758, packName)
+            if okO and resO == true then return true end
+        end
+        if LP758 then
+            if LP758:GetAttribute("Owns" .. packName .. "MilitaryPack") == true then return true end
+            if LP758:GetAttribute("MilitaryPack_" .. packName) == true then return true end
+            local actAttr = LP758:GetAttribute("MilitaryPackActive")
+            if type(actAttr) == "string" and string.lower(actAttr) == string.lower(packName) then return true end
+        end
+        if type(activePack) == "string" and activePack ~= "" and string.lower(activePack) == string.lower(packName) then
+            -- Hanya izinkan lewat activePack jika atribut kepemilikan tidak secara eksplisit false
+            local expl = LP758 and LP758:GetAttribute("MilitaryPack_" .. packName)
+            if expl ~= false then return true end
+        end
+        return false
+    end
+
+    local function resolveSkinDisplayName758(activePack, itemId, baseName)
+        if type(activePack) == "string" and activePack ~= "" and activePack ~= "Standard" then
+            if R.MilitaryPacks and type(R.MilitaryPacks.Skins) == "table" then
+                local pSkins = R.MilitaryPacks.Skins[activePack]
+                local sk = type(pSkins) == "table" and pSkins[itemId] or nil
+                if type(sk) == "table" and type(sk.displayName) == "string" and sk.displayName ~= "" then
+                    return sk.displayName
+                elseif type(sk) == "string" and sk ~= "" then
+                    return sk
+                end
+            end
+            local pureP = PURE_SKINS_758[activePack]
+            if type(pureP) == "table" and type(pureP[itemId]) == "string" and pureP[itemId] ~= "" then
+                return pureP[itemId]
+            end
+        end
+        return baseName
+    end
+
+    -- 2. Override F.getHqCatalog() dengan pembacaan V1.2 exact + Military Pack filter & skin
+    function F.getHqCatalog()
+        local activePack = getActivePack758()
+        local ownsFr = ownsMilitaryPack758("France", activePack)
+        local ownsUs = ownsMilitaryPack758("USA", activePack)
+        local ownsRu = ownsMilitaryPack758("Russia", activePack)
+        local packSig = string.format("%s|%s%s%s|%s%s",
+            tostring(activePack),
+            ownsFr and "1" or "0", ownsUs and "1" or "0", ownsRu and "1" or "0",
+            R.WeaponOrders and "1" or "0", R.MilitaryPacks and "1" or "0"
+        )
+        if type(D.hqCatalogById) == "table" and #D.hqCatalogById > 0 and S.hq758PackSig == packSig then
+            return D.hqCatalogById
+        end
+        S.hq758PackSig = packSig
+        S.hq751PackSig = packSig
+
+        local list, seen, map = {}, {}, {}
+        local function pushEntry(e)
+            if type(e) == "table" and type(e.id) == "string" and e.id ~= "" and (not seen[e.id]) then
+                seen[e.id] = true
+                list[#list + 1] = e
+                map[e.id] = e
+            end
+        end
+
+        local liveItems = nil
+        if R.WeaponOrders then
+            if type(R.WeaponOrders.GetOrderedItems) == "function" then
+                local okG, resG = pcall(R.WeaponOrders.GetOrderedItems)
+                if okG and type(resG) == "table" and #resG > 0 then
+                    liveItems = resG
+                end
+            end
+            if (not liveItems) and type(R.WeaponOrders.Items) == "table" then
+                liveItems = {}
+                for kId, ord in pairs(R.WeaponOrders.Items) do
+                    if type(ord) == "table" then
+                        local oid = (type(ord.id) == "string" and ord.id ~= "") and ord.id or (type(kId) == "string" and kId or nil)
+                        if oid then
+                            if ord.id ~= oid then
+                                local cp = {}
+                                for ck, cv in pairs(ord) do cp[ck] = cv end
+                                cp.id = oid
+                                liveItems[#liveItems + 1] = cp
+                            else
+                                liveItems[#liveItems + 1] = ord
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
+        if type(liveItems) == "table" then
+            for _, ord in ipairs(liveItems) do
+                if type(ord) == "table" and type(ord.id) == "string" and ord.id ~= "" then
+                    local b = D.HQ_BUILTIN_BY_ID and D.HQ_BUILTIN_BY_ID[ord.id]
+                    local mPack = ord.militaryPack or (b and b.militaryPack) or nil
+                    local allowed = true
+                    if type(mPack) == "string" and mPack ~= "" and mPack ~= "Standard" then
+                        allowed = ownsMilitaryPack758(mPack, activePack)
+                    end
+                    local hasSavedTgt = (S.hqTargets and S.hqTargets[ord.id] and (tonumber(S.hqTargets[ord.id].qty) or 0) > 0)
+                    if allowed or hasSavedTgt then
+                        local baseName = ord.displayName or ord.name or (b and b.displayName) or ord.id
+                        local dispName = resolveSkinDisplayName758(activePack, ord.id, baseName)
+                        local mCost = tonumber(ord.moneyCost) or (b and b.moneyCost) or 0
+                        if R.WeaponOrders and type(R.WeaponOrders.MoneyCostFor) == "function" then
+                            local okC, mc = pcall(R.WeaponOrders.MoneyCostFor, LP758, ord)
+                            if okC and tonumber(mc) then mCost = tonumber(mc) end
+                        end
+                        local sc = (R.WeaponOrders and type(R.WeaponOrders.SupplyChain) == "table" and R.WeaponOrders.SupplyChain[ord.id])
+                            or ord.supplyChain or nil
+                        pushEntry({
+                            id               = ord.id,
+                            displayName      = dispName,
+                            category         = normHqCat758(ord.category or (b and b.category) or "Firearms"),
+                            moneyCost        = mCost,
+                            cycleTime        = tonumber(ord.cycleTime) or (b and b.cycleTime) or 20,
+                            researchId       = ord.researchId or (b and b.researchId) or ord.id,
+                            outputAttribute  = ord.outputAttribute or (b and b.outputAttribute) or (ord.id .. "Total"),
+                            militaryPack     = mPack,
+                            packCounterpart  = ord.packCounterpart or nil,
+                            isPackLocked     = (not allowed),
+                            supplyChain      = sc,
+                            factoryTemplates = normFactoryTemplates758(ord.factoryTemplates, b and b.factoryTemplates),
+                            rawOrder         = ord,
+                        })
+                    end
+                end
+            end
+        end
+
+        -- Pure-Lua Fallback (tampilkan item Military Pack hanya jika pack dimiliki/aktif atau ada target tersimpan)
+        for _, b in ipairs(D.HQ_BUILTIN_CATALOG or {}) do
+            if b and type(b.id) == "string" and b.id ~= "" and (not seen[b.id]) then
+                local mPack = b.militaryPack
+                local allowed = true
+                if type(mPack) == "string" and mPack ~= "" and mPack ~= "Standard" then
+                    allowed = ownsMilitaryPack758(mPack, activePack)
+                end
+                local hasSavedTgt = (S.hqTargets and S.hqTargets[b.id] and (tonumber(S.hqTargets[b.id].qty) or 0) > 0)
+                if allowed or hasSavedTgt then
+                    local dispName = resolveSkinDisplayName758(activePack, b.id, b.displayName or b.id)
+                    pushEntry({
+                        id               = b.id,
+                        displayName      = dispName,
+                        category         = normHqCat758(b.category),
+                        moneyCost        = tonumber(b.moneyCost) or 0,
+                        cycleTime        = tonumber(b.cycleTime) or 20,
+                        researchId       = b.researchId or b.id,
+                        outputAttribute  = b.outputAttribute or (b.id .. "Total"),
+                        militaryPack     = mPack,
+                        packCounterpart  = b.packCounterpart,
+                        isPackLocked     = (not allowed),
+                        supplyChain      = b.supplyChain,
+                        factoryTemplates = normFactoryTemplates758(b.factoryTemplates, nil),
+                    })
+                end
+            end
+        end
+
+        if not liveItems then
+            table.sort(list, function(a, b)
+                if a.category ~= b.category then return tostring(a.category) < tostring(b.category) end
+                return (a.moneyCost or 0) < (b.moneyCost or 0)
+            end)
+        end
+
+        D.hqCatalogById = list
+        D.hqCatalogMap751 = map
+        return list
+    end
+
+    -- Kosongkan cache katalog & trigger refresh Tab Mil HQ langsung saat patch aktif
+    if type(D.hqCatalogById) == "table" then
+        table.clear(D.hqCatalogById)
+    else
+        D.hqCatalogById = {}
+    end
+    S.hq758PackSig = nil
+    S.hq751PackSig = nil
+    if type(F.markDirty) == "function" then pcall(F.markDirty, "hq") end
+end
+-- ==================== AKHIR PATCH v7.5.8 (MIL HQ MILITARY PACK CATALOG FIX) ====================
+-- ============================================================================
+-- PATCH v7.5.9: SHIPYARD AUTO-REFLOAT & AUTO-ACTIVATE (EXACT V1.2)
+--   * Protokol Exact V1.2 (NavalRemotes.NavalYardAction):
+--       - Normalisasi berthIdx = rawHomeBerth % (R.ShipKinds.BerthSlot or 100)
+--       - ANTI-TOGGLE-STOP WAJIB: DILARANG kirim "Repair" saat Repairing == true
+--       - Tahap 1 Refloat: ShipSettled ~= nil / Readiness == "Sunk" -> "Repair"
+--       - Tahap 2 Activate: Readiness == "Inactive" (Laid Up) -> "Activate"
+--       - Opsional Auto-Repair Hull: Moored rusak (<99.5% HP) -> "Repair"
+--   * UI Baris 3 Baru di Sub-Tab Shipyard (UI.kapalYardWrap, 0% overlap):
+--       - AUTO REFLOAT: ON/OFF | Refloat ALL (N) | Sunk/Laid (N)
+--       - Daftar Row-Pooled kapal Sunk / Repairing / Laid Up / Rusak + Refloat/Activate & Fokus
+--   * Config Auto-Save debounced: BNC_ShipyardRefloat_Cfg.json
+-- 0 top-level local baru | 0 require() baru | 0 Heartbeat baru | Pure ASCII
+-- ============================================================================
+do
+    local HS759 = game:GetService("HttpService")
+    local LP759 = LocalPlayer or game:GetService("Players").LocalPlayer
+
+    D.SY_REFLOAT_CFG_FILE = "BNC_ShipyardRefloat_Cfg.json"
+
+    S.syAutoRefloat     = false
+    S.syAutoActivate    = true
+    S.syAutoRepairHull  = false
+    S.syRefloatViewMode = "yard" -- "yard" | "sunk"
+    S.syRefloatBusy     = false
+    S.syRefloatBusyAt   = 0
+    S.syRefloatBulkBusy = false
+    S.syRefloatCancel   = false
+    S.syRefloatBerthCd  = {}
+    S.syRefloatStats    = {refloated = 0, activated = 0, repaired = 0}
+    S.syRefloatLastTick = 0
+    S.syRefloatCfgDirty = false
+    S.syRefloatCfgSeq   = 0
+    S.sy759BoundSeq     = 0
+
+    local RF_CACHE = {snap = nil, at = 0}
+    local RF_ROW_POOL = {}
+    local RF_MAX_ROWS = 40
+
+    -- 1. CONFIG AUTO-SAVE DEBOUNCED (BNC_ShipyardRefloat_Cfg.json)
+    local function flushSyRefloatCfg759()
+        S.syRefloatCfgDirty = false
+        if type(writefile) ~= "function" then return end
+        local data = {
+            syAutoRefloat    = (S.syAutoRefloat == true),
+            syAutoActivate   = (S.syAutoActivate == true),
+            syAutoRepairHull = (S.syAutoRepairHull == true),
+        }
+        pcall(function()
+            writefile(D.SY_REFLOAT_CFG_FILE, HS759:JSONEncode(data))
+        end)
+    end
+
+    local function saveSyRefloatCfgDebounced759()
+        S.syRefloatCfgDirty = true
+        S.syRefloatCfgSeq = (S.syRefloatCfgSeq or 0) + 1
+        local mySeq = S.syRefloatCfgSeq
+        task.delay(1.2, function()
+            if F.isStillActive() and S.syRefloatCfgSeq == mySeq and S.syRefloatCfgDirty then
+                flushSyRefloatCfg759()
+            end
+        end)
+    end
+
+    local function loadSyRefloatCfg759()
+        if type(readfile) ~= "function" then return end
+        if type(isfile) == "function" then
+            local okEx, ex = pcall(isfile, D.SY_REFLOAT_CFG_FILE)
+            if (not okEx) or (not ex) then return end
+        end
+        local okR, raw = pcall(readfile, D.SY_REFLOAT_CFG_FILE)
+        if (not okR) or type(raw) ~= "string" or raw == "" then return end
+        local okD, cfg = pcall(function() return HS759:JSONDecode(raw) end)
+        if (not okD) or type(cfg) ~= "table" then return end
+        if type(cfg.syAutoRefloat) == "boolean" then S.syAutoRefloat = cfg.syAutoRefloat end
+        if type(cfg.syAutoActivate) == "boolean" then S.syAutoActivate = cfg.syAutoActivate end
+        if type(cfg.syAutoRepairHull) == "boolean" then S.syAutoRepairHull = cfg.syAutoRepairHull end
+    end
+    loadSyRefloatCfg759()
+
+    local function ensureYardRemote759()
+        if (not R.NavalYardAction) or (not R.NavalYardAction.Parent) then
+            local nf = ReplicatedStorage:FindFirstChild("NavalRemotes")
+            if nf then R.NavalYardAction = nf:FindFirstChild("NavalYardAction") or R.NavalYardAction end
+        end
+        return R.NavalYardAction
+    end
+
+    local function fmtCost759(n)
+        local v = tonumber(n) or 0
+        if v <= 0 then return "-" end
+        if v >= 1000000 then return string.format("$%.2fM", v / 1000000) end
+        if v >= 1000 then return string.format("$%.1fK", v / 1000) end
+        return "$" .. tostring(math.floor(v + 0.5))
+    end
+
+    local function normBerthIdx759(rawBerth)
+        local r = math.floor(tonumber(rawBerth) or 0)
+        if r <= 0 then return 0 end
+        local berthSlot = (R.ShipKinds and tonumber(R.ShipKinds.BerthSlot)) or 100
+        if berthSlot <= 0 then berthSlot = 100 end
+        local idx = r % berthSlot
+        if idx <= 0 then idx = r end
+        return idx
+    end
+
+    local function getReadiness759(shipM)
+        if R.ShipKinds and type(R.ShipKinds.ReadinessOf) == "function" then
+            local okR, val = pcall(R.ShipKinds.ReadinessOf, shipM)
+            if okR and type(val) == "string" and val ~= "" then return val end
+        end
+        local attr = shipM:GetAttribute("Readiness")
+        if type(attr) == "string" and attr ~= "" then return attr end
+        return "Active"
+    end
+
+    local function resolvePortModel759(homePortAttr, effUid, placedFallbackMap)
+        if homePortAttr == nil then return nil, "" end
+        local pidNorm = (type(F.normalizeId) == "function") and F.normalizeId(homePortAttr) or tostring(homePortAttr)
+        if pidNorm == "" then return nil, "" end
+
+        local ix = (type(F.ensurePlacedIndex) == "function") and F.ensurePlacedIndex() or D.ownIndex
+        if ix and type(ix.byPlacementId) == "table" then
+            local pm = ix.byPlacementId[pidNorm] or ix.byPlacementId[tostring(homePortAttr)]
+            if pm and pm.Parent then return pm, pidNorm end
+        end
+
+        if type(placedFallbackMap) == "table" then
+            local pm = placedFallbackMap[pidNorm]
+            if pm and pm.Parent then return pm, pidNorm end
+            return nil, pidNorm
+        end
+
+        -- Fallback langsung scan PlacedRoads jika tidak pakai batch map
+        local pr = Workspace:FindFirstChild("PlacedRoads")
+        if pr then
+            for _, m in ipairs(pr:GetChildren()) do
+                if m:IsA("Model") then
+                    local ow = tonumber(m:GetAttribute("OwnerUserId")) or 0
+                    if ow == effUid or ow == LP759.UserId then
+                        local mp = m:GetAttribute("PlacementId")
+                        if mp ~= nil then
+                            local mn = (type(F.normalizeId) == "function") and F.normalizeId(mp) or tostring(mp)
+                            if mn == pidNorm then return m, pidNorm end
+                        end
+                    end
+                end
+            end
+        end
+        return nil, pidNorm
+    end
+
+    local function getBerthKey759(portModel, pidNorm, berthIdx)
+        local pId = (pidNorm and pidNorm ~= "") and pidNorm
+            or (portModel and tostring(portModel:GetAttribute("PlacementId") or portModel.Name) or "?")
+        return pId .. ":" .. tostring(berthIdx or 0)
+    end
+
+    local function estimateRepairCost759(kind, isSettled, missingFrac)
+        if missingFrac <= 0 then return 0 end
+        if R.ShipKinds and type(R.ShipKinds.FleetOf) == "function" then
+            local okF, fSpec = pcall(R.ShipKinds.FleetOf, kind)
+            if okF and type(fSpec) == "table" and tonumber(fSpec.repairCost) then
+                return math.floor(tonumber(fSpec.repairCost) * (isSettled and 2 or 1) * missingFrac + 0.5)
+            end
+        end
+        return 0
+    end
+
+    -- 2. SCANNER BERTH & KAPAL SUNK / LAID UP (CACHE 0.8s, 0 FPS DROP)
+    function F.scanShipyardRefloatState(force)
+        local now = os.clock()
+        if (not force) and RF_CACHE.snap and (now - RF_CACHE.at) <= 0.8 then
+            return RF_CACHE.snap
+        end
+
+        local effUid = (type(F.getEffectiveOwnerUid) == "function") and F.getEffectiveOwnerUid() or LP759.UserId
+        local ix = (type(F.ensurePlacedIndex) == "function") and F.ensurePlacedIndex() or D.ownIndex
+        local needFallbackMap = not (ix and ix.built and type(ix.byPlacementId) == "table" and next(ix.byPlacementId) ~= nil)
+        local placedMap = nil
+        if needFallbackMap then
+            placedMap = {}
+            local pr = Workspace:FindFirstChild("PlacedRoads")
+            if pr then
+                for _, m in ipairs(pr:GetChildren()) do
+                    if m:IsA("Model") then
+                        local ow = tonumber(m:GetAttribute("OwnerUserId")) or 0
+                        if ow == effUid or ow == LP759.UserId then
+                            local mp = m:GetAttribute("PlacementId")
+                            if mp ~= nil then
+                                local mn = (type(F.normalizeId) == "function") and F.normalizeId(mp) or tostring(mp)
+                                if mn ~= "" then placedMap[mn] = m end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
+        local snap = {
+            sunkReady     = {},
+            laidUpReady   = {},
+            damagedMoored = {},
+            items         = {},
+            sunkReadyCnt  = 0,
+            repairingCnt  = 0,
+            pausedCnt     = 0,
+            laidUpCnt     = 0,
+            activatingCnt = 0,
+            damagedCnt    = 0,
+            portBrokenCnt = 0,
+            totalAttention = 0,
+        }
+
+        local shipsFolder = Workspace:FindFirstChild("Ships")
+        if shipsFolder then
+            for _, m in ipairs(shipsFolder:GetChildren()) do
+                if m:IsA("Model") and m:GetAttribute("InWellDeck") ~= true then
+                    local ow = tonumber(m:GetAttribute("OwnerUserId")) or 0
+                    if ow == effUid or ow == LP759.UserId then
+                        local homePortAttr = m:GetAttribute("HomePort")
+                        local rawBerth = tonumber(m:GetAttribute("HomeBerth")) or 0
+                        local berthIdx = normBerthIdx759(rawBerth)
+                        local portModel, pidNorm = resolvePortModel759(homePortAttr, effUid, placedMap)
+                        if (not portModel) and (not needFallbackMap) and homePortAttr ~= nil then
+                            portModel, pidNorm = resolvePortModel759(homePortAttr, effUid, nil)
+                        end
+
+                        local kind = tostring(m:GetAttribute("ShipKind") or m.Name)
+                        local spec = (type(F.getShipSpec) == "function") and F.getShipSpec(m) or nil
+                        local isSettled = (m:GetAttribute("ShipSettled") ~= nil)
+                        local readiness = getReadiness759(m)
+                        local isSunk = isSettled or (readiness == "Sunk")
+                        local isRepairing = (m:GetAttribute("Repairing") == true)
+                        local isRepairPaused = (m:GetAttribute("RepairPaused") == true)
+                        local isLaidUp = (not isSunk) and (readiness == "Inactive")
+                        local isActivating = (readiness == "Activating")
+                        local shipOrder = tostring(m:GetAttribute("ShipOrder") or "")
+                        local isMoored = (shipOrder == "Moored") or (shipOrder == "")
+
+                        local hp = tonumber(m:GetAttribute("ShipHealth"))
+                        if hp == nil then hp = tonumber(m:GetAttribute("Health")) or 0 end
+                        local maxHp = tonumber(m:GetAttribute("ShipHealthMax"))
+                            or (type(spec) == "table" and tonumber(spec.health))
+                            or tonumber(m:GetAttribute("MaxHealth"))
+                            or 1000
+                        maxHp = math.max(maxHp, 1)
+                        local hpPct = math.clamp(math.floor((hp / maxHp) * 100 + 0.5), 0, 100)
+                        local missingFrac = 1 - math.clamp(hp / maxHp, 0, 1)
+                        local isDamagedMoored = (not isSunk) and (not isLaidUp) and (not isActivating)
+                            and (shipOrder == "Moored") and (hp < maxHp * 0.995)
+
+                        local portBroken = (portModel ~= nil and portModel:GetAttribute("Destroyed") == true)
+                        local hasValidPort = (portModel ~= nil and portModel.Parent ~= nil and (not portBroken) and berthIdx > 0)
+                        local estCost = estimateRepairCost759(kind, isSettled, missingFrac)
+                        local bKey = getBerthKey759(portModel, pidNorm, berthIdx)
+                        local cdRem = math.max((S.syRefloatBerthCd[bKey] or 0) - now, 0)
+
+                        local groupRank = 0
+                        local statusTag = ""
+                        local statusCol = C.muted
+                        local actionName = nil
+
+                        if isRepairing then
+                            snap.repairingCnt = snap.repairingCnt + 1
+                            if isRepairPaused then snap.pausedCnt = snap.pausedCnt + 1 end
+                            groupRank = 3
+                            statusTag = isRepairPaused and "REFLOAT PAUSED" or (isSunk and "REFLOATING..." or "REPAIRING...")
+                            statusCol = isRepairPaused and C.warn or C.cyan
+                        elseif isSunk then
+                            if portBroken then
+                                snap.portBrokenCnt = snap.portBrokenCnt + 1
+                                groupRank = 6
+                                statusTag = "SUNK (PORT RUSAK)"
+                                statusCol = C.bad
+                            elseif hasValidPort then
+                                groupRank = 1
+                                statusTag = "SUNK - SIAP REFLOAT"
+                                statusCol = C.bad
+                                actionName = "Repair"
+                            else
+                                groupRank = 6
+                                statusTag = "SUNK (NO PORT)"
+                                statusCol = C.muted
+                            end
+                        elseif isLaidUp then
+                            if portBroken then
+                                snap.portBrokenCnt = snap.portBrokenCnt + 1
+                                groupRank = 6
+                                statusTag = "LAID UP (PORT RUSAK)"
+                                statusCol = C.warn
+                            elseif hasValidPort and isMoored then
+                                groupRank = 2
+                                statusTag = "LAID UP (INACTIVE)"
+                                statusCol = C.warn
+                                actionName = "Activate"
+                            else
+                                groupRank = 6
+                                statusTag = "LAID UP"
+                                statusCol = C.warn
+                            end
+                        elseif isActivating then
+                            snap.activatingCnt = snap.activatingCnt + 1
+                            groupRank = 4
+                            statusTag = "ACTIVATING..."
+                            statusCol = C.accent
+                        elseif isDamagedMoored then
+                            if portBroken then
+                                snap.portBrokenCnt = snap.portBrokenCnt + 1
+                                groupRank = 6
+                                statusTag = "RUSAK (PORT RUSAK)"
+                                statusCol = C.warn
+                            elseif hasValidPort then
+                                groupRank = 5
+                                statusTag = "MOORED RUSAK"
+                                statusCol = C.warn
+                                actionName = "Repair"
+                            end
+                        end
+
+                        if groupRank > 0 then
+                            local rec = {
+                                model          = m,
+                                kind           = kind,
+                                portModel      = portModel,
+                                pidNorm        = pidNorm,
+                                berthIdx       = berthIdx,
+                                berthKey       = bKey,
+                                isSettled      = isSettled,
+                                readiness      = readiness,
+                                isSunk         = isSunk,
+                                isRepairing    = isRepairing,
+                                isRepairPaused = isRepairPaused,
+                                isLaidUp       = isLaidUp,
+                                isActivating   = isActivating,
+                                isDamagedMoored = isDamagedMoored,
+                                portBroken     = portBroken,
+                                hp             = hp,
+                                maxHp          = maxHp,
+                                hpPct          = hpPct,
+                                estCost        = estCost,
+                                cdRem          = cdRem,
+                                groupRank      = groupRank,
+                                statusTag      = statusTag,
+                                statusCol      = statusCol,
+                                actionName     = actionName,
+                            }
+                            snap.items[#snap.items + 1] = rec
+                            if groupRank == 1 then
+                                snap.sunkReadyCnt = snap.sunkReadyCnt + 1
+                                snap.sunkReady[#snap.sunkReady + 1] = rec
+                            elseif groupRank == 2 then
+                                snap.laidUpCnt = snap.laidUpCnt + 1
+                                snap.laidUpReady[#snap.laidUpReady + 1] = rec
+                            elseif groupRank == 5 then
+                                snap.damagedCnt = snap.damagedCnt + 1
+                                snap.damagedMoored[#snap.damagedMoored + 1] = rec
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
+        table.sort(snap.items, function(a, b)
+            if a.groupRank ~= b.groupRank then return a.groupRank < b.groupRank end
+            if a.hpPct ~= b.hpPct then return a.hpPct < b.hpPct end
+            return tostring(a.kind) < tostring(b.kind)
+        end)
+
+        snap.totalAttention = snap.sunkReadyCnt + snap.laidUpCnt + snap.repairingCnt + snap.activatingCnt + snap.damagedCnt + snap.portBrokenCnt
+        RF_CACHE.snap = snap
+        RF_CACHE.at = now
+        return snap
+    end
+
+    -- Cek ulang live kapal di berth untuk ANTI-TOGGLE-STOP mutlak!
+    local function verifyBerthActionSafe759(actionName, portModel, berthIdx, shipModel)
+        if (not portModel) or (not portModel.Parent) or portModel:GetAttribute("Destroyed") == true then
+            return false, "Port tidak valid / rusak"
+        end
+        if (tonumber(berthIdx) or 0) <= 0 then
+            return false, "BerthIdx tidak valid"
+        end
+
+        local targetShips = {}
+        if shipModel and shipModel.Parent then
+            targetShips[1] = shipModel
+        else
+            local sf = Workspace:FindFirstChild("Ships")
+            local pPid = portModel:GetAttribute("PlacementId")
+            local pNorm = (pPid ~= nil and type(F.normalizeId) == "function") and F.normalizeId(pPid) or tostring(pPid or "")
+            local effUid = (type(F.getEffectiveOwnerUid) == "function") and F.getEffectiveOwnerUid() or LP759.UserId
+            if sf and pNorm ~= "" then
+                for _, m in ipairs(sf:GetChildren()) do
+                    if m:IsA("Model") then
+                        local ow = tonumber(m:GetAttribute("OwnerUserId")) or 0
+                        if ow == effUid or ow == LP759.UserId then
+                            local hp = m:GetAttribute("HomePort")
+                            local hn = (hp ~= nil and type(F.normalizeId) == "function") and F.normalizeId(hp) or tostring(hp or "")
+                            if hn == pNorm and normBerthIdx759(m:GetAttribute("HomeBerth")) == berthIdx then
+                                targetShips[#targetShips + 1] = m
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
+        if actionName == "Repair" then
+            -- WAJIB ANTI-TOGGLE-STOP: jika ada kapal di berth sedang Repairing==true, BATALKAN!
+            for _, sm in ipairs(targetShips) do
+                if sm and sm.Parent and sm:GetAttribute("Repairing") == true then
+                    return false, "Sudah sedang Repairing (cegah Stop Repair)"
+                end
+            end
+            return true, ""
+        elseif actionName == "Activate" then
+            if #targetShips == 0 then return true, "" end
+            local anyInactive = false
+            for _, sm in ipairs(targetShips) do
+                if sm and sm.Parent then
+                    local rd = getReadiness759(sm)
+                    if rd == "Inactive" and sm:GetAttribute("ShipSettled") == nil and sm:GetAttribute("Repairing") ~= true then
+                        anyInactive = true
+                        break
+                    end
+                end
+            end
+            if not anyInactive then
+                return false, "Readiness bukan Inactive"
+            end
+            return true, ""
+        end
+        return true, ""
+    end
+
+    -- 3. ENGINE EXECUTOR ASYNC (ZERO FREEZE + ANTI-TOGGLE-STOP + WATCHDOG 12s)
+    function F.runSingleRefloatOrActivate(actionName, portModel, berthIdx, shipName, onDone, shipModel)
+        if not F.isStillActive() then return false end
+        local now = os.clock()
+        if S.syRefloatBusy then
+            if (now - (S.syRefloatBusyAt or 0)) > 12.0 then
+                S.syRefloatBusy = false
+            else
+                return false
+            end
+        end
+
+        local rem = ensureYardRemote759()
+        if not rem then
+            if type(F.setSyStatus) == "function" then F.setSyStatus("Remote NavalYardAction tidak ditemukan!", C.bad) end
+            return false
+        end
+
+        local okSafe, whySkip = verifyBerthActionSafe759(actionName, portModel, berthIdx, shipModel)
+        if not okSafe then
+            if type(onDone) == "function" then pcall(onDone, false, whySkip) end
+            return false
+        end
+
+        S.syRefloatBusy = true
+        S.syRefloatBusyAt = now
+
+        task.spawn(function()
+            local okSrv, msgSrv = false, ""
+            local okRun, errRun = pcall(function()
+                -- Cek ulang detik terakhir sebelum InvokeServer (anti-race toggle stop!)
+                local safe2, why2 = verifyBerthActionSafe759(actionName, portModel, berthIdx, shipModel)
+                if not safe2 then
+                    okSrv = false; msgSrv = why2; return
+                end
+
+                local pidNorm = ""
+                local mp = portModel:GetAttribute("PlacementId")
+                if mp ~= nil then
+                    pidNorm = (type(F.normalizeId) == "function") and F.normalizeId(mp) or tostring(mp)
+                end
+                local bKey = getBerthKey759(portModel, pidNorm, berthIdx)
+
+                local okCall, r1, r2 = pcall(rem.InvokeServer, rem, actionName, portModel, berthIdx)
+                if not okCall then
+                    okSrv = false
+                    msgSrv = tostring(r1 or "Invoke error")
+                    S.syRefloatBerthCd[bKey] = os.clock() + 10.0
+                    return
+                end
+
+                if type(r1) == "boolean" then
+                    okSrv = r1
+                    msgSrv = tostring(r2 or "")
+                elseif type(r1) == "table" then
+                    okSrv = (r1.ok ~= false and r1.success ~= false)
+                    msgSrv = tostring(r1.message or r1.reason or r1.error or "")
+                else
+                    okSrv = (r1 ~= false)
+                    msgSrv = tostring(r2 or r1 or "")
+                end
+
+                local lowM = string.lower(msgSrv)
+                local isMoneyErr = string.find(lowM, "money", 1, true)
+                    or string.find(lowM, "fund", 1, true)
+                    or string.find(lowM, "cost", 1, true)
+                    or string.find(lowM, "afford", 1, true)
+                S.syRefloatBerthCd[bKey] = os.clock() + (isMoneyErr and 20.0 or 10.0)
+
+                if okSrv then
+                    if actionName == "Activate" then
+                        S.syRefloatStats.activated = (S.syRefloatStats.activated or 0) + 1
+                        if type(F.setSyStatus) == "function" then
+                            F.setSyStatus(string.format("Activate dikirim -> %s (Berth #%d)!", tostring(shipName or "Kapal"), berthIdx), C.good)
+                        end
+                    else
+                        local wasSunk = shipModel and (shipModel:GetAttribute("ShipSettled") ~= nil or getReadiness759(shipModel) == "Sunk")
+                        if wasSunk then
+                            S.syRefloatStats.refloated = (S.syRefloatStats.refloated or 0) + 1
+                        else
+                            S.syRefloatStats.repaired = (S.syRefloatStats.repaired or 0) + 1
+                        end
+                        if type(F.setSyStatus) == "function" then
+                            F.setSyStatus(string.format("%s dimulai -> %s (Berth #%d)!",
+                                wasSunk and "Refloat" or "Repair", tostring(shipName or "Kapal"), berthIdx), C.cyan)
+                        end
+                    end
+                else
+                    if type(F.setSyStatus) == "function" then
+                        F.setSyStatus(string.format("%s [%s]: %s", actionName, tostring(shipName or "Kapal"),
+                            msgSrv ~= "" and msgSrv or "Ditolak server"), isMoneyErr and C.warn or C.bad)
+                    end
+                end
+            end)
+
+            S.syRefloatBusy = false
+            RF_CACHE.snap = nil
+            if not okRun then
+                warn("[BNC_SyRefloat759] RunErr:", errRun)
+            end
+            if type(onDone) == "function" then pcall(onDone, okSrv, msgSrv) end
+            if S.kapalSubTab == "yard" and type(F.renderShipyardRefill) == "function" then
+                S.sy745LastSig = ""
+                pcall(F.renderShipyardRefill, true)
+            end
+        end)
+        return true
+    end
+
+    function F.refloatAllShipsNow()
+        if not F.isStillActive() then return false end
+        if S.syRefloatBulkBusy then
+            if type(F.setSyStatus) == "function" then
+                F.setSyStatus("Refloat ALL sedang berjalan, tunggu sebentar...", C.warn)
+            end
+            return false
+        end
+
+        local snap = F.scanShipyardRefloatState(true)
+        local queue, seenBerth = {}, {}
+
+        local function pushList(list, actionName)
+            for _, rec in ipairs(list or {}) do
+                if rec.portModel and rec.berthIdx > 0 and (not seenBerth[rec.berthKey]) then
+                    seenBerth[rec.berthKey] = true
+                    queue[#queue + 1] = {
+                        action    = actionName,
+                        portModel = rec.portModel,
+                        berthIdx  = rec.berthIdx,
+                        berthKey  = rec.berthKey,
+                        shipName  = rec.kind,
+                        shipModel = rec.model,
+                    }
+                end
+            end
+        end
+
+        pushList(snap.sunkReady, "Repair")
+        if S.syAutoActivate then
+            pushList(snap.laidUpReady, "Activate")
+        end
+
+        if #queue == 0 then
+            if type(F.setSyStatus) == "function" then
+                F.setSyStatus("Tidak ada kapal Sunk atau Laid Up siap diproses saat ini.", C.muted)
+            end
+            return false
+        end
+
+        local rem = ensureYardRemote759()
+        if not rem then
+            if type(F.setSyStatus) == "function" then F.setSyStatus("Remote NavalYardAction NIL!", C.bad) end
+            return false
+        end
+
+        S.syRefloatBulkBusy = true
+        S.syRefloatCancel = false
+        if type(F.setSyStatus) == "function" then
+            F.setSyStatus(string.format("Refloat ALL dimulai -> %d berth antre...", #queue), C.cyan)
+        end
+
+        task.spawn(function()
+            local okCnt, stopMoney = 0, false
+            local okBulk, errBulk = pcall(function()
+                for idx, job in ipairs(queue) do
+                    if (not F.isStillActive()) or S.syRefloatCancel then break end
+                    local safeOk = verifyBerthActionSafe759(job.action, job.portModel, job.berthIdx, job.shipModel)
+                    if safeOk then
+                        local okCall, r1, r2 = pcall(rem.InvokeServer, rem, job.action, job.portModel, job.berthIdx)
+                        local okSrv, msgSrv = false, ""
+                        if okCall then
+                            if type(r1) == "boolean" then
+                                okSrv = r1; msgSrv = tostring(r2 or "")
+                            elseif type(r1) == "table" then
+                                okSrv = (r1.ok ~= false and r1.success ~= false)
+                                msgSrv = tostring(r1.message or r1.reason or r1.error or "")
+                            else
+                                okSrv = (r1 ~= false); msgSrv = tostring(r2 or r1 or "")
+                            end
+                        else
+                            msgSrv = tostring(r1 or "InvokeErr")
+                        end
+
+                        local lowM = string.lower(msgSrv)
+                        local isMoney = string.find(lowM, "money", 1, true)
+                            or string.find(lowM, "afford", 1, true)
+                            or string.find(lowM, "fund", 1, true)
+                            or string.find(lowM, "cost", 1, true)
+                        S.syRefloatBerthCd[job.berthKey] = os.clock() + (isMoney and 20.0 or 10.0)
+
+                        if okSrv then
+                            okCnt = okCnt + 1
+                            if job.action == "Activate" then
+                                S.syRefloatStats.activated = (S.syRefloatStats.activated or 0) + 1
+                            else
+                                S.syRefloatStats.refloated = (S.syRefloatStats.refloated or 0) + 1
+                            end
+                        elseif isMoney then
+                            stopMoney = true
+                            if type(F.setSyStatus) == "function" then
+                                F.setSyStatus("Refloat ALL berhenti: uang tidak cukup (" .. msgSrv .. ").", C.warn)
+                            end
+                            break
+                        end
+                        if idx < #queue then task.wait(0.45) end
+                    end
+                end
+            end)
+
+            S.syRefloatBulkBusy = false
+            RF_CACHE.snap = nil
+            if not okBulk then
+                warn("[BNC_SyRefloat759] BulkErr:", errBulk)
+            elseif not stopMoney then
+                if type(F.setSyStatus) == "function" then
+                    F.setSyStatus(string.format("Refloat ALL selesai! Berhasil: %d / %d berth.", okCnt, #queue),
+                        okCnt > 0 and C.good or C.warn)
+                end
+            end
+            if S.kapalSubTab == "yard" and type(F.renderShipyardRefill) == "function" then
+                S.sy745LastSig = ""
+                pcall(F.renderShipyardRefill, true)
+            end
+        end)
+        return true
+    end
+
+    -- Auto-Tick Mandiri (dipanggil tiap 2.5s via hook F.tickShipyardAutoRefill, TIDAK butuh S.syEnabled)
+    function F.tickShipyardRefloatAuto()
+        if (not F.isStillActive()) or (not S.syAutoRefloat) then return end
+        local now = os.clock()
+        if (now - (S.syRefloatLastTick or 0)) < 2.45 then return end
+        S.syRefloatLastTick = now
+        if S.syRefloatBusy or S.syRefloatBulkBusy then return end
+
+        local snap = F.scanShipyardRefloatState(false)
+
+        local function pickReady(list)
+            for _, rec in ipairs(list or {}) do
+                if rec.portModel and rec.berthIdx > 0 and now >= (S.syRefloatBerthCd[rec.berthKey] or 0) then
+                    return rec
+                end
+            end
+            return nil
+        end
+
+        -- Prioritas 1: Refloat 1 berth Sunk
+        local tgt = pickReady(snap.sunkReady)
+        if tgt then
+            F.runSingleRefloatOrActivate("Repair", tgt.portModel, tgt.berthIdx, tgt.kind, nil, tgt.model)
+            return
+        end
+
+        -- Prioritas 2: Auto-Activate 1 berth Laid Up (kapal selesai Refloat -> Inactive)
+        if S.syAutoActivate then
+            tgt = pickReady(snap.laidUpReady)
+            if tgt then
+                F.runSingleRefloatOrActivate("Activate", tgt.portModel, tgt.berthIdx, tgt.kind, nil, tgt.model)
+                return
+            end
+        end
+
+        -- Prioritas 3: Opsional Repair 1 berth Moored rusak (<99.5% HP)
+        if S.syAutoRepairHull then
+            tgt = pickReady(snap.damagedMoored)
+            if tgt then
+                F.runSingleRefloatOrActivate("Repair", tgt.portModel, tgt.berthIdx, tgt.kind, nil, tgt.model)
+                return
+            end
+        end
+    end
+
+    -- 4. INTEGRASI UI BARIS 3 + DAFTAR SUNK/LAID UP DI UI.kapalYardWrap (ZERO OVERLAP)
+    local function getRefloatRow759(idx)
+        local r = RF_ROW_POOL[idx]
+        if r and r.fr and r.fr.Parent == UI.syRefloatListFrame then return r end
+        if (not UI.syRefloatListFrame) or (not UI.syRefloatListFrame.Parent) then return nil end
+
+        local fr = F.make("Frame", {
+            Name = "SyRfRow_" .. idx,
+            LayoutOrder = idx,
+            Size = UDim2.new(1, -2, 0, 44),
+            BackgroundColor3 = C.card,
+            BorderSizePixel = 0,
+            Visible = false,
+        }, UI.syRefloatListFrame)
+        F.addCorner(fr, 6)
+        local bar = F.make("Frame", {Size = UDim2.new(0, 3, 1, 0), BackgroundColor3 = C.warn, BorderSizePixel = 0}, fr)
+        F.addCorner(bar, 2)
+
+        local tLbl = F.make("TextLabel", {
+            BackgroundTransparency = 1,
+            Position = UDim2.fromOffset(9, 4),
+            Size = UDim2.new(1, -138, 0, 17),
+            Font = Enum.Font.GothamBold,
+            TextSize = 11,
+            TextColor3 = C.text,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            TextTruncate = Enum.TextTruncate.AtEnd,
+            Text = "",
+        }, fr)
+
+        local sLbl = F.make("TextLabel", {
+            BackgroundTransparency = 1,
+            Position = UDim2.fromOffset(9, 22),
+            Size = UDim2.new(1, -138, 0, 16),
+            Font = Enum.Font.GothamMedium,
+            TextSize = 9,
+            TextColor3 = C.muted,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            TextTruncate = Enum.TextTruncate.AtEnd,
+            Text = "",
+        }, fr)
+
+        local actBtn   = F.makeBtn(fr, "Refloat", UDim2.new(1, -124, 0.5, -12), UDim2.fromOffset(66, 24), C.warn, 10)
+        local focusBtn = F.makeBtn(fr, "Fokus",   UDim2.new(1, -54,  0.5, -12), UDim2.fromOffset(48, 24), C.cardAlt, 10)
+
+        r = {fr = fr, bar = bar, tLbl = tLbl, sLbl = sLbl, actBtn = actBtn, focusBtn = focusBtn, cbAct = nil, cbFocus = nil}
+        F.trackConn(actBtn.MouseButton1Click:Connect(function() if r.cbAct then pcall(r.cbAct) end end))
+        F.trackConn(focusBtn.MouseButton1Click:Connect(function() if r.cbFocus then pcall(r.cbFocus) end end))
+        RF_ROW_POOL[idx] = r
+        return r
+    end
+
+    local function upgradeShipyardUI759()
+        if (not UI.kapalYardWrap) or (not UI.kapalYardWrap.Parent) then return end
+        if UI.sy759RefloatRow and UI.sy759RefloatRow.Parent == UI.kapalYardWrap then return end
+
+        pcall(function()
+            -- Baris 3 BARU (y = 66, h = 26): AUTO REFLOAT | Refloat ALL | Sunk/Laid
+            local row3 = F.make("Frame", {
+                Name = "Sy759RefloatRow",
+                BackgroundTransparency = 1,
+                Position = UDim2.fromOffset(10, 66),
+                Size = UDim2.new(1, -20, 0, 26),
+            }, UI.kapalYardWrap)
+            UI.sy759RefloatRow = row3
+
+            UI.syAutoRefloatBtn = F.makeBtn(row3, "AUTO REFLOAT: OFF", UDim2.new(0, 0, 0, 0),    UDim2.new(0.42, -4, 1, 0), C.cardAlt, 10)
+            UI.syRefloatAllBtn  = F.makeBtn(row3, "Refloat ALL (0)",   UDim2.new(0.42, 0, 0, 0), UDim2.new(0.34, -4, 1, 0), C.warn, 10)
+            UI.syViewSunkBtn    = F.makeBtn(row3, "Sunk/Laid (0)",     UDim2.new(0.76, 0, 0, 0), UDim2.new(0.24, 0, 1, 0),  C.cardAlt, 10)
+
+            -- Geser infoCard dari y=66 -> y=96, h=48
+            if UI.syInfoLbl and UI.syInfoLbl.Parent and UI.syInfoLbl.Parent ~= UI.kapalYardWrap then
+                UI.syInfoLbl.Parent.Position = UDim2.fromOffset(10, 96)
+                UI.syInfoLbl.Parent.Size     = UDim2.new(1, -20, 0, 48)
+            end
+
+            -- Geser UI.syListFrame dari y=120 -> y=148, h=1,-154
+            if UI.syListFrame then
+                UI.syListFrame.Position = UDim2.fromOffset(10, 148)
+                UI.syListFrame.Size     = UDim2.new(1, -20, 1, -154)
+            end
+
+            -- Pastikan Dropdown MedPort/SmlPort tetap di atas semua layer (y=64, ZIndex=60)
+            if UI.syDropMenu then
+                UI.syDropMenu.Position = UDim2.fromOffset(10, 64)
+                UI.syDropMenu.ZIndex   = 60
+            end
+
+            -- Buat UI.syRefloatListFrame (identik y=148, Row-Pooled)
+            UI.syRefloatListFrame = F.make("ScrollingFrame", {
+                Name = "Sy759RefloatListFrame",
+                Position = UDim2.fromOffset(10, 148),
+                Size = UDim2.new(1, -20, 1, -154),
+                BackgroundColor3 = Color3.fromRGB(14, 20, 33),
+                BorderSizePixel = 0,
+                ScrollBarThickness = 5,
+                ScrollBarImageColor3 = C.cyan,
+                AutomaticCanvasSize = Enum.AutomaticSize.Y,
+                CanvasSize = UDim2.fromOffset(0, 0),
+                Visible = (S.syRefloatViewMode == "sunk"),
+            }, UI.kapalYardWrap)
+            F.addCorner(UI.syRefloatListFrame, 8)
+            F.make("UIListLayout", {Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder}, UI.syRefloatListFrame)
+            F.make("UIPadding", {PaddingTop = UDim.new(0, 5), PaddingBottom = UDim.new(0, 5), PaddingLeft = UDim.new(0, 5), PaddingRight = UDim.new(0, 8)}, UI.syRefloatListFrame)
+
+            -- Header opsi ringkas di dalam mode "sunk" (Auto-Activate + Auto-Repair Hull)
+            local optBar = F.make("Frame", {
+                Name = "Sy759OptBar",
+                LayoutOrder = 0,
+                Size = UDim2.new(1, -2, 0, 26),
+                BackgroundTransparency = 1,
+            }, UI.syRefloatListFrame)
+            UI.syAutoActOptBtn  = F.makeBtn(optBar, "Auto-Activate: ON",     UDim2.new(0, 0, 0, 0),    UDim2.new(0.50, -3, 1, 0), C.good, 10)
+            UI.syAutoHullOptBtn = F.makeBtn(optBar, "Auto-Repair Hull: OFF", UDim2.new(0.50, 3, 0, 0), UDim2.new(0.50, -3, 1, 0), C.cardAlt, 10)
+
+            UI.syRefloatEmptyLbl = F.make("TextLabel", {
+                Name = "Sy759EmptyLbl",
+                LayoutOrder = 999,
+                Size = UDim2.new(1, -4, 0, 36),
+                BackgroundTransparency = 1,
+                Font = Enum.Font.GothamMedium,
+                TextSize = 11,
+                TextColor3 = C.good,
+                Text = "Semua kapal sehat & aktif! Tidak ada kapal Sunk / Laid Up / Rusak.",
+                Visible = false,
+            }, UI.syRefloatListFrame)
+        end)
+        table.clear(RF_ROW_POOL)
+    end
+
+    local function bindRefloatControls759()
+        if S.sy759BoundSeq == S.runSeq then return end
+        if not (UI.syAutoRefloatBtn and UI.syRefloatAllBtn and UI.syViewSunkBtn) then return end
+        S.sy759BoundSeq = S.runSeq
+
+        local function onClick(btn, fn)
+            if not btn then return end
+            F.trackConn(btn.MouseButton1Click:Connect(function()
+                if F.isStillActive() then pcall(fn) end
+            end))
+        end
+
+        onClick(UI.syAutoRefloatBtn, function()
+            if UI.syDropMenu then UI.syDropMenu.Visible = false end
+            S.syAutoRefloat = not S.syAutoRefloat
+            saveSyRefloatCfgDebounced759()
+            if type(F.setSyStatus) == "function" then
+                F.setSyStatus(
+                    S.syAutoRefloat and "AUTO REFLOAT AKTIF! Otomatis refloat kapal tenggelam & activate Laid Up."
+                        or "AUTO REFLOAT dimatikan.",
+                    S.syAutoRefloat and C.good or C.muted
+                )
+            end
+            if S.syAutoRefloat then
+                S.syRefloatLastTick = 0
+                task.defer(function()
+                    if F.isStillActive() and S.syAutoRefloat then pcall(F.tickShipyardRefloatAuto) end
+                end)
+            end
+            S.sy745LastSig = ""
+            pcall(F.renderShipyardRefill, true)
+            pcall(F.updateHeaderAndIndicators)
+        end)
+
+        onClick(UI.syRefloatAllBtn, function()
+            if UI.syDropMenu then UI.syDropMenu.Visible = false end
+            F.refloatAllShipsNow()
+        end)
+
+        onClick(UI.syViewSunkBtn, function()
+            if UI.syDropMenu then UI.syDropMenu.Visible = false end
+            S.syRefloatViewMode = (S.syRefloatViewMode == "sunk") and "yard" or "sunk"
+            S.sy745LastSig = ""
+            pcall(F.renderShipyardRefill, true)
+        end)
+
+        onClick(UI.syAutoActOptBtn, function()
+            S.syAutoActivate = not S.syAutoActivate
+            saveSyRefloatCfgDebounced759()
+            pcall(F.renderShipyardRefill, true)
+        end)
+
+        onClick(UI.syAutoHullOptBtn, function()
+            S.syAutoRepairHull = not S.syAutoRepairHull
+            saveSyRefloatCfgDebounced759()
+            pcall(F.renderShipyardRefill, true)
+        end)
+    end
+
+    -- 5. LIFECYCLE HOOKS PENUH
+    local prevBuildUI759 = F.buildUI
+    function F.buildUI()
+        local res = prevBuildUI759()
+        upgradeShipyardUI759()
+        return res
+    end
+
+    local prevBindAll759 = F.bindAllTabControls
+    function F.bindAllTabControls()
+        local res = prevBindAll759()
+        bindRefloatControls759()
+        return res
+    end
+
+    if type(F.tickShipyardAutoRefill) == "function" then
+        local prevTickSy759 = F.tickShipyardAutoRefill
+        function F.tickShipyardAutoRefill()
+            if S.syAutoRefloat then pcall(F.tickShipyardRefloatAuto) end
+            return prevTickSy759()
+        end
+    end
+
+    if type(F.renderShipyardRefill) == "function" then
+        local prevRenderSy759 = F.renderShipyardRefill
+        function F.renderShipyardRefill(force)
+            prevRenderSy759(force)
+            if (not UI.kapalYardWrap) or (not UI.kapalYardWrap.Parent) then return end
+            if not UI.sy759RefloatRow then upgradeShipyardUI759(); bindRefloatControls759() end
+
+            local rfSnap = F.scanShipyardRefloatState(force == true)
+            local readyActionCnt = rfSnap.sunkReadyCnt + (S.syAutoActivate and rfSnap.laidUpCnt or 0)
+
+            pcall(function()
+                if UI.syInfoLbl then
+                    local baseTxt = tostring(UI.syInfoLbl.Text or "")
+                    if not string.find(baseTxt, "| Sunk:", 1, true) then
+                        UI.syInfoLbl.Text = string.format("%s | Sunk:%d Laid:%d Rep:%d",
+                            baseTxt, rfSnap.sunkReadyCnt, rfSnap.laidUpCnt, rfSnap.repairingCnt)
+                    end
+                end
+                if UI.syAutoRefloatBtn then
+                    UI.syAutoRefloatBtn.Text = S.syAutoRefloat and "AUTO REFLOAT: ON" or "AUTO REFLOAT: OFF"
+                    UI.syAutoRefloatBtn.BackgroundColor3 = S.syAutoRefloat and C.good or C.cardAlt
+                end
+                if UI.syRefloatAllBtn then
+                    UI.syRefloatAllBtn.Text = S.syRefloatBulkBusy and "Refloating..."
+                        or string.format("Refloat ALL (%d)", readyActionCnt)
+                    UI.syRefloatAllBtn.BackgroundColor3 = (rfSnap.sunkReadyCnt > 0) and C.bad
+                        or ((readyActionCnt > 0) and C.warn or C.cardAlt)
+                end
+                if UI.syViewSunkBtn then
+                    UI.syViewSunkBtn.Text = string.format("Sunk/Laid (%d)", rfSnap.totalAttention)
+                    UI.syViewSunkBtn.BackgroundColor3 = (S.syRefloatViewMode == "sunk") and C.cyan
+                        or ((rfSnap.totalAttention > 0) and Color3.fromRGB(36, 48, 72) or C.cardAlt)
+                end
+                if UI.syAutoActOptBtn then
+                    UI.syAutoActOptBtn.Text = S.syAutoActivate and "Auto-Activate: ON" or "Auto-Activate: OFF"
+                    UI.syAutoActOptBtn.BackgroundColor3 = S.syAutoActivate and C.good or C.cardAlt
+                end
+                if UI.syAutoHullOptBtn then
+                    UI.syAutoHullOptBtn.Text = S.syAutoRepairHull and "Auto-Repair Hull: ON" or "Auto-Repair Hull: OFF"
+                    UI.syAutoHullOptBtn.BackgroundColor3 = S.syAutoRepairHull and C.cyan or C.cardAlt
+                end
+
+                local showSunk = (S.syRefloatViewMode == "sunk")
+                if UI.syListFrame then UI.syListFrame.Visible = (not showSunk) end
+                if UI.syRefloatListFrame then UI.syRefloatListFrame.Visible = showSunk end
+            end)
+
+            if S.syRefloatViewMode ~= "sunk" then return end
+
+            -- Render daftar kapal Sunk / Repairing / Laid Up / Activating / Damaged Moored (Row-Pooled)
+            pcall(function()
+                local items = rfSnap.items or {}
+                if UI.syRefloatEmptyLbl then
+                    UI.syRefloatEmptyLbl.Visible = (#items == 0)
+                end
+                local used = 0
+                for idx = 1, math.min(#items, RF_MAX_ROWS) do
+                    local rec = items[idx]
+                    local row = getRefloatRow759(idx)
+                    if row then
+                        used = idx
+                        row.fr.Visible = true
+                        row.bar.BackgroundColor3 = rec.statusCol
+                        row.tLbl.Text = string.format("%s  [Berth #%d]  -  %s", rec.kind, rec.berthIdx, rec.statusTag)
+                        row.tLbl.TextColor3 = rec.statusCol
+
+                        local extra = (rec.estCost > 0) and (" | Est: " .. fmtCost759(rec.estCost)) or ""
+                        if rec.portBroken then extra = extra .. " | PERBAIKI PORT DULU!" end
+                        if rec.cdRem > 0.5 then extra = extra .. string.format(" | CD %ds", math.ceil(rec.cdRem)) end
+                        row.sLbl.Text = string.format("HP: %d%% (%d/%d)%s", rec.hpPct, math.floor(rec.hp), math.floor(rec.maxHp), extra)
+
+                        if rec.actionName == "Repair" and rec.isSunk then
+                            row.actBtn.Visible = true
+                            row.actBtn.Text = "Refloat"
+                            row.actBtn.BackgroundColor3 = C.bad
+                            row.cbAct = function()
+                                F.runSingleRefloatOrActivate("Repair", rec.portModel, rec.berthIdx, rec.kind, nil, rec.model)
+                            end
+                        elseif rec.actionName == "Activate" then
+                            row.actBtn.Visible = true
+                            row.actBtn.Text = "Activate"
+                            row.actBtn.BackgroundColor3 = C.good
+                            row.cbAct = function()
+                                F.runSingleRefloatOrActivate("Activate", rec.portModel, rec.berthIdx, rec.kind, nil, rec.model)
+                            end
+                        elseif rec.actionName == "Repair" then
+                            row.actBtn.Visible = true
+                            row.actBtn.Text = "Repair"
+                            row.actBtn.BackgroundColor3 = C.warn
+                            row.cbAct = function()
+                                F.runSingleRefloatOrActivate("Repair", rec.portModel, rec.berthIdx, rec.kind, nil, rec.model)
+                            end
+                        else
+                            row.actBtn.Visible = false
+                            row.cbAct = nil
+                        end
+
+                        row.cbFocus = function()
+                            if rec.model and rec.model.Parent and type(F.focusCameraOn) == "function" then
+                                F.focusCameraOn(rec.model)
+                            elseif rec.portModel and rec.portModel.Parent and type(F.focusCameraOn) == "function" then
+                                F.focusCameraOn(rec.portModel)
+                            end
+                        end
+                    end
+                end
+                for idx = used + 1, #RF_ROW_POOL do
+                    local r = RF_ROW_POOL[idx]
+                    if r and r.fr then r.fr.Visible = false; r.cbAct = nil; r.cbFocus = nil end
+                end
+            end)
+        end
+    end
+
+    local prevCountAutos759 = F.countActiveAutos
+    function F.countActiveAutos()
+        local n = prevCountAutos759()
+        if S.syAutoRefloat then n = n + 1 end
+        return n
+    end
+
+    local prevUpdHdr759 = F.updateHeaderAndIndicators
+    function F.updateHeaderAndIndicators(warEnemies, brokenCount)
+        prevUpdHdr759(warEnemies, brokenCount)
+        local navKey = UI.swIsOnKapal and "kapal" or "rig"
+        local nav = UI.navItems and UI.navItems[navKey]
+        if S.syAutoRefloat and nav and nav.dot then
+            pcall(function()
+                if nav.dot.BackgroundColor3 == Color3.fromRGB(71, 85, 105) or nav.dot.BackgroundColor3 == C.muted then
+                    nav.dot.BackgroundColor3 = C.cyan
+                end
+            end)
+        end
+    end
+
+    local prevStop759 = F.stopAllAutos
+    function F.stopAllAutos()
+        S.syAutoRefloat = false
+        S.syRefloatCancel = true
+        S.syRefloatBusy = false
+        S.syRefloatBulkBusy = false
+        return prevStop759()
+    end
+
+    local prevCleanup759 = F.cleanupAll
+    function F.cleanupAll()
+        if S.syRefloatCfgDirty then flushSyRefloatCfg759() end
+        S.syAutoRefloat = false
+        S.syRefloatCancel = true
+        S.syRefloatBusy = false
+        S.syRefloatBulkBusy = false
+        S.sy759BoundSeq = 0
+        table.clear(RF_ROW_POOL)
+        RF_CACHE.snap = nil
+        return prevCleanup759()
+    end
+    local env759 = F.getGlobalEnv()
+    if type(env759) == "table" then env759._BNC_ALLINONE_CLEANUP = F.cleanupAll end
+
+    -- Auto-mount jika UI Shipyard sudah terbangun
+    if UI.kapalYardWrap and UI.kapalYardWrap.Parent then
+        upgradeShipyardUI759()
+        bindRefloatControls759()
+    end
+end
+-- ==================== AKHIR PATCH v7.5.9 (SHIPYARD AUTO-REFLOAT & AUTO-ACTIVATE) ====================
+-- ============================================================================
+-- PATCH v7.6.0: ANTI-HANG WAR ENGINE + ULTRA-FAST SEBAR SEMUA & FLEKSIBEL MODE
+--   1. Profil Fleksibel (AUTO / TAB / PC / BRUTAL) + FX Killer (AUTO/ON/OFF)
+--      + Pause Non-War + Shortcut 1 Plot / Sebar Semua (BNC_WarAntiHang_Cfg.json)
+--   2. F.collectEnemyTargets Ultra-Fast (<1ms):
+--      * Shared War Snapshot TTL 4.0s (1 kalkulasi dipakai semua subsistem)
+--      * O(1) Spatial Hash Grid Ghost-Pruning (160x160 stud)
+--      * Incremental Farthest-Point Sampling O(W*M) utk Prio Sebar Merata
+--      * Round-Robin Interleave adil utk Target: Sebar Semua (semua mode prio)
+--      * Sync ringan dengan v7.5.6 _BNC_STREAM_REC (hanya saat cache miss 4s)
+--   3. Anti Streaming-Churn (global lock 4s, 90s TTL >=40 bld, 1 plot/call 2pt)
+--      + Debounce F.invalidateBuildingCaches (1.8s) + Hold v7.5.6 Heartbeat Disk I/O
+--   4. War FX Killer Client-Side (MissileFxConfig + GraphicsQuality/PlayerSettings
+--      + 11 FX Remotes via getconnections + LocalMissileEffects/LocalWreckFires)
+--      dengan restore 100% bersih saat damai / All-Out War OFF / cleanupAll
+--   5. Staggered All-Out War 4-Slot (Missile/Air/Naval+Coastal/Cyber+AsyncArty)
+--      + Anti Double-Fire + Partial Eviction F.isSingleWaterPoint + Non-War Pause
+--   6. Baris Kontrol Cepat di Quick Ctrl (y=230, 0% overlap) + Feedback Tab Missle
+-- 0 top-level local baru | 0 require() baru | 0 Heartbeat baru | Pure ASCII
+-- ============================================================================
+do
+    local HS760  = game:GetService("HttpService")
+    local UIS760 = UserInputService or game:GetService("UserInputService")
+    local LP760  = LocalPlayer or game:GetService("Players").LocalPlayer
+
+    D.WAR_760_CFG_FILE = "BNC_WarAntiHang_Cfg.json"
+
+    S.warPerfProfile      = "auto" -- "auto" | "tab" | "pc" | "brutal"
+    S.warFxKillerMode     = "auto" -- "auto" | "on" | "off"
+    S.warPauseNonWar      = true
+    S.warStaggerStep      = 0
+    S.warStreamNextIdx    = 1
+    S.warStreamLock       = false
+    S.warStreamLockAt     = 0
+    S.warSharedTgtCache   = {}
+    S.warInvBldLastAt     = 0
+    S.warFxSuppressed     = false
+    S.warFxDisabledConns  = {}
+    S.warFxSavedCfg       = nil
+    S.warFxSavedAttrs     = nil
+    S.war760LastStepAt    = 0
+    S.war760LastHqAt      = 0
+    S.war760LastRenderAt  = 0
+    S.war760LastHdrAt     = 0
+    S.war760ArtBusy       = false
+    S.war760ArtBusyAt     = 0
+    S.war760DiskHeld      = false
+    S.war760OrigCapsWrite = nil
+    S.war760CfgDirty      = false
+    S.war760CfgSeq        = 0
+    S.war760BoundSeq      = 0
+
+    local M760 = {
+        profiles = {
+            tab    = {id = "tab",    label = "TAB",    waveCap = 32, stepGap = 2.2},
+            pc     = {id = "pc",     label = "PC",     waveCap = 56, stepGap = 1.5},
+            brutal = {id = "brutal", label = "BRUTAL", waveCap = 96, stepGap = 1.1},
+        },
+        fxAttrs = {
+            {attr = "GraphicsQualityManual",  val = true},
+            {attr = "GraphicsQualityLevel",   val = 1},
+            {attr = "UnitIconsEnabled",       val = false},
+            {attr = "CombatPopupsEnabled",    val = false},
+            {attr = "ShotTracersEnabled",     val = false},
+            {attr = "CityTrafficEnabled",     val = false},
+            {attr = "WeatherEffectsEnabled",  val = false},
+            {attr = "EmergencyMarkersEnabled",val = false},
+            {attr = "SirensEnabled",          val = false},
+            {attr = "NightCursorLightEnabled",val = false},
+            {attr = "EffectsVolume",          val = 0},
+        },
+        fxRemotes = {
+            {"MissileRemotes",  "MissileFlight"},
+            {"MissileRemotes",  "WorldEffect"},
+            {"PatriotRemotes",  "InterceptorFlight"},
+            {"NavalRemotes",    "Fx"},
+            {"HeliRemotes",     "Fx"},
+            {"InfantryRemotes", "Fx"},
+            {"EngineerRemotes", "Fx"},
+            {nil,               "CombatTracerEvent"},
+            {nil,               "ExplosionAudioPlay"},
+            {nil,               "DistanceAudioPlay"},
+            {nil,               "VehicleEffectEvent"},
+        },
+        fallbackWeaponTiers = {
+            MRBMLauncher = 2,
+            HeavyMRBMLauncher = 2,
+            ClusterBMLauncher = 2,
+            ["Hypersonic BM Launcher"] = 2,
+            ["B-STRIKE Hypersonic launcher"] = 2,
+            ["B-STRIKE 2500 Launcher"] = 2,
+            ["Dark Eagle Launcher"] = 2,
+            ["Zircon Launcher"] = 2,
+            MissileSilo = 3,
+            ["M51 Launcher"] = 3,
+            ["AdminNuke Launcher"] = 3,
+        },
+        stageNames = {
+            [1] = "STAGE 1: AIR DEFENSE",
+            [2] = "STAGE 2: GUDANG MILITER",
+            [3] = "STAGE 3: PABRIK MILITER",
+            [4] = "STAGE 4: INDUSTRI & RES",
+            [5] = "STAGE 5: LAINNYA",
+        },
+        atWarCache = false,
+        atWarAt    = 0,
+    }
+    local H760 = {}
+
+    -- ========================================================================
+    -- 1. PROFIL, FAST WAR CHECK & CONFIG AUTO-SAVE (BNC_WarAntiHang_Cfg.json)
+    -- ========================================================================
+    function H760.isTouchOnly()
+        local okT, res = pcall(function()
+            return (UIS760.TouchEnabled == true) and (UIS760.KeyboardEnabled ~= true)
+        end)
+        return okT and (res == true)
+    end
+
+    function H760.resolvePerfProfile()
+        local key = tostring(S.warPerfProfile or "auto")
+        if key == "auto" then
+            key = H760.isTouchOnly() and "tab" or "pc"
+        end
+        return M760.profiles[key] or M760.profiles.pc
+    end
+
+    function H760.isAtWarFast(force)
+        local now = os.clock()
+        if (not force) and (now - M760.atWarAt) < 0.4 then
+            return M760.atWarCache
+        end
+        M760.atWarAt = now
+        local okW, enemies = pcall(F.getWarEnemies)
+        M760.atWarCache = (okW and type(enemies) == "table" and #enemies > 0)
+        return M760.atWarCache
+    end
+
+    function H760.flushCfgNow()
+        S.war760CfgDirty = false
+        if type(writefile) ~= "function" then return end
+        local payload = {
+            warPerfProfile  = tostring(S.warPerfProfile or "auto"),
+            warFxKillerMode = tostring(S.warFxKillerMode or "auto"),
+            warPauseNonWar  = (S.warPauseNonWar == true),
+        }
+        pcall(function()
+            writefile(D.WAR_760_CFG_FILE, HS760:JSONEncode(payload))
+        end)
+    end
+
+    function H760.saveCfgDebounced()
+        S.war760CfgDirty = true
+        S.war760CfgSeq = (S.war760CfgSeq or 0) + 1
+        local seq = S.war760CfgSeq
+        task.delay(1.0, function()
+            if F.isStillActive() and S.war760CfgSeq == seq and S.war760CfgDirty then
+                H760.flushCfgNow()
+            end
+        end)
+    end
+
+    function H760.loadCfg()
+        if type(readfile) ~= "function" then return end
+        if type(isfile) == "function" then
+            local okE, ex = pcall(isfile, D.WAR_760_CFG_FILE)
+            if (not okE) or (not ex) then return end
+        end
+        local okR, raw = pcall(readfile, D.WAR_760_CFG_FILE)
+        if (not okR) or type(raw) ~= "string" or raw == "" then return end
+        local okD, cfg = pcall(function() return HS760:JSONDecode(raw) end)
+        if (not okD) or type(cfg) ~= "table" then return end
+        if cfg.warPerfProfile == "auto" or cfg.warPerfProfile == "tab"
+            or cfg.warPerfProfile == "pc" or cfg.warPerfProfile == "brutal" then
+            S.warPerfProfile = cfg.warPerfProfile
+        end
+        if cfg.warFxKillerMode == "auto" or cfg.warFxKillerMode == "on" or cfg.warFxKillerMode == "off" then
+            S.warFxKillerMode = cfg.warFxKillerMode
+        end
+        if type(cfg.warPauseNonWar) == "boolean" then
+            S.warPauseNonWar = cfg.warPauseNonWar
+        end
+    end
+    H760.loadCfg()
+
+    -- Hold v7.5.6 Heartbeat Disk I/O saat aktif perang (H756.saveCacheToDisk return di baris 1!)
+    function H760.syncDiskIoHold(hold)
+        if type(S.caps) ~= "table" then return end
+        if hold then
+            if not S.war760DiskHeld then
+                S.war760OrigCapsWrite = S.caps.writefile
+                S.caps.writefile = false
+                S.war760DiskHeld = true
+            end
+        else
+            if S.war760DiskHeld then
+                S.caps.writefile = S.war760OrigCapsWrite
+                S.war760DiskHeld = false
+            end
+        end
+    end
+
+    -- ========================================================================
+    -- 2. ULTRA-FAST F.collectEnemyTargets (< 1 ms, O(N), FAIR SEBAR SEMUA)
+    -- ========================================================================
+    function H760.betterBld(a, b)
+        if a.stage ~= b.stage then return a.stage < b.stage end
+        local aDmg, bDmg = (a.hpRatio < 0.999), (b.hpRatio < 0.999)
+        if aDmg ~= bDmg then return aDmg end
+        if aDmg and bDmg and math.abs(a.hpRatio - b.hpRatio) > 0.01 then return a.hpRatio < b.hpRatio end
+        if a.subWeight ~= b.subWeight then return a.subWeight > b.subWeight end
+        return (a.cost or 0) > (b.cost or 0)
+    end
+
+    function H760.sliceTargets(snap, want)
+        local n = #snap.chosen
+        if n <= want then
+            return snap.chosen, snap.candCnt, snap.stageStats, snap.chosenRecs
+        end
+        local subC, subR = table.create(want), table.create(want)
+        for i = 1, want do
+            subC[i] = snap.chosen[i]
+            subR[i] = snap.chosenRecs[i]
+        end
+        return subC, snap.candCnt, snap.stageStats, subR
+    end
+
+    function F.collectEnemyTargets(targetEnemies, priorityMode, minSpacing, neededCount)
+        local now = os.clock()
+        local enemySet, uidList, enemyPlotCenters = {}, {}, {}
+        for _, e in ipairs(targetEnemies or {}) do
+            local uid = e and tonumber(e.userId) or 0
+            if uid > 0 and (not enemySet[uid]) then
+                enemySet[uid] = true
+                uidList[#uidList + 1] = uid
+                local plot = e.plot or F.findEnemyPlot(uid)
+                if plot and plot:IsA("BasePart") then
+                    enemyPlotCenters[uid] = plot.Position
+                elseif e.player then
+                    local ox = tonumber(e.player:GetAttribute("SavedPlotOriginX"))
+                    local oz = tonumber(e.player:GetAttribute("SavedPlotOriginZ"))
+                    if ox and oz then enemyPlotCenters[uid] = Vector3.new(ox, 2, oz) end
+                end
+            end
+        end
+        table.sort(uidList)
+
+        local pMode     = tostring(priorityMode or "staged")
+        local sp        = math.max(math.floor(tonumber(minSpacing) or 18), 1)
+        local maxPerBld = math.clamp(tonumber(S.cmbMaxPerTarget) or 3, 1, 10)
+        local want      = math.max(math.floor(tonumber(neededCount) or 1), 1)
+
+        local sigKey = table.concat(uidList, ",") .. "|" .. pMode .. "|" .. sp .. "|" .. maxPerBld
+        local cachedSnap = S.warSharedTgtCache[sigKey]
+        if cachedSnap and (now - cachedSnap.at) <= 4.0 and (#cachedSnap.chosen >= want or cachedSnap.exhausted) then
+            return H760.sliceTargets(cachedSnap, want)
+        end
+
+        -- Prune cache snapshot lama (>12s)
+        for k, v in pairs(S.warSharedTgtCache) do
+            if (not v) or (now - (v.at or 0)) > 12.0 then
+                S.warSharedTgtCache[k] = nil
+            end
+        end
+
+        D.enemyBldCache = D.enemyBldCache or {}
+
+        -- Sync ringan dari v7.5.6 Passive Stream Recorder (HANYA saat cache miss tiap 4s!)
+        local env = F.getGlobalEnv()
+        local streamRec = (type(env) == "table" and type(env._BNC_STREAM_REC) == "table") and env._BNC_STREAM_REC or nil
+        if streamRec and type(streamRec.enemyBlds) == "table" then
+            for _, uid in ipairs(uidList) do
+                if Players:GetPlayerByUserId(uid) then
+                    local src = streamRec.enemyBlds[uid]
+                    if type(src) == "table" then
+                        local dst = D.enemyBldCache[uid]
+                        if not dst then dst = {}; D.enemyBldCache[uid] = dst end
+                        for k, b in pairs(src) do
+                            if type(b) == "table" and typeof(b.pos) == "Vector3" then
+                                local age = now - (tonumber(b.seenAt) or 0)
+                                if age <= 1800 then
+                                    local cur = dst[k]
+                                    if not cur then
+                                        dst[k] = {
+                                            key = b.key or k, model = b.model, instance = b.model,
+                                            tpl = b.tpl, label = b.label, pos = b.pos,
+                                            stage = b.stage, subWeight = b.subWeight,
+                                            hpRatio = b.hpRatio, cost = b.cost,
+                                            seenAt = math.max(tonumber(b.seenAt) or 0, now - 30),
+                                        }
+                                    elseif (now - (tonumber(cur.seenAt) or 0)) > 150 then
+                                        cur.seenAt = now - 30
+                                    end
+                                else
+                                    src[k] = nil
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
+        local candidates = {}
+        local buckets = {[1] = {}, [2] = {}, [3] = {}, [4] = {}, [5] = {}}
+        local byOwner = {}
+        local liveKeysByOwner, liveGridByOwner, removedByOwner = {}, {}, {}
+        for _, uid in ipairs(uidList) do
+            byOwner[uid] = {}
+            liveKeysByOwner[uid] = {}
+            liveGridByOwner[uid] = {}
+            removedByOwner[uid] = {}
+        end
+
+        local function addLivePoint(grid, pos)
+            local gk = math.floor(pos.X / 160) .. ":" .. math.floor(pos.Z / 160)
+            local cell = grid[gk]
+            if not cell then
+                grid[gk] = {pos}
+            elseif #cell < 4 then
+                cell[#cell + 1] = pos
+            end
+        end
+
+        local ix = F.ensurePlacedIndex()
+
+        -- Step 1: Kumpulkan bangunan musuh LIVE & isi Spatial Hash Grid 160x160
+        if ix and ix.enemyByOwner then
+            for _, uid in ipairs(uidList) do
+                local liveKeys = liveKeysByOwner[uid]
+                local liveGrid = liveGridByOwner[uid]
+                local ownerArr = byOwner[uid]
+                local eb = ix.enemyByOwner[uid]
+                if eb then
+                    for m, tpl in pairs(eb) do
+                        if m and m.Parent then
+                            local cRec = F.upsertEnemyBldCache(uid, m, tpl)
+                            if cRec then
+                                liveKeys[cRec.key] = true
+                                addLivePoint(liveGrid, cRec.pos)
+                                local item = F.getItemInfo(tpl)
+                                local rec = {
+                                    ownerUid = uid, model = m, instance = m, tpl = tpl,
+                                    label = cRec.label, pos = cRec.pos,
+                                    stage = cRec.stage, subWeight = cRec.subWeight or 0,
+                                    hpRatio = cRec.hpRatio or 1,
+                                    tier = F.classifyTargetTier(tpl, item, pMode),
+                                    cost = cRec.cost or 0,
+                                }
+                                candidates[#candidates + 1] = rec
+                                buckets[rec.stage][#buckets[rec.stage] + 1] = rec
+                                ownerArr[#ownerArr + 1] = rec
+                                if streamRec and type(streamRec.enemyBlds) == "table" then
+                                    streamRec.enemyBlds[uid] = streamRec.enemyBlds[uid] or {}
+                                    streamRec.enemyBlds[uid][cRec.key] = cRec
+                                end
+                            else
+                                local rawPos = F.getExactBuildingPos(m)
+                                if rawPos then addLivePoint(liveGrid, rawPos) end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
+        -- Step 2: Gabungkan dari D.enemyBldCache dengan Ghost-Pruning O(1) Grid 160x160
+        local ghostRadSq = 160 * 160
+        for _, uid in ipairs(uidList) do
+            local cache = D.enemyBldCache[uid]
+            if type(cache) == "table" then
+                local liveKeys = liveKeysByOwner[uid]
+                local liveGrid = liveGridByOwner[uid]
+                local hasLive  = (next(liveGrid) ~= nil)
+                local remKeys  = removedByOwner[uid]
+                local ownerArr = byOwner[uid]
+                for key, cRec in pairs(cache) do
+                    if not liveKeys[key] then
+                        local age = now - (tonumber(cRec.seenAt) or 0)
+                        if age > 180 or (not cRec.pos) or F.isNonTargetBuildingTpl(cRec.tpl, F.getItemInfo(cRec.tpl)) then
+                            cache[key] = nil
+                            remKeys[key] = true
+                        else
+                            local ghosted = false
+                            if hasLive then
+                                local gx = math.floor(cRec.pos.X / 160)
+                                local gz = math.floor(cRec.pos.Z / 160)
+                                for dx = -1, 1 do
+                                    for dz = -1, 1 do
+                                        local cell = liveGrid[(gx + dx) .. ":" .. (gz + dz)]
+                                        if cell then
+                                            for ci = 1, #cell do
+                                                local lp = cell[ci]
+                                                local ddx, ddz = lp.X - cRec.pos.X, lp.Z - cRec.pos.Z
+                                                if (ddx * ddx + ddz * ddz) <= ghostRadSq then
+                                                    ghosted = true
+                                                    break
+                                                end
+                                            end
+                                            if ghosted then break end
+                                        end
+                                    end
+                                    if ghosted then break end
+                                end
+                            end
+                            if ghosted then
+                                cache[key] = nil
+                                remKeys[key] = true
+                            else
+                                local liveM = (cRec.model and cRec.model.Parent and cRec.model:GetAttribute("Destroyed") ~= true) and cRec.model or nil
+                                local item = F.getItemInfo(cRec.tpl)
+                                local stg = math.clamp(tonumber(cRec.stage) or 5, 1, 5)
+                                local rec = {
+                                    ownerUid = uid, model = liveM, instance = liveM, tpl = cRec.tpl,
+                                    label = cRec.label, pos = cRec.pos,
+                                    stage = stg, subWeight = cRec.subWeight or 0,
+                                    hpRatio = cRec.hpRatio or 1,
+                                    tier = F.classifyTargetTier(cRec.tpl, item, pMode),
+                                    cost = cRec.cost or 0,
+                                }
+                                candidates[#candidates + 1] = rec
+                                buckets[stg][#buckets[stg] + 1] = rec
+                                ownerArr[#ownerArr + 1] = rec
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
+        -- Prune HANYA key yang benar-benar terhapus di streamRec (0 copy tabel penuh!)
+        if streamRec and type(streamRec.enemyBlds) == "table" then
+            for _, uid in ipairs(uidList) do
+                local src = streamRec.enemyBlds[uid]
+                local rem = removedByOwner[uid]
+                if type(src) == "table" and next(rem) ~= nil then
+                    for k in pairs(rem) do src[k] = nil end
+                end
+            end
+        end
+
+        -- Step 3: Mobile AD musuh di dalam plot musuh masuk STAGE 1
+        local mt = Workspace:FindFirstChild("MilitaryTrucks")
+        if mt then
+            for _, v in ipairs(mt:GetChildren()) do
+                if v:IsA("Model") and v:GetAttribute("Destroyed") ~= true then
+                    local own = tonumber(v:GetAttribute("OwnerUserId")) or 0
+                    if enemySet[own] then
+                        local vk = tostring(v:GetAttribute("VehicleKind") or v.Name)
+                        local low = string.lower(vk)
+                        local isMobAD = (v:GetAttribute("PatriotMagazine") ~= nil)
+                            or string.find(low, "patriot", 1, true) or string.find(low, "gepard", 1, true)
+                            or string.find(low, "avenger", 1, true) or string.find(low, "shilka", 1, true)
+                            or string.find(low, "shorad", 1, true) or string.find(low, "amx30dca", 1, true)
+                            or string.find(low, "jammer", 1, true)
+                        if isMobAD then
+                            local vPos = F.getExactBuildingPos(v)
+                            local pCenter = enemyPlotCenters[own]
+                            if vPos and ((not pCenter) or ((vPos - pCenter).Magnitude <= 1400)) then
+                                local hp = tonumber(v:GetAttribute("Health") or v:GetAttribute("VehicleHealth"))
+                                local maxHp = tonumber(v:GetAttribute("MaxHealth") or v:GetAttribute("VehicleHealthMax"))
+                                local hpRatio = (hp and maxHp and maxHp > 0) and math.clamp(hp / maxHp, 0, 1) or 1
+                                local rec = {
+                                    ownerUid = own, model = v, instance = v, tpl = vk, label = vk, pos = vPos,
+                                    stage = 1, subWeight = string.find(low, "patriot", 1, true) and 780 or 500,
+                                    hpRatio = hpRatio, tier = 1, cost = 15000,
+                                }
+                                candidates[#candidates + 1] = rec
+                                buckets[1][#buckets[1] + 1] = rec
+                                byOwner[own][#byOwner[own] + 1] = rec
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
+        local activeStage = 0
+        for st = 1, 5 do if #buckets[st] > 0 then activeStage = st; break end end
+        local stageStats = {
+            activeStage = activeStage,
+            stageName   = M760.stageNames[activeStage] or "FALLBACK PLOT",
+            s1 = #buckets[1], s2 = #buckets[2], s3 = #buckets[3], s4 = #buckets[4], s5 = #buckets[5],
+        }
+
+        local buildWant = math.max(want, 260)
+        local chosen, chosenRecs = {}, {}
+
+        local function pushRec(rec, passIdx)
+            local pt = rec.pos
+            if passIdx and passIdx > 1 then
+                local ang = passIdx * 2.3999632
+                pt = Vector3.new(pt.X + math.cos(ang) * 1.2, pt.Y, pt.Z + math.sin(ang) * 1.2)
+            end
+            chosen[#chosen + 1] = pt
+            chosenRecs[#chosenRecs + 1] = {
+                instance = rec.model, pos = pt, label = rec.label,
+                stage = rec.stage, ownerUid = rec.ownerUid,
+            }
+        end
+
+        local function interleaveOwnerLists(ownerLists, passes)
+            local maxPass = math.max(passes or 1, 1)
+            for pass = 1, maxPass do
+                if #chosen >= buildWant then break end
+                local maxLen = 0
+                for _, uid in ipairs(uidList) do
+                    local lst = ownerLists[uid]
+                    if lst and #lst > maxLen then maxLen = #lst end
+                end
+                for idx = 1, maxLen do
+                    if #chosen >= buildWant then break end
+                    for _, uid in ipairs(uidList) do
+                        local lst = ownerLists[uid]
+                        if lst and lst[idx] then
+                            pushRec(lst[idx], pass)
+                            if #chosen >= buildWant then break end
+                        end
+                    end
+                end
+            end
+        end
+
+        if #candidates > 0 then
+            local ownerCnt = math.max(#uidList, 1)
+
+            if pMode == "spread" then
+                -- ALGORITMA ULTRA-FAST O(N + W*M): Pre-Bin Grid -> Incremental Farthest-Point -> Interleave!
+                local cellSz = math.max(sp, 24)
+                local perOwnerCap = math.max(math.floor(280 / ownerCnt), 60)
+                local wantOwner = math.ceil(buildWant / ownerCnt) + 8
+                local orderedByOwner = {}
+
+                for _, uid in ipairs(uidList) do
+                    local src = byOwner[uid]
+                    if src and #src > 0 then
+                        -- Langkah A: Spatial Grid Pre-Bin (1 gedung terbaik per sel cellSz x cellSz)
+                        local cellBest = {}
+                        for i = 1, #src do
+                            local c = src[i]
+                            local ck = math.floor(c.pos.X / cellSz) .. ":" .. math.floor(c.pos.Z / cellSz)
+                            local prev = cellBest[ck]
+                            if (not prev) or H760.betterBld(c, prev) then
+                                cellBest[ck] = c
+                            end
+                        end
+                        local pool = {}
+                        for _, c in pairs(cellBest) do pool[#pool + 1] = c end
+                        table.sort(pool, H760.betterBld)
+                        if #pool > perOwnerCap then
+                            for trim = #pool, perOwnerCap + 1, -1 do pool[trim] = nil end
+                        end
+
+                        -- Langkah B: Incremental Farthest-Point Sampling O(W_u * M)
+                        local m = #pool
+                        local takeN = math.min(m, wantOwner)
+                        local ord = table.create(takeN)
+                        if m > 0 then
+                            ord[1] = pool[1]
+                            if takeN > 1 then
+                                local used = {[1] = true}
+                                local minD2 = table.create(m)
+                                local p1 = pool[1].pos
+                                local bestIdx, bestD2 = nil, -1
+                                for i = 2, m do
+                                    local cp = pool[i].pos
+                                    local dx, dz = cp.X - p1.X, cp.Z - p1.Z
+                                    local d2 = dx * dx + dz * dz
+                                    minD2[i] = d2
+                                    if d2 > bestD2 then bestD2 = d2; bestIdx = i end
+                                end
+                                for k = 2, takeN do
+                                    if not bestIdx then break end
+                                    used[bestIdx] = true
+                                    local picked = pool[bestIdx]
+                                    ord[k] = picked
+                                    local lp = picked.pos
+                                    local nextBest, nextD2 = nil, -1
+                                    for i = 2, m do
+                                        if not used[i] then
+                                            local cp = pool[i].pos
+                                            local dx, dz = cp.X - lp.X, cp.Z - lp.Z
+                                            local d2 = dx * dx + dz * dz
+                                            local curMin = minD2[i]
+                                            if d2 < curMin then
+                                                curMin = d2
+                                                minD2[i] = d2
+                                            end
+                                            if curMin > nextD2 then
+                                                nextD2 = curMin
+                                                nextBest = i
+                                            end
+                                        end
+                                    end
+                                    bestIdx = nextBest
+                                end
+                            end
+                        end
+                        orderedByOwner[uid] = ord
+                    end
+                end
+
+                -- Langkah C: Round-Robin Interleave Adil Antar Semua Musuh!
+                interleaveOwnerLists(orderedByOwner, maxPerBld)
+
+            elseif pMode == "staged" and activeStage > 0 then
+                -- Staged: per musuh kunci stage aktif terendahnya (AD -> Gudang -> Pabrik -> Ind), lalu interleave adil!
+                local stagedByOwner = {}
+                for _, uid in ipairs(uidList) do
+                    local src = byOwner[uid]
+                    if src and #src > 0 then
+                        local minStg = 5
+                        for i = 1, #src do
+                            if src[i].stage < minStg then minStg = src[i].stage end
+                        end
+                        local pool = {}
+                        for i = 1, #src do
+                            if src[i].stage == minStg then pool[#pool + 1] = src[i] end
+                        end
+                        table.sort(pool, H760.betterBld)
+                        stagedByOwner[uid] = pool
+                    end
+                end
+                interleaveOwnerLists(stagedByOwner, maxPerBld)
+
+            else
+                -- Priority / Power: sort per musuh + spacing grid O(N), lalu interleave adil antar musuh!
+                local prioByOwner = {}
+                for _, uid in ipairs(uidList) do
+                    local src = byOwner[uid]
+                    if src and #src > 0 then
+                        table.sort(src, function(a, b)
+                            if a.tier ~= b.tier then return a.tier < b.tier end
+                            if a.subWeight ~= b.subWeight then return a.subWeight > b.subWeight end
+                            return (a.cost or 0) > (b.cost or 0)
+                        end)
+                        local ord, picked = {}, {}
+                        local ownerCap = math.ceil(buildWant / ownerCnt) + 12
+                        for _, spacing in ipairs({sp, math.max(math.floor(sp * 0.4), 6), 1}) do
+                            if #ord >= ownerCap then break end
+                            local cellG = {}
+                            local cs = math.max(spacing, 1)
+                            for i = 1, #src do
+                                if #ord >= ownerCap then break end
+                                if not picked[i] then
+                                    local c = src[i]
+                                    local ck = math.floor(c.pos.X / cs) .. ":" .. math.floor(c.pos.Z / cs)
+                                    if not cellG[ck] then
+                                        cellG[ck] = true
+                                        picked[i] = true
+                                        ord[#ord + 1] = c
+                                    end
+                                end
+                            end
+                        end
+                        prioByOwner[uid] = ord
+                    end
+                end
+                interleaveOwnerLists(prioByOwner, 1)
+            end
+        end
+
+        -- Fallback 1: Unit musuh live (hanya jika 0 gedung)
+        if #chosen == 0 then
+            for _, folderName in ipairs({"MilitaryTrucks", "Ships", "Squads", "Helicopters"}) do
+                local fld = Workspace:FindFirstChild(folderName)
+                if fld then
+                    for _, m in ipairs(fld:GetChildren()) do
+                        if m:IsA("Model") and m:GetAttribute("Destroyed") ~= true then
+                            local own = tonumber(m:GetAttribute("OwnerUserId")) or 0
+                            if enemySet[own] then
+                                local uPos = F.getExactBuildingPos(m)
+                                if uPos then
+                                    chosen[#chosen + 1] = uPos
+                                    chosenRecs[#chosenRecs + 1] = {instance = m, pos = uPos, label = m.Name, stage = 5, ownerUid = own}
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+            if #chosen > 0 then stageStats.stageName = "UNIT MUSUH (FALLBACK)" end
+        end
+
+        -- Fallback 2: Darurat plot tervalidasi daratan (interleaved antar musuh)
+        if #chosen == 0 then
+            local seaY = F.getSeaLevel()
+            local safeY = math.max(seaY + 8, 4)
+            local rcParams = F.getSharedRayParams(true)
+            local islandsOn = (Workspace:GetAttribute("IslandsEnabled") == true)
+            for _, e in ipairs(targetEnemies or {}) do
+                if #chosen >= 40 then break end
+                local cx, cz, halfSpan = nil, nil, 320
+                local plot = e.plot or F.findEnemyPlot(e.userId)
+                local islGround = nil
+                if plot and plot:IsA("BasePart") then
+                    cx, cz = plot.Position.X, plot.Position.Z
+                    halfSpan = math.clamp(math.min(plot.Size.X, plot.Size.Z) * 0.36, 120, 340)
+                    if islandsOn and R.IslandPads and type(R.IslandPads.GroundFor) == "function" then
+                        local okG, gObj = pcall(R.IslandPads.GroundFor, plot)
+                        if okG and gObj then islGround = gObj end
+                    end
+                elseif e.player then
+                    cx = tonumber(e.player:GetAttribute("SavedPlotOriginX"))
+                    cz = tonumber(e.player:GetAttribute("SavedPlotOriginZ"))
+                end
+                if cx and cz then
+                    local addedLand = 0
+                    local perE = math.max(math.floor(40 / math.max(#(targetEnemies or {}), 1)), 10)
+                    for i = 1, 48 do
+                        if #chosen >= 40 or addedLand >= perE then break end
+                        local ang = i * 2.3999632
+                        local rad = math.min(20 + math.sqrt(i) * 32, halfSpan)
+                        local px, pz = cx + math.cos(ang) * rad, cz + math.sin(ang) * rad
+                        local isLand = true
+                        if islGround and R.IslandGen and type(R.IslandGen.HeightAt) == "function" then
+                            local okH, h = pcall(R.IslandGen.HeightAt, islGround, px - cx, pz - cz)
+                            if okH and type(h) == "number" and h < 0 then isLand = false end
+                        end
+                        if isLand then
+                            local hit = Workspace:Raycast(Vector3.new(px, safeY + 450, pz), Vector3.new(0, -900, 0), rcParams)
+                            if hit and hit.Position then
+                                if hit.Position.Y > (seaY + 0.8) then
+                                    chosen[#chosen + 1] = hit.Position
+                                    chosenRecs[#chosenRecs + 1] = {instance = nil, pos = hit.Position, label = e.name, stage = 5, ownerUid = e.userId}
+                                    addedLand = addedLand + 1
+                                end
+                            elseif addedLand < 8 then
+                                local closeRad = math.min(rad, 120)
+                                local pt = Vector3.new(cx + math.cos(ang) * closeRad, safeY, cz + math.sin(ang) * closeRad)
+                                chosen[#chosen + 1] = pt
+                                chosenRecs[#chosenRecs + 1] = {instance = nil, pos = pt, label = e.name, stage = 5, ownerUid = e.userId}
+                                addedLand = addedLand + 1
+                            end
+                        end
+                    end
+                    if addedLand == 0 then
+                        local pt = Vector3.new(cx, safeY, cz)
+                        chosen[#chosen + 1] = pt
+                        chosenRecs[#chosenRecs + 1] = {instance = nil, pos = pt, label = e.name, stage = 5, ownerUid = e.userId}
+                    end
+                end
+            end
+        end
+
+        local snap = {
+            at         = now,
+            chosen     = chosen,
+            candCnt    = #candidates,
+            stageStats = stageStats,
+            chosenRecs = chosenRecs,
+            exhausted  = (#chosen < buildWant),
+        }
+        S.warSharedTgtCache[sigKey] = snap
+        return H760.sliceTargets(snap, want)
+    end
+
+    -- ========================================================================
+    -- 3. ANTI STREAMING-CHURN + DEBOUNCE INVALIDATE BUILDING CACHES
+    -- ========================================================================
+    function F.streamEnemyPlotsForVolley(targetEnemies, forceStream)
+        local now = os.clock()
+        if S.warStreamLock and (now - (S.warStreamLockAt or 0)) < 4.0 then
+            return
+        end
+        local list = targetEnemies or {}
+        if #list == 0 then return end
+
+        local ix = F.ensurePlacedIndex()
+        D.enemyBldCache = D.enemyBldCache or {}
+        local env = F.getGlobalEnv()
+        local streamRec = (type(env) == "table" and type(env._BNC_STREAM_REC) == "table") and env._BNC_STREAM_REC or nil
+
+        local function countKnownFor(uid)
+            local liveCnt = 0
+            local eb = ix and ix.enemyByOwner and ix.enemyByOwner[uid]
+            if eb then
+                for m in pairs(eb) do
+                    if m and m.Parent and m:GetAttribute("Destroyed") ~= true then liveCnt = liveCnt + 1 end
+                end
+            end
+            local cacheCnt = 0
+            local cMap = D.enemyBldCache[uid]
+            if type(cMap) == "table" then
+                for _, rec in pairs(cMap) do
+                    if rec and (now - (tonumber(rec.seenAt) or 0)) <= 1800 then cacheCnt = cacheCnt + 1 end
+                end
+            end
+            if cacheCnt < 40 and streamRec and type(streamRec.enemyBlds) == "table" and type(streamRec.enemyBlds[uid]) == "table" then
+                local sCnt = 0
+                for _, b in pairs(streamRec.enemyBlds[uid]) do
+                    if b and (now - (tonumber(b.seenAt) or 0)) <= 1800 then sCnt = sCnt + 1 end
+                end
+                if sCnt > cacheCnt then cacheCnt = sCnt end
+            end
+            return math.max(liveCnt, cacheCnt)
+        end
+
+        local needStream = {}
+        local multiMode = (#list > 1) and (not forceStream)
+
+        if multiMode then
+            -- Target: Sebar Semua -> MAKSIMAL 1 plot musuh per panggilan (round-robin!)
+            local nE = #list
+            local startIdx = ((tonumber(S.warStreamNextIdx) or 1) - 1) % nE + 1
+            for offset = 0, nE - 1 do
+                local idx = ((startIdx - 1 + offset) % nE) + 1
+                local e = list[idx]
+                local uid = e and tonumber(e.userId) or 0
+                if uid > 0 then
+                    local knownCnt = countKnownFor(uid)
+                    local lastAt = S.cmbPlotStreamTs[uid] or 0
+                    local interval = (knownCnt >= 40) and 90.0 or ((knownCnt >= 15) and 25.0 or 6.0)
+                    if (now - lastAt) >= interval then
+                        S.cmbPlotStreamTs[uid] = now
+                        S.warStreamNextIdx = (idx % nE) + 1
+                        needStream[1] = {e = e, full = false, twoPoint = true}
+                        break
+                    end
+                end
+            end
+        else
+            for _, e in ipairs(list) do
+                local uid = e and tonumber(e.userId) or 0
+                if uid > 0 then
+                    local knownCnt = countKnownFor(uid)
+                    local lastAt = S.cmbPlotStreamTs[uid] or 0
+                    local interval = (knownCnt >= 40) and 90.0 or ((knownCnt >= 15) and 25.0 or 6.0)
+                    if forceStream or (now - lastAt) >= interval then
+                        S.cmbPlotStreamTs[uid] = now
+                        needStream[#needStream + 1] = {e = e, full = (forceStream == true or knownCnt < 15), twoPoint = false}
+                    end
+                end
+            end
+        end
+
+        if #needStream == 0 then return end
+
+        S.warStreamLock   = true
+        S.warStreamLockAt = now
+        S.cmbStreamSectorIdx = (tonumber(S.cmbStreamSectorIdx) or 0) + 1
+
+        local did = false
+        pcall(function()
+            for _, job in ipairs(needStream) do
+                if not F.isStillActive() then break end
+                local e = job.e
+                local cx, cz, halfSpan = nil, nil, 320
+                local plot = e.plot or F.findEnemyPlot(e.userId)
+                if plot and plot:IsA("BasePart") then
+                    cx, cz = plot.Position.X, plot.Position.Z
+                    halfSpan = math.clamp(math.min(plot.Size.X, plot.Size.Z) * 0.40, 140, 340)
+                elseif e.player then
+                    cx = tonumber(e.player:GetAttribute("SavedPlotOriginX"))
+                    cz = tonumber(e.player:GetAttribute("SavedPlotOriginZ"))
+                end
+                if cx and cz then
+                    local off = math.clamp(halfSpan * 0.55, 140, 300)
+                    local quads = {
+                        Vector3.new(cx + off, 6, cz + off),
+                        Vector3.new(cx - off, 6, cz - off),
+                        Vector3.new(cx + off, 6, cz - off),
+                        Vector3.new(cx - off, 6, cz + off),
+                    }
+                    local pts = {Vector3.new(cx, 6, cz)}
+                    local q1 = ((S.cmbStreamSectorIdx - 1) % 4) + 1
+                    if job.twoPoint then
+                        pts[2] = quads[q1]
+                    elseif job.full then
+                        for _, q in ipairs(quads) do pts[#pts + 1] = q end
+                    else
+                        pts[2] = quads[q1]
+                        pts[3] = quads[(q1 % 4) + 1]
+                    end
+                    for _, pt in ipairs(pts) do
+                        if not F.isStillActive() then break end
+                        F.safeRequestStream(pt, 0.24, false)
+                        did = true
+                    end
+                end
+            end
+
+            if did and F.isStillActive() then
+                task.wait(0.34)
+                pcall(F.processPendingIndexQueue, 900)
+                if ix and ix.enemyByOwner then
+                    for _, job in ipairs(needStream) do
+                        local uid = tonumber(job.e.userId) or 0
+                        local eb = ix.enemyByOwner[uid]
+                        if eb then
+                            for m, tpl in pairs(eb) do
+                                if m and m.Parent then pcall(F.upsertEnemyBldCache, uid, m, tpl) end
+                            end
+                        end
+                    end
+                end
+                F.restorePlotInterestToCamera()
+            end
+        end)
+
+        S.warStreamLock = false
+    end
+
+    if type(F.invalidateBuildingCaches) == "function" then
+        local prevInvBld760 = F.invalidateBuildingCaches
+        function F.invalidateBuildingCaches()
+            if S.allOutWarEnabled and H760.isAtWarFast(false) then
+                local now = os.clock()
+                if (now - (S.warInvBldLastAt or 0)) < 1.8 then return end
+                S.warInvBldLastAt = now
+            end
+            return prevInvBld760()
+        end
+    end
+
+    -- ========================================================================
+    -- 4. WAR FX KILLER (CLIENT-SIDE, 0% KURANGI DAMAGE, FULL RESTORE)
+    -- ========================================================================
+    function F.setWarFxSuppression760(enable)
+        local on = (enable == true)
+        if on == (S.warFxSuppressed == true) then return end
+        S.warFxSuppressed = on
+
+        -- 4A. MissileFxConfig di memori client (via F.safeRequireModule -> 0 literal require!)
+        local fxCfg = (D.validModCache and D.validModCache["MissileFxConfig"]) or nil
+        if (not fxCfg) and on and type(F.safeRequireModule) == "function" then
+            fxCfg = F.safeRequireModule("MissileFxConfig", 0.12)
+        end
+
+        if on then
+            if type(fxCfg) == "table" then
+                if not S.warFxSavedCfg then
+                    local saved = {LimitsEnabled = fxCfg.LimitsEnabled, WreckFire = nil}
+                    if type(fxCfg.WreckFire) == "table" then
+                        saved.WreckFire = {
+                            NearDistance     = fxCfg.WreckFire.NearDistance,
+                            FarDistance      = fxCfg.WreckFire.FarDistance,
+                            MaxClones        = fxCfg.WreckFire.MaxClones,
+                            MaxEmitters      = fxCfg.WreckFire.MaxEmitters,
+                            MaxLights        = fxCfg.WreckFire.MaxLights,
+                            MaxFiresPerWreck = fxCfg.WreckFire.MaxFiresPerWreck,
+                            UpdateInterval   = fxCfg.WreckFire.UpdateInterval,
+                        }
+                    end
+                    S.warFxSavedCfg = saved
+                end
+                pcall(function()
+                    fxCfg.LimitsEnabled = true
+                    if type(fxCfg.WreckFire) == "table" then
+                        fxCfg.WreckFire.NearDistance     = 320
+                        fxCfg.WreckFire.FarDistance      = 420
+                        fxCfg.WreckFire.MaxClones        = 8
+                        fxCfg.WreckFire.MaxEmitters      = 40
+                        fxCfg.WreckFire.MaxLights        = 0
+                        fxCfg.WreckFire.MaxFiresPerWreck = 1
+                        fxCfg.WreckFire.UpdateInterval   = 0.8
+                    end
+                end)
+            end
+
+            -- 4B. Kunci GraphicsQuality & PlayerSettings lokal (simpan nilai sebelum perang!)
+            if not S.warFxSavedAttrs then
+                local savedA = {}
+                local targets = {}
+                if LP760 then
+                    targets[1] = LP760
+                    local ps = LP760:FindFirstChild("PlayerSettings")
+                    if ps then targets[2] = ps end
+                end
+                for _, inst in ipairs(targets) do
+                    for _, spec in ipairs(M760.fxAttrs) do
+                        local okG, curV = pcall(function() return inst:GetAttribute(spec.attr) end)
+                        if okG and curV ~= spec.val then
+                            savedA[#savedA + 1] = {inst = inst, attr = spec.attr, val = curV}
+                            pcall(function() inst:SetAttribute(spec.attr, spec.val) end)
+                        end
+                    end
+                end
+                S.warFxSavedAttrs = savedA
+            end
+
+            -- 4C. Suppress 11 Remote FX Visual/Audio via getconnections / get_signal_cons
+            local getConns = getconnections or get_signal_cons
+            local isExec   = isexecutorclosure or isourclosure
+            if type(getConns) == "function" then
+                for _, pair in ipairs(M760.fxRemotes) do
+                    local parent = pair[1] and ReplicatedStorage:FindFirstChild(pair[1]) or ReplicatedStorage
+                    local rem = parent and parent:FindFirstChild(pair[2]) or nil
+                    if rem and rem:IsA("RemoteEvent") then
+                        local okC, conns = pcall(getConns, rem.OnClientEvent)
+                        if okC and type(conns) == "table" then
+                            for _, conn in ipairs(conns) do
+                                local skipMine = false
+                                if type(isExec) == "function" and conn and conn.Function then
+                                    local okEx, isE = pcall(isExec, conn.Function)
+                                    if okEx and isE == true then skipMine = true end
+                                end
+                                if (not skipMine) and conn and conn.Enabled ~= false then
+                                    local okDis = pcall(function() conn:Disable() end)
+                                    if okDis then
+                                        S.warFxDisabledConns[#S.warFxDisabledConns + 1] = conn
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+
+            -- 4D. Bersihkan tumpukan efek client lokal yang sudah terlanjur spawn
+            for _, fName in ipairs({"LocalMissileEffects", "LocalWreckFires"}) do
+                local fld = Workspace:FindFirstChild(fName)
+                if fld then pcall(function() fld:ClearAllChildren() end) end
+            end
+        else
+            -- RESTORE 100% BERSIH!
+            if type(fxCfg) == "table" and type(S.warFxSavedCfg) == "table" then
+                pcall(function()
+                    fxCfg.LimitsEnabled = S.warFxSavedCfg.LimitsEnabled
+                    if type(fxCfg.WreckFire) == "table" and type(S.warFxSavedCfg.WreckFire) == "table" then
+                        for k, v in pairs(S.warFxSavedCfg.WreckFire) do
+                            fxCfg.WreckFire[k] = v
+                        end
+                    end
+                end)
+            end
+            S.warFxSavedCfg = nil
+
+            if type(S.warFxSavedAttrs) == "table" then
+                for _, rec in ipairs(S.warFxSavedAttrs) do
+                    if rec and rec.inst and rec.inst.Parent then
+                        pcall(function() rec.inst:SetAttribute(rec.attr, rec.val) end)
+                    end
+                end
+            end
+            S.warFxSavedAttrs = nil
+
+            for _, conn in ipairs(S.warFxDisabledConns or {}) do
+                pcall(function() conn:Enable() end)
+            end
+            table.clear(S.warFxDisabledConns)
+        end
+    end
+
+    function H760.evaluateWarFx(atWar)
+        local wantFx = (S.warFxKillerMode == "on")
+            or (S.warFxKillerMode == "auto" and S.allOutWarEnabled == true and atWar == true)
+        F.setWarFxSuppression760(wantFx)
+        H760.syncDiskIoHold(S.allOutWarEnabled == true and atWar == true)
+    end
+
+    -- ========================================================================
+    -- 5. STAGGERED ALL-OUT WAR (4 SLOT) + ANTI DOUBLE-FIRE + RAYCAST + PAUSE
+    -- ========================================================================
+    function H760.getLauncherTier(tpl)
+        if R.WarConfig and type(R.WarConfig.WeaponTiers) == "table" and tonumber(R.WarConfig.WeaponTiers[tpl]) then
+            return math.floor(tonumber(R.WarConfig.WeaponTiers[tpl]))
+        end
+        return M760.fallbackWeaponTiers[tpl] or 1
+    end
+
+    function H760.getWindowBudget(profileCap)
+        local isSecret = (LP760 and LP760:GetAttribute("SecretDebugMissilesEnabled") == true)
+        local maxWin = isSecret and math.min(480, profileCap * 2) or math.min(96, profileCap)
+        local nowSrv = Workspace:GetServerTimeNow()
+        local untilTs = LP760 and tonumber(LP760:GetAttribute("ProjectileLaunchCooldownUntil")) or 0
+        if untilTs > (nowSrv + 0.12) and (untilTs - nowSrv) <= 30 then
+            local used = LP760 and tonumber(LP760:GetAttribute("ProjectileLaunchesInWindow")) or 0
+            return math.max(math.min(96 - used, maxWin), 0), (untilTs - nowSrv)
+        end
+        return maxWin, 0
+    end
+
+    -- Slot 1: Missile & Drone Darat (strict profile waveCap 32 / 56 / 96 + hormati Coastal Defence!)
+    function H760.runStaggeredMissileWave(targetEnemies, profileCap)
+        if S.allOutWarBusyMsl and (os.clock() - (S.allOutWarBusyMslAt or 0)) < 9.0 then return end
+        local mr = ReplicatedStorage:FindFirstChild("MissileRemotes")
+        if mr then R.LaunchMissileVolley = mr:FindFirstChild("LaunchMissileVolley") or R.LaunchMissileVolley end
+        if not R.LaunchMissileVolley then return end
+
+        local budget = H760.getWindowBudget(profileCap)
+        if budget <= 0 then return end
+
+        S.allOutWarBusyMsl   = true
+        S.allOutWarBusyMslAt = os.clock()
+
+        task.spawn(function()
+            local okR, errR = pcall(function()
+                F.streamEnemyPlotsForVolley(targetEnemies, false)
+                if (not F.isStillActive()) or (not S.allOutWarEnabled) then return end
+
+                local scan = F.scanCombatLaunchers(0.5)
+                local shipTargets = F.collectEnemyShipTargets(targetEnemies)
+                local targets, _, stageStats = F.collectEnemyTargets(targetEnemies, S.cmbPriorityMode, S.cmbSpreadStuds, 220)
+                if #targets == 0 and #shipTargets == 0 then return end
+
+                local now = os.clock()
+                local nowSrv = Workspace:GetServerTimeNow()
+                local byTier = {[1] = {}, [2] = {}, [3] = {}}
+
+                for tpl, g in pairs(scan.groups) do
+                    -- Anti-bentrok dengan PATCH v7.5.4 Coastal Defence!
+                    local skipCoastal = (S.cdEnabled == true) and (D.ANTI_SHIP_LAUNCHERS and D.ANTI_SHIP_LAUNCHERS[tpl] == true)
+                    if (not skipCoastal) and #(g.readyModels or {}) > 0 and ((not g.isAntiShip) or #shipTargets > 0) then
+                        local tier = math.clamp(H760.getLauncherTier(tpl), 1, 3)
+                        if now >= (S.allOutWarTierSkip[tier] or 0) then
+                            for _, e in ipairs(g.readyModels) do
+                                if e and e.model and e.model.Parent and (not e.isMobile) then
+                                    if F.isLauncherReadyNow(e.model, nowSrv) then
+                                        byTier[tier][#byTier[tier] + 1] = e
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+
+                local firedTotal = 0
+                local curBudget = H760.getWindowBudget(profileCap)
+                local adAlive = (stageStats ~= nil) and (stageStats.activeStage == 1 or (tonumber(stageStats.s1) or 0) > 0)
+                local tierOrder = adAlive and {1, 2, 3} or {3, 2, 1}
+
+                for _, tier in ipairs(tierOrder) do
+                    if (not F.isStillActive()) or (not S.allOutWarEnabled) or curBudget <= 0 then break end
+                    local list = byTier[tier]
+                    if #list > 0 then
+                        table.sort(list, function(a, b)
+                            local ap = (a.model:GetAttribute("EnergyPowered") ~= false)
+                            local bp = (b.model:GetAttribute("EnergyPowered") ~= false)
+                            if ap ~= bp then return ap end
+                            if (a.isDrone == true) ~= (b.isDrone == true) then return (a.isDrone == true) end
+                            return (a.cost or 0) < (b.cost or 0)
+                        end)
+
+                        local chunk, samples, costAcc = {}, {}, 0
+                        for _, e in ipairs(list) do
+                            local c = math.max(tonumber(e.shots) or 1, 1)
+                            if (costAcc + c) <= curBudget then
+                                chunk[#chunk + 1] = e
+                                samples[#samples + 1] = e.model
+                                costAcc = costAcc + c
+                            end
+                            if costAcc >= curBudget then break end
+                        end
+
+                        if #chunk > 0 then
+                            local payload, _, planned, nextOff = F.buildVolleyPayload(chunk, targets, shipTargets, S.allOutWarTargetOff)
+                            if planned > 0 and #payload > 0 then
+                                local launched, _, rejected, rejMsg = F.fireVerifiedTypeWave(payload, {}, samples)
+                                if (tonumber(launched) or 0) > 0 then
+                                    S.allOutWarTargetOff = nextOff
+                                    firedTotal = firedTotal + launched
+                                    S.allOutWarStats.msl = (S.allOutWarStats.msl or 0) + launched
+                                    curBudget = math.max(curBudget - launched, 0)
+                                    F.setCmbStatus(string.format("[ALL-OUT T%d | Cap:%d] +%d meluncur -> %s (AD:%d)",
+                                        tier, profileCap, launched, (stageStats and stageStats.stageName) or "Plot",
+                                        (stageStats and stageStats.s1) or 0), C.bad)
+                                    break -- 1 wave bersih sesuai budget per giliran staggered!
+                                elseif rejected then
+                                    local low = string.lower(tostring(rejMsg or ""))
+                                    local isCd = string.find(low, "cooldown", 1, true) or string.find(low, "limit", 1, true)
+                                        or string.find(low, "saving", 1, true) or string.find(low, "wait", 1, true)
+                                    if isCd then
+                                        break
+                                    elseif tier > 1 then
+                                        S.allOutWarTierSkip[tier] = os.clock() + 18.0
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+
+                if firedTotal > 0 then
+                    F.invalidateCache("combat")
+                    F.markDirty("combat")
+                end
+            end)
+            S.allOutWarBusyMsl = false
+            if not okR then warn("[BNC_AllOutMsl760]", errR) end
+        end)
+    end
+
+    -- Slot 3: Naval 17.5k + Coastal Defence (async)
+    function H760.runStaggeredNavalAndCoastal()
+        task.spawn(function()
+            pcall(function()
+                if (not F.isStillActive()) or (not S.allOutWarEnabled) then return end
+                local now = os.clock()
+                local scan = F.scanNavalLongRangeShips(0.8)
+                local deployed = 0
+                for _, sh in ipairs(scan.ships or {}) do
+                    if sh.isMoored and sh.curSum > 0 and sh.hpPct >= 0.80 and (not sh.repairing) and sh.readiness == "Active" then
+                        if F.deployShipAsync(sh.model) then deployed = deployed + 1 end
+                    end
+                end
+                if deployed > 0 and type(F.setNvlMslStatus) == "function" then
+                    F.setNvlMslStatus("[ALL-OUT] Deploy " .. deployed .. " kapal Tomahawk/SLBM dari dock!", C.accent)
+                end
+                pcall(F.rtbEmptyNavalMissileShips, true)
+                if (not S.nvlMslWarBusy) and now >= (S.nvlMslWarCdUntil or 0) then
+                    local prevW, prevR = S.nvlMslWarWeapon, S.nvlMslRounds
+                    S.nvlMslWarWeapon = "all"
+                    if (tonumber(S.nvlMslRounds) or 2) < 4 then S.nvlMslRounds = 4 end
+                    pcall(F.fireNavalLongRange, "war", nil, true)
+                    S.nvlMslWarWeapon, S.nvlMslRounds = prevW, prevR
+                    S.allOutWarStats.nvl = (S.allOutWarStats.nvl or 0) + 1
+                end
+                if S.cdEnabled and type(F.tickCoastalDefence) == "function" then
+                    pcall(F.tickCoastalDefence)
+                end
+            end)
+        end)
+    end
+
+    -- Slot 4: Async Mobile Artillery (HIMARS/LARS + SPG + Mortar -> ZERO blocking di main scheduler!)
+    function H760.runAsyncArtilleryWave(targetEnemies)
+        local now = os.clock()
+        if S.war760ArtBusy and (now - (S.war760ArtBusyAt or 0)) < 8.0 then return end
+        S.war760ArtBusy   = true
+        S.war760ArtBusyAt = now
+
+        task.spawn(function()
+            local okA, errA = pcall(function()
+                if (not F.isStillActive()) or (not S.allOutWarEnabled) then return end
+                local mr = ReplicatedStorage:FindFirstChild("MissileRemotes")
+                if mr then R.LaunchHimars = mr:FindFirstChild("LaunchHimars") or R.LaunchHimars end
+                local gf = ReplicatedStorage:FindFirstChild("GunRemotes")
+                if gf then R.GunFireMission = gf:FindFirstChild("FireMission") or R.GunFireMission end
+                local inf = ReplicatedStorage:FindFirstChild("InfantryRemotes")
+                if inf then R.InfFireMission = inf:FindFirstChild("FireMission") or R.InfFireMission end
+
+                local targets = F.collectEnemyTargets(targetEnemies, S.cmbPriorityMode, S.cmbSpreadStuds, 40)
+                if #targets == 0 then return end
+
+                local function pickInRangePts(originPos, minR, maxR, maxShots)
+                    if not originPos or not maxR or maxR <= 0 then return {} end
+                    local lo = tonumber(minR) or 0
+                    local cap = math.clamp(math.floor(tonumber(maxShots) or 1), 1, 12)
+                    local pts = {}
+                    for _, p in ipairs(targets) do
+                        if typeof(p) == "Vector3" then
+                            local dx, dz = p.X - originPos.X, p.Z - originPos.Z
+                            local d = math.sqrt(dx * dx + dz * dz)
+                            if d >= lo and d <= maxR then
+                                pts[#pts + 1] = p
+                                if #pts >= cap then break end
+                            end
+                        end
+                    end
+                    return pts
+                end
+
+                if R.LaunchHimars then
+                    local scan = F.scanCombatLaunchers(1.0)
+                    local mobList = {}
+                    for _, g in pairs(scan.groups) do
+                        if g.isMobile and #(g.readyModels or {}) > 0 then
+                            for _, e in ipairs(g.readyModels) do mobList[#mobList + 1] = e end
+                        end
+                    end
+                    if #mobList > 0 then
+                        local _, mobileOrders = F.buildVolleyPayload(mobList, targets, {}, 0)
+                        for _, mo in ipairs(mobileOrders or {}) do
+                            if mo.vehicle and mo.vehicle.Parent and #(mo.points or {}) > 0 then
+                                pcall(function() R.LaunchHimars:FireServer(mo.vehicle, mo.points) end)
+                            end
+                        end
+                    end
+                end
+
+                local effUid = (type(F.getEffectiveOwnerUid) == "function") and F.getEffectiveOwnerUid() or LP760.UserId
+                if R.GunFireMission and R.VehicleKinds and R.VehicleKinds.Find and R.VehicleKinds.GunSpec then
+                    local mt = Workspace:FindFirstChild("MilitaryTrucks")
+                    if mt then
+                        for _, v in ipairs(mt:GetChildren()) do
+                            if v:IsA("Model") and v:GetAttribute("Destroyed") ~= true then
+                                local own = v:GetAttribute("OwnerUserId")
+                                if own == effUid or own == LP760.UserId then
+                                    local okF, vSpec = pcall(R.VehicleKinds.Find, v:GetAttribute("VehicleKind"))
+                                    if okF and type(vSpec) == "table" and vSpec.gun and v:GetAttribute("GunFiring") ~= true and v:GetAttribute("HimarsFiring") ~= true then
+                                        local okG, gSpec = pcall(R.VehicleKinds.GunSpec, v)
+                                        if okG and type(gSpec) == "table" and (tonumber(gSpec.rockets) or 1) > 0 then
+                                            local okP, cf = pcall(function() return v:GetPivot() end)
+                                            local orig = okP and cf and cf.Position or nil
+                                            local pts = pickInRangePts(orig, gSpec.minRange, gSpec.range, gSpec.area and 1 or gSpec.rockets)
+                                            if #pts > 0 then pcall(function() R.GunFireMission:FireServer(v, pts) end) end
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+
+                if R.InfFireMission and R.SquadCatalog and R.SquadCatalog.ArtillerySpec then
+                    local sqf = Workspace:FindFirstChild("Squads")
+                    if sqf then
+                        for _, sq in ipairs(sqf:GetChildren()) do
+                            if sq:IsA("Model") and sq:GetAttribute("Destroyed") ~= true and sq:GetAttribute("SquadId") then
+                                local own = sq:GetAttribute("OwnerUserId")
+                                if own == effUid or own == LP760.UserId then
+                                    local okS, mSpec = pcall(R.SquadCatalog.ArtillerySpec, sq)
+                                    if okS and type(mSpec) == "table" and mSpec.mortar and (tonumber(mSpec.rockets) or 1) > 0 then
+                                        local okP, cf = pcall(function() return sq:GetPivot() end)
+                                        local orig = okP and cf and cf.Position or nil
+                                        local pts = pickInRangePts(orig, mSpec.minRange, mSpec.range, mSpec.area and 1 or mSpec.rockets)
+                                        if #pts > 0 then pcall(function() R.InfFireMission:FireServer(sq, pts) end) end
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end)
+            S.war760ArtBusy = false
+            if not okA then warn("[BNC_AllOutArt760]", errA) end
+        end)
+    end
+
+    if type(F.tickAllOutWar) == "function" then
+        local prevTickAllOut760 = F.tickAllOutWar
+        function F.tickAllOutWar()
+            if not F.isStillActive() then return end
+            local warEnemies, targetEnemies = F.resolveValidWarTargets()
+            local atWar = (#warEnemies > 0)
+            H760.evaluateWarFx(atWar)
+
+            if not S.allOutWarEnabled then return end
+            S.adAutoReload      = true
+            S.autoRepairEnabled = true
+
+            if not atWar then
+                F.requestWarStateIfNeeded(false)
+                return
+            end
+
+            local now = os.clock()
+            local prof = H760.resolvePerfProfile()
+            -- Anti Double-Fire + Stagger Gate (1 subsistem per stepGap!)
+            if (now - (S.war760LastStepAt or 0)) < prof.stepGap then
+                return
+            end
+            S.war760LastStepAt = now
+            S.warStaggerStep = ((tonumber(S.warStaggerStep) or 0) % 4) + 1
+            local slot = S.warStaggerStep
+
+            if slot == 1 then
+                -- Slot 1: Missile & Drone Darat (cap 32 / 56 / 96)
+                H760.runStaggeredMissileWave(targetEnemies, prof.waveCap)
+            elseif slot == 2 then
+                -- Slot 2: Air Command (Jet/Bomber/Pallet) via v7.5.0
+                S.allOutWarLastMslAt = now + 999
+                S.allOutWarLastAirAt = now + 999
+                S.allOutWarLastNvlAt = now + 999
+                S.allOutWarLastCybAt = now + 999
+                S.allOutWarLastArtAt = now + 999
+                S.airLastAllOutWaveAt = 0
+                prevTickAllOut760()
+            elseif slot == 3 then
+                -- Slot 3: Naval 17.5k + Coastal Defence
+                H760.runStaggeredNavalAndCoastal()
+            else
+                -- Slot 4: Cyber Warfare (via v7.2.6) + Mobile Artillery ASYNC
+                S.allOutWarLastMslAt = now + 999
+                S.allOutWarLastAirAt = now + 999
+                S.allOutWarLastNvlAt = now + 999
+                S.allOutWarLastCybAt = 0
+                S.allOutWarLastArtAt = now + 999
+                S.airLastAllOutWaveAt = now + 999
+                prevTickAllOut760()
+                H760.runAsyncArtilleryWave(targetEnemies)
+            end
+        end
+    end
+
+    if type(F.setAllOutWar) == "function" then
+        local prevSetAllOut760 = F.setAllOutWar
+        function F.setAllOutWar(enable)
+            -- Reset step sebelum prevSetAllOut760 agar deferred tick pertama langsung jalan Slot 1
+            -- dan deferred ganda (v7.2.6 + v7.5.0) otomatis terblokir oleh stepGap!
+            S.war760LastStepAt = 0
+            S.warStaggerStep   = 0
+            table.clear(S.warSharedTgtCache)
+            prevSetAllOut760(enable)
+            local atWar = H760.isAtWarFast(true)
+            H760.evaluateWarFx(atWar)
+        end
+    end
+
+    if type(F.onWarSignalChanged) == "function" then
+        local prevOnWar760 = F.onWarSignalChanged
+        function F.onWarSignalChanged(fromStateEvent)
+            table.clear(S.warSharedTgtCache)
+            prevOnWar760(fromStateEvent)
+            H760.evaluateWarFx(H760.isAtWarFast(true))
+        end
+    end
+
+    -- Perbaiki Cache Cliff F.isSingleWaterPoint (hapus bertahap 900 entri, JANGAN table.clear semua!)
+    function F.isSingleWaterPoint(x, z)
+        local gx, gz = math.floor(x / 16 + 0.5), math.floor(z / 16 + 0.5)
+        local key = gx .. ":" .. gz
+        local cached = D.spatialWaterCache[key]
+        if cached ~= nil then
+            D.cacheStats.rayCacheHits = (D.cacheStats.rayCacheHits or 0) + 1
+            return cached
+        end
+        D.cacheStats.rayCacheMisses = (D.cacheStats.rayCacheMisses or 0) + 1
+        local seaY = F.getSeaLevel()
+        local hit = Workspace:Raycast(Vector3.new(gx * 16, seaY + 140, gz * 16), Vector3.new(0, -165, 0), F.getSharedRayParams(true))
+        local isWater = (not hit) or hit.Material == Enum.Material.Water or F.isWaterLikeInstance(hit.Instance) or hit.Position.Y <= seaY - 2.0
+        if (D.spatialWaterCount or 0) > 4500 then
+            local removed = 0
+            for k in pairs(D.spatialWaterCache) do
+                D.spatialWaterCache[k] = nil
+                removed = removed + 1
+                if removed >= 900 then break end
+            end
+            D.spatialWaterCount = math.max((D.spatialWaterCount or 0) - removed, 0)
+        end
+        D.spatialWaterCache[key] = isWater
+        D.spatialWaterCount = (D.spatialWaterCount or 0) + 1
+        return isWater
+    end
+
+    -- Flexible War Priority Lock (Pause fitur non-perang saat S.warPauseNonWar + All-Out War aktif + perang)
+    function H760.shouldPauseNonWar()
+        return (S.warPauseNonWar == true) and (S.allOutWarEnabled == true) and H760.isAtWarFast(false)
+    end
+
+    for _, fnName in ipairs({
+        "tickShopAuto", "tickFactoryAuto", "tickPortAuto", "tickResearchAuto",
+        "tickMarketAutoBuy", "tickLandGround", "tickRigConquest", "updateBaseEspVisuals",
+    }) do
+        if type(F[fnName]) == "function" then
+            local prevFn = F[fnName]
+            F[fnName] = function(...)
+                if H760.shouldPauseNonWar() then return end
+                return prevFn(...)
+            end
+        end
+    end
+
+    if type(F.tickHqAuto) == "function" then
+        local prevTickHq760 = F.tickHqAuto
+        function F.tickHqAuto(...)
+            if H760.shouldPauseNonWar() then
+                local now = os.clock()
+                if (now - (S.war760LastHqAt or 0)) < 16.0 then return end
+                S.war760LastHqAt = now
+            end
+            return prevTickHq760(...)
+        end
+    end
+
+    if type(F.safeRender) == "function" then
+        local prevSafeRender760 = F.safeRender
+        function F.safeRender(force)
+            local now = os.clock()
+            if (not force) and S.allOutWarEnabled and H760.isAtWarFast(false) then
+                if (not UI.main) or (not UI.main.Visible) or S.minimized then
+                    if (now - (S.war760LastHdrAt or 0)) >= 3.0 then
+                        S.war760LastHdrAt = now
+                        pcall(F.updateHeaderAndIndicators)
+                    end
+                    return
+                end
+                if (now - (S.war760LastRenderAt or 0)) < 2.2 then
+                    return
+                end
+            end
+            S.war760LastRenderAt = now
+            return prevSafeRender760(force)
+        end
+    end
+
+    -- ========================================================================
+    -- 6. UI FLEKSIBEL DI QUICK CTRL (y=230, ZERO OVERLAP) + FEEDBACK TAB MISSLE
+    -- ========================================================================
+    function H760.upgradeQuickWarUI()
+        if (not UI.pageQuick) or (not UI.pageQuick.Parent) then return end
+        if UI.w760Bar and UI.w760Bar.Parent == UI.pageQuick then return end
+
+        pcall(function()
+            local bar = F.make("Frame", {
+                Name = "War760CtrlBar",
+                BackgroundTransparency = 1,
+                Position = UDim2.fromOffset(10, 230),
+                Size = UDim2.new(1, -20, 0, 26),
+            }, UI.pageQuick)
+            UI.w760Bar = bar
+
+            UI.w760ProfBtn  = F.makeBtn(bar, "Perf: AUTO",         UDim2.new(0, 0, 0, 0),    UDim2.new(0.26, -3, 1, 0), C.accent,  10)
+            UI.w760FxBtn    = F.makeBtn(bar, "FX Kill: AUTO",      UDim2.new(0.26, 0, 0, 0), UDim2.new(0.24, -3, 1, 0), C.purple,  10)
+            UI.w760PauseBtn = F.makeBtn(bar, "Pause NonWar: ON",   UDim2.new(0.50, 0, 0, 0), UDim2.new(0.25, -3, 1, 0), C.good,    10)
+            UI.w760TgtBtn   = F.makeBtn(bar, "Target: 1 Plot",     UDim2.new(0.75, 0, 0, 0), UDim2.new(0.25, 0, 1, 0),  C.warn,    10)
+
+            if UI.quickListFrame and UI.quickListFrame.Parent == UI.pageQuick then
+                UI.quickListFrame.Position = UDim2.fromOffset(10, 262)
+                UI.quickListFrame.Size     = UDim2.new(1, -20, 1, -270)
+            end
+        end)
+    end
+
+    function H760.bindControls()
+        if S.war760BoundSeq == S.runSeq then return end
+        if not (UI.w760ProfBtn and UI.w760FxBtn and UI.w760PauseBtn and UI.w760TgtBtn) then return end
+        S.war760BoundSeq = S.runSeq
+
+        local function onClick(btn, fn)
+            if not btn then return end
+            F.trackConn(btn.MouseButton1Click:Connect(function()
+                if F.isStillActive() then pcall(fn) end
+            end))
+        end
+
+        onClick(UI.w760ProfBtn, function()
+            local order = {"auto", "tab", "pc", "brutal"}
+            local nxt = "auto"
+            for i, v in ipairs(order) do
+                if v == S.warPerfProfile then nxt = order[(i % #order) + 1]; break end
+            end
+            S.warPerfProfile = nxt
+            S.warPauseNonWar = (nxt ~= "brutal")
+            if nxt == "tab" or nxt == "pc" then
+                if S.warFxKillerMode == "off" then S.warFxKillerMode = "auto" end
+            elseif nxt == "brutal" then
+                S.warFxKillerMode = "auto"
+            end
+            H760.evaluateWarFx(H760.isAtWarFast(true))
+            H760.saveCfgDebounced()
+            F.markDirty("quick")
+            if type(F.renderQuick) == "function" then pcall(F.renderQuick, true) end
+        end)
+
+        onClick(UI.w760FxBtn, function()
+            S.warFxKillerMode = (S.warFxKillerMode == "auto") and "on"
+                or ((S.warFxKillerMode == "on") and "off" or "auto")
+            H760.evaluateWarFx(H760.isAtWarFast(true))
+            H760.saveCfgDebounced()
+            F.markDirty("quick")
+            if type(F.renderQuick) == "function" then pcall(F.renderQuick, true) end
+        end)
+
+        onClick(UI.w760PauseBtn, function()
+            S.warPauseNonWar = not S.warPauseNonWar
+            H760.saveCfgDebounced()
+            F.markDirty("quick")
+            if type(F.renderQuick) == "function" then pcall(F.renderQuick, true) end
+        end)
+
+        onClick(UI.w760TgtBtn, function()
+            S.warFocusNearest   = not (S.warFocusNearest == true)
+            S.cmbTargetEnemyId  = 0
+            S.warLastNearestUid = 0
+            table.clear(S.warSharedTgtCache)
+            F.markDirty("combat")
+            F.markDirty("quick")
+            if type(F.safeRender) == "function" then pcall(F.safeRender, true) end
+        end)
+    end
+
+    -- ========================================================================
+    -- 7. LIFECYCLE CHAINS & FULL CLEAN RESTORE
+    -- ========================================================================
+    local prevBuildUI760 = F.buildUI
+    function F.buildUI()
+        local res = prevBuildUI760()
+        H760.upgradeQuickWarUI()
+        return res
+    end
+
+    local prevBindAll760 = F.bindAllTabControls
+    function F.bindAllTabControls()
+        local res = prevBindAll760()
+        H760.bindControls()
+        return res
+    end
+
+    if type(F.renderCombat) == "function" then
+        local prevRenderCmb760 = F.renderCombat
+        function F.renderCombat(force)
+            prevRenderCmb760(force)
+            pcall(function()
+                if S.cmbPriorityMode == "spread" and UI.cmbPrioBtn then
+                    UI.cmbPrioBtn.Text = "Prio: Sebar Merata (Fast)"
+                end
+            end)
+        end
+    end
+
+    if type(F.renderQuick) == "function" then
+        local prevRenderQuick760 = F.renderQuick
+        function F.renderQuick(force)
+            prevRenderQuick760(force)
+            if not UI.w760Bar then H760.upgradeQuickWarUI(); H760.bindControls() end
+            pcall(function()
+                local prof = H760.resolvePerfProfile()
+                if UI.w760ProfBtn then
+                    local pTxt = (S.warPerfProfile == "auto") and ("Perf: AUTO(" .. prof.label .. ")")
+                        or ("Perf: " .. prof.label)
+                    UI.w760ProfBtn.Text = pTxt
+                    UI.w760ProfBtn.BackgroundColor3 = (prof.id == "tab") and C.cyan
+                        or ((prof.id == "brutal") and C.bad or C.accent)
+                end
+                if UI.w760FxBtn then
+                    local m = string.upper(tostring(S.warFxKillerMode or "auto"))
+                    UI.w760FxBtn.Text = "FX Kill: " .. m
+                    UI.w760FxBtn.BackgroundColor3 = (S.warFxSuppressed and C.good)
+                        or ((m == "OFF") and C.cardAlt or C.purple)
+                end
+                if UI.w760PauseBtn then
+                    UI.w760PauseBtn.Text = S.warPauseNonWar and "Pause NonWar: ON" or "Pause NonWar: OFF"
+                    UI.w760PauseBtn.BackgroundColor3 = S.warPauseNonWar and C.good or C.cardAlt
+                end
+                if UI.w760TgtBtn then
+                    local isSpreadAll = (not S.warFocusNearest) and (S.cmbTargetEnemyId == 0)
+                    UI.w760TgtBtn.Text = isSpreadAll and "Target: Sebar Semua" or "Target: 1 Plot"
+                    UI.w760TgtBtn.BackgroundColor3 = isSpreadAll and C.cyan or C.warn
+                end
+                if S.allOutWarEnabled and UI.qDiagLbl then
+                    local st = S.allOutWarStats or {}
+                    local modeTag
+                    if S.cmbTargetEnemyId ~= 0 then
+                        modeTag = "MANUAL"
+                    elseif S.warFocusNearest then
+                        modeTag = (S.warLastNearestName ~= "" and ("1 PLOT: " .. tostring(S.warLastNearestName)) or "1 PLOT")
+                    else
+                        modeTag = "SEBAR SEMUA"
+                    end
+                    local raidPart = (S.nwrEnabled and S.nwrCounts) and (" | Raid:" .. tostring(S.nwrCounts.active or 0)) or ""
+                    UI.qDiagLbl.Text = string.format("ALL-OUT [%s] | Perf:%s | FXKill:%s | Msl:%d Jet:%d Nvl:%d Cyb:%d%s",
+                        modeTag, prof.label, S.warFxSuppressed and "ON" or "OFF",
+                        st.msl or 0, st.air or 0, st.nvl or 0, st.cyb or 0, raidPart)
+                end
+            end)
+        end
+    end
+
+    local prevStop760 = F.stopAllAutos
+    function F.stopAllAutos()
+        H760.syncDiskIoHold(false)
+        F.setWarFxSuppression760(false)
+        table.clear(S.warSharedTgtCache)
+        S.warStreamLock = false
+        S.war760ArtBusy = false
+        return prevStop760()
+    end
+
+    local prevCleanup760 = F.cleanupAll
+    function F.cleanupAll()
+        -- WAJIB pulihkan S.caps.writefile SEBELUM prevCleanup760 agar semua config patch lain bisa flush!
+        H760.syncDiskIoHold(false)
+        if S.war760CfgDirty then H760.flushCfgNow() end
+        F.setWarFxSuppression760(false)
+        table.clear(S.warSharedTgtCache)
+        S.warStreamLock = false
+        S.war760ArtBusy = false
+        S.war760BoundSeq = 0
+        return prevCleanup760()
+    end
+    local env760 = F.getGlobalEnv()
+    if type(env760) == "table" then env760._BNC_ALLINONE_CLEANUP = F.cleanupAll end
+
+    -- Evaluasi awal jika user menyimpan FX Killer = ON
+    if S.warFxKillerMode == "on" then
+        F.setWarFxSuppression760(true)
+    end
+
+    -- Auto-mount jika UI Quick Ctrl sudah terbangun
+    if UI.pageQuick and UI.pageQuick.Parent then
+        H760.upgradeQuickWarUI()
+        H760.bindControls()
+    end
+end
+-- ==================== AKHIR PATCH v7.6.0 (ANTI-HANG WAR ENGINE) ====================
+-- ============================================================================
 -- HARDENED SINGLE BOOT ENTRYPOINT v7.0 (ZERO DEAD PANEL + INSTANT READY)
 -- ============================================================================
 function F.init()
